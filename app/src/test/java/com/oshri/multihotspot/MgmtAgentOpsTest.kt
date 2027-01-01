@@ -61,6 +61,21 @@ class MgmtAgentOpsTest {
         override suspend fun rootForUsb(): Boolean { rootAsked++; duringRootCheck?.invoke(); return root }
         // Like HotspotController.updateConfig: the profile in use takes the config's settings.
         override suspend fun saveConfig(c: HotspotConfig): HotspotConfig { val s = c.syncedProfiles(); saved = s; config = s; return s }
+        /** The access policy share applied live (HotspotController.applyAclAsync): how often, with which saved config. */
+        var aclApplies = 0
+        var aclAppliedWith: HotspotConfig? = null
+        override fun applyAcl() { aclApplies++; aclAppliedWith = config }
+        /** ts.authkey / ts.logout as the engine would answer them, and what they were asked. */
+        var tsAnswer = com.oshri.multihotspot.engine.TsKeyLogin.Outcome("Running", "nTEST123", null, null)
+        var tsThrows: Exception? = null
+        val tsLogins = mutableListOf<Triple<String, String, String?>>()
+        val tsLogouts = mutableListOf<String>()
+        override suspend fun tsAuthKey(group: String, key: String, hostname: String?): com.oshri.multihotspot.engine.TsKeyLogin.Outcome {
+            tsLogins += Triple(group, key, hostname)
+            tsThrows?.let { throw it }
+            return tsAnswer
+        }
+        override suspend fun tsLogout(group: String): String? { tsLogouts += group; return "nTEST123" }
         override fun needsApply(c: HotspotConfig) = needsApplyFor(c)
         override suspend fun selectProfile(id: String): String? {
             selectAnswer?.let { return it }
@@ -217,6 +232,141 @@ class MgmtAgentOpsTest {
         assertEquals(MgmtProtocol.configRev(back), d.getString("rev"))
         assertEquals(host.config.ssid, back.profiles.first { it.id == inUse }.ssid)
         assertFalse(d.getJSONObject("config").has("futureKey"))
+    }
+
+    @Test fun configPutKeepsTheAccessPolicyAndAppliesItLive() {
+        val share = AclSamples.acl
+        val wanted = host.config.copy(acl = share)
+        val d = put(wanted).getJSONObject("data")
+        assertEquals(share, host.saved!!.acl)
+        // The answer is what the phone saved, share included, and its revision covers it.
+        assertEquals(share, ConfigStore.fromJson(d.getJSONObject("config")).acl)
+        assertEquals(MgmtProtocol.configRev(host.saved!!), d.getString("rev"))
+        assertTrue(d.getJSONObject("config").has("acl"))
+        // Applied at once (never with Apply), once the config is saved.
+        assertEquals(1, host.aclApplies)
+        assertEquals(share, host.aclAppliedWith!!.acl)
+        // Another change that leaves the share alone doesn't apply it again.
+        put(host.config.copy(ssid = "Field"))
+        assertEquals(1, host.aclApplies)
+        assertEquals(share, host.saved!!.acl)
+        // A share taken away is applied too (the engine drops its rules).
+        put(host.config.copy(acl = null))
+        assertEquals(2, host.aclApplies)
+        assertNull(host.saved!!.acl)
+    }
+
+    @Test fun configPutKeepsTheAddressPlan() {
+        val block = com.oshri.multihotspot.model.Addressing(managed = true, block = "10.192.8.0/21", prefix = 24)
+        val d = put(host.config.copy(addressing = block)).getJSONObject("data")
+        assertEquals(block, host.saved!!.addressing)
+        assertEquals(block, ConfigStore.fromJson(d.getJSONObject("config")).addressing)
+        assertEquals(MgmtProtocol.configRev(host.saved!!), d.getString("rev"))
+        // Not a share: nothing to apply live.
+        assertEquals(0, host.aclApplies)
+        // A malformed one is dropped, the rest of the config saved.
+        val json = ConfigStore.toJson(host.config.copy(ssid = "Field")).put("addressing", JSONObject().put("managed", true).put("block", "bad"))
+        val r = req("config.put", JSONObject().put("config", json).put("baseRev", MgmtProtocol.configRev(host.config)).toString())
+        assertTrue(r.toString(), r.getBoolean("ok"))
+        assertEquals("Field", host.saved!!.ssid)
+        assertNull(host.saved!!.addressing)
+    }
+
+    private val tsKey = "tskey-auth-kQ7a1b2c3CNTRL-Zx9y8w7v6u5t4s3r2q1"
+
+    /** Home with a node of its own (shared with the tailnet); Guest without one. */
+    private fun withNode() {
+        host.config = host.config.copy(groups = host.config.groups.map { if (it.id == "g1") it.copy(shareSubnet = true) else it })
+    }
+
+    private fun authkey(args: JSONObject) = req("ts.authkey", args.toString(), timeoutMs = 60_000)
+
+    @Test fun tsAuthKeySignsTheNetworksNodeIn() {
+        withNode()
+        val r = authkey(JSONObject().put("group", "g1").put("key", tsKey).put("hostname", "Segap-S10-4F2A-Home"))
+        assertTrue(r.toString(), r.getBoolean("ok"))
+        assertEquals("Running", r.getJSONObject("data").getString("state"))
+        assertEquals("nTEST123", r.getJSONObject("data").getString("nodeId"))
+        // The name goes in as one lowercase DNS label.
+        assertEquals(Triple("g1", tsKey, "segap-s10-4f2a-home"), host.tsLogins.single())
+        // Without a name: the node keeps the one it has.
+        authkey(JSONObject().put("group", "g1").put("key", tsKey))
+        assertEquals(null, host.tsLogins.last().third)
+        // NeedsMachineAuth: signed in, waiting for an admin; no node id known yet.
+        host.tsAnswer = com.oshri.multihotspot.engine.TsKeyLogin.Outcome("NeedsMachineAuth", null, null, null)
+        authkey(JSONObject().put("group", "g1").put("key", tsKey)).getJSONObject("data").let {
+            assertEquals("NeedsMachineAuth", it.getString("state")); assertFalse(it.has("nodeId"))
+        }
+    }
+
+    @Test fun tsAuthKeyRefusesWhatItCantDo() {
+        withNode()
+        fun code(args: JSONObject) = errorCode(authkey(args))
+        assertEquals("invalid", code(JSONObject().put("group", "g1").put("key", "hunter2")))
+        assertEquals("invalid", code(JSONObject().put("group", "g1")))
+        assertEquals("invalid", code(JSONObject().put("group", "g1").put("key", tsKey).put("hostname", "segap home")))
+        assertEquals("invalid", code(JSONObject().put("group", "g1").put("key", tsKey).put("hostname", "-x")))
+        assertEquals("invalid", code(JSONObject().put("group", "g1").put("key", tsKey).put("hostname", "a".repeat(64))))
+        // A network the phone hasn't, one without a node, one switched off.
+        assertEquals("invalid", code(JSONObject().put("group", "g9").put("key", tsKey)))
+        assertEquals("invalid", code(JSONObject().put("group", "g2").put("key", tsKey)))
+        host.config = host.config.copy(groups = host.config.groups.map { if (it.id == "g1") it.copy(enabled = false) else it })
+        assertEquals("invalid", code(JSONObject().put("group", "g1").put("key", tsKey)))
+        withNode(); host.config = host.config.copy(groups = host.config.groups.map { it.copy(enabled = true) })
+        // Shizuku runs no per-network nodes.
+        host.backend = BackendKind.SHIZUKU
+        assertEquals("unavailable", code(JSONObject().put("group", "g1").put("key", tsKey)))
+        host.backend = BackendKind.ROOT
+        // A start or stop under way.
+        host.busy = "Starting..."
+        assertEquals("busy", code(JSONObject().put("group", "g1").put("key", tsKey)))
+        host.busy = null
+        assertEquals(0, host.tsLogins.size)
+    }
+
+    @Test fun tsAuthKeyNeverEchoesTheKey() {
+        withNode()
+        // The engine's refusal, with the key in it (Tailscale's own message may quote it).
+        host.tsAnswer = com.oshri.multihotspot.engine.TsKeyLogin.Outcome(null, null, "failed", "Tailscale refused the login: invalid key $tsKey")
+        authkey(JSONObject().put("group", "g1").put("key", tsKey)).let {
+            assertEquals("failed", errorCode(it))
+            assertFalse(it.toString(), it.toString().contains(tsKey))
+            assertTrue(it.toString(), it.getJSONObject("error").getString("message").contains("tskey-..."))
+        }
+        // Anything thrown on the way.
+        host.tsThrows = IllegalStateException("root shell error near $tsKey and tskey-auth-otherkey123")
+        authkey(JSONObject().put("group", "g1").put("key", tsKey)).let {
+            assertEquals("failed", errorCode(it))
+            assertFalse(it.toString(), it.toString().contains(tsKey))
+            assertFalse(it.toString(), it.toString().contains("otherkey123"))
+        }
+        host.tsThrows = OpError("unavailable", "no binary for $tsKey")
+        authkey(JSONObject().put("group", "g1").put("key", tsKey)).let {
+            assertEquals("unavailable", errorCode(it)); assertFalse(it.toString().contains(tsKey))
+        }
+        // A key that isn't one isn't echoed either.
+        assertFalse(authkey(JSONObject().put("group", "g1").put("key", "tskey-short")).toString().contains("tskey-short"))
+    }
+
+    @Test fun tsLogoutSignsTheNodeOut() {
+        withNode()
+        val d = req("ts.logout", JSONObject().put("group", "g1").toString()).getJSONObject("data")
+        assertEquals("NeedsLogin", d.getString("state"))
+        assertEquals("nTEST123", d.getString("nodeId"))
+        assertEquals(listOf("g1"), host.tsLogouts)
+        assertEquals("invalid", errorCode(req("ts.logout", JSONObject().put("group", "g2").toString())))
+    }
+
+    @Test fun configPutRefusesAMalformedAccessPolicy() {
+        val json = ConfigStore.toJson(host.config).put("acl", JSONObject(AclSamples.shareJson).apply {
+            getJSONArray("rules").getJSONObject(2).put("ports", org.json.JSONArray().put("25-x"))
+        })
+        val res = req("config.put", JSONObject().put("config", json).put("baseRev", MgmtProtocol.configRev(host.config)).toString())
+        assertEquals("invalid", errorCode(res))
+        val msg = res.getJSONObject("error").getString("message")
+        assertTrue(msg, msg.contains("acl: rule r3: port '25-x' must be a port (1-65535) or a range like 8000-8100"))
+        assertNull(host.saved)
+        assertEquals(0, host.aclApplies)
     }
 
     @Test fun configPutChecksEveryNetworkLikeTheNetworkEditor() {
@@ -699,6 +849,6 @@ class MgmtAgentOpsTest {
     }
 
     @Test fun capsHavePhase2() {
-        assertTrue(MgmtProtocol.CAPS.containsAll(listOf("node.tunnel", "node.confirm", "node.blob")))
+        assertTrue(MgmtProtocol.CAPS.containsAll(listOf("node.tunnel", "node.confirm", "node.blob", "tailscale-nodes")))
     }
 }

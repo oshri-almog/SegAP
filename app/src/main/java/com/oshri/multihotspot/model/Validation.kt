@@ -106,7 +106,7 @@ object Validation {
             // The profile in use takes the config's own settings (checked above) when saved.
             if (p.id == inUse) return@forEachIndexed
             ssid(p.ssid)?.let { errors += "$label: $it" }
-            if (p.iface == "wlan0" && p.wifiMode != WifiMode.OFF) errors += "$label: using wlan0 requires turning the phone's Wi-Fi off"
+            radioIface(p.iface, p.wifiMode)?.let { errors += "$label: $it" }
         }
         return errors.distinct()
     }
@@ -116,6 +116,13 @@ object Validation {
         name.isBlank() -> "Give the profile a name"
         name.trim().length > 30 -> "At most 30 characters"
         others.any { it.equals(name.trim(), ignoreCase = true) } -> "There is already a profile with that name"
+        else -> null
+    }
+
+    /** The hotspot's Wi-Fi adapter ([RadioIface]) with what the phone's own Wi-Fi does meanwhile. */
+    fun radioIface(iface: String, wifiMode: WifiMode): String? = when {
+        !RadioIface.valid(iface) -> "Unknown radio interface $iface"
+        iface == RadioIface.PHONE_WIFI && wifiMode != WifiMode.OFF -> "Using wlan0 requires turning the phone's Wi-Fi off"
         else -> null
     }
 
@@ -129,8 +136,7 @@ object Validation {
         if (c.txPower != 0 && c.txPower !in HotspotConfig.TX_POWERS) errors += "Transmit power ${c.txPower} dBm isn't one of the choices"
         if (c.maxClients !in 1..MAX_CLIENTS) errors += "Max devices must be 1-$MAX_CLIENTS"
         if (Mac.normalize(c.bssid) == null) errors += "Invalid BSSID"
-        if (c.iface !in listOf("swlan0", "wlan0")) errors += "Unknown radio interface ${c.iface}"
-        if (c.iface == "wlan0" && c.wifiMode != WifiMode.OFF) errors += "Using wlan0 requires turning the phone's Wi-Fi off"
+        radioIface(c.iface, c.wifiMode)?.let { errors += it }
         if (c.groups.isEmpty()) errors += "Add at least one network"
         if (c.groups.size > MAX_GROUPS) errors += "At most $MAX_GROUPS networks"
 

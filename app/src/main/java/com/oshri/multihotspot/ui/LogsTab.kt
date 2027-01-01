@@ -42,7 +42,9 @@ fun LogsTab(padding: PaddingValues) {
         Text(
             if (backend == BackendKind.SHIZUKU) "Shizuku engine (the phone's own hotspot): ${status.state.name.lowercase()}"
             else "Engine: ${status.state.name.lowercase()} · radio ${if (status.hostapdAlive) "up" else "down"} · " +
-                "DHCP ${if (status.dhcpAlive) "up" else "down"} · monitor ${if (status.daemonAlive) "up" else "down"}",
+                "DHCP ${if (status.dhcpAlive) "up" else "down"} · monitor ${if (status.daemonAlive) "up" else "down"}" +
+                // (Which way the networks' own Tailscale runs: car head units have no network namespaces.)
+                if (status.tailscaleVersion.isNotBlank() && status.tailscaleMode == "main") " · Tailscale without namespaces" else "",
             style = MaterialTheme.typography.bodyMedium,
         )
         SelectionContainer {

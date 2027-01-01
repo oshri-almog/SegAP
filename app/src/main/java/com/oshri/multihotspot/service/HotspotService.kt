@@ -15,7 +15,9 @@ import androidx.core.app.ServiceCompat
 import com.oshri.multihotspot.HotspotController
 import com.oshri.multihotspot.engine.BackendKind
 import com.oshri.multihotspot.R
+import com.oshri.multihotspot.mgmt.MgmtAgent
 import com.oshri.multihotspot.model.EngineState
+import com.oshri.multihotspot.model.startingText
 import com.oshri.multihotspot.ui.MainActivity
 import com.oshri.multihotspot.ui.radioLine
 import kotlinx.coroutines.CoroutineScope
@@ -71,6 +73,8 @@ class HotspotService : Service() {
             scope.launch { toggle() }
             return START_NOT_STICKY
         }
+        // The engine starts the hotspot again after a sleep, and the device had ended the app: the agent comes back too.
+        if (intent?.action == ACTION_WAKE) MgmtAgent.startIfEnabled(this)
         if (poller?.isActive != true) poller = scope.launch { pollLoop() }
         return START_STICKY
     }
@@ -114,6 +118,7 @@ class HotspotService : Service() {
                         (if (s.upstream.isBlank()) " · no internet source" else " · via ${HotspotController.upstreamName(s.upstream)}") +
                         (if (s.tailscale.isNotBlank()) " · Tailscale" else "")
                 }
+                EngineState.STARTING -> startingText(s.reason)
                 EngineState.FAILED -> if (news) "Hotspot stopped unexpectedly - open the app" else "Hotspot is off"
                 EngineState.UNKNOWN -> if (s.reason.isNotBlank()) "Can't check the hotspot - open the app" else "Hotspot is off"
                 else -> "Hotspot is off"
@@ -185,6 +190,8 @@ class HotspotService : Service() {
         const val NOTIFICATION_ID = 1
         const val STOPPED_NOTIFICATION_ID = 2
         const val ACTION_STOP = "com.oshri.multihotspot.STOP"
+        /** From the engine (mh_engine.sh wake_app): it starts the hotspot again after the device slept. */
+        const val ACTION_WAKE = "com.oshri.multihotspot.WAKE"
         /** Home-screen widget's on/off button. */
         const val ACTION_TOGGLE = "com.oshri.multihotspot.TOGGLE"
 

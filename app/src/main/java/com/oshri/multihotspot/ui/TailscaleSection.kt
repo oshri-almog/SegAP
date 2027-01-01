@@ -77,7 +77,8 @@ fun TailscaleSection(
         "Use a Tailscale exit node",
         "This network's internet goes out through a device in your tailnet (for example a router or server at home) " +
             "instead of this phone's connection. Other networks aren't affected.\n\nWhile the exit node can't be reached, " +
-            "devices use this phone's normal internet connection.",
+            "devices use this phone's normal internet connection. When this phone's own connection changes, or a car's head unit wakes " +
+            "up, they first wait for the exit node for up to half a minute.",
         exitEnabled,
     ) { onExitEnabledChange(it) }
     SwitchRow(

@@ -14,6 +14,8 @@ data class ConsoleReply(
     val json: JSONObject?,
     /** Why there is no answer at all (no console for that board, the root call failed), or null. */
     val failure: String? = null,
+    /** Something printed a login prompt: not the console of a board's own program (see [LinuxBoard]). */
+    val loginPrompt: Boolean = false,
 ) {
     val ok: Boolean get() = result != null && (result == "OK" || result.startsWith("OK "))
 
@@ -40,7 +42,7 @@ data class ConsoleReply(
             val body = lines.subList(begin + 1, end).map { it.trim() }.filter { it.isNotEmpty() }
             val result = body.lastOrNull { it == "OK" || it.startsWith("OK ") || it == "ERR" || it.startsWith("ERR ") }
             val json = body.asReversed().firstNotNullOfOrNull { jsonObject(it) }
-            return ConsoleReply(result, json)
+            return ConsoleReply(result, json, loginPrompt = body.any { "login:" in it || "Password:" in it })
         }
 
         /**

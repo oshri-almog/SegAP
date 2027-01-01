@@ -133,6 +133,7 @@ import com.oshri.multihotspot.netmap.Reply
 import com.oshri.multihotspot.netmap.layoutKey
 import com.oshri.multihotspot.netmap.layoutMap
 import com.oshri.multihotspot.mgmt.MgmtAgent
+import com.oshri.multihotspot.rc32.LinuxBoards
 import com.oshri.multihotspot.rc32.Rc32Manager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -154,6 +155,8 @@ fun NetworkMapScreen(onDone: () -> Unit, onManageRc32: (String) -> Unit) {
     val status by HotspotController.status.collectAsStateWithLifecycle()
     val usb by HotspotController.usb.collectAsStateWithLifecycle()
     val rc32 by Rc32Manager.states.collectAsStateWithLifecycle()
+    val linuxKnown by LinuxBoards.known.collectAsStateWithLifecycle()
+    val linuxStates by LinuxBoards.states.collectAsStateWithLifecycle()
     val mgmt by MgmtAgent.settings.collectAsStateWithLifecycle()
     val serverUrl = mgmt?.takeIf { !it.removed }?.serverUrl
     val uri = LocalUriHandler.current
@@ -180,11 +183,11 @@ fun NetworkMapScreen(onDone: () -> Unit, onManageRc32: (String) -> Unit) {
     }
     // Built again every 5 s even when nothing new came: readings age out (an RC32 that stopped answering).
     val tick by produceState(0) { while (true) { delay(5_000); value++ } }
-    val map = remember(config, status.clients, status.state, caps.firewall, usb, rc32, upstream, phoneName, probes, tick) {
+    val map = remember(config, status.clients, status.state, caps.firewall, usb, rc32, linuxKnown, linuxStates, upstream, phoneName, probes, tick) {
         NetworkMap.build(
             config = config, clients = status.clients, hotspotRunning = status.state == EngineState.RUNNING,
             gatewaysKnown = caps.firewall, usb = usb, rc32 = rc32, upstream = upstream, phoneName = phoneName,
-            probes = probes, nowMs = System.currentTimeMillis(),
+            probes = probes, nowMs = System.currentTimeMillis(), linux = LinuxBoards.ofLinks(config, linuxKnown, linuxStates),
         )
     }
     // Laid out again only when the tree changes, not with each ping or signal reading (every few seconds).
@@ -204,7 +207,7 @@ fun NetworkMapScreen(onDone: () -> Unit, onManageRc32: (String) -> Unit) {
                 title = { Text("Network map") },
                 navigationIcon = { IconButton(onClick = onDone) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
                 actions = {
-                    IconButton(onClick = { config.usbLinks.forEach { Rc32Manager.refreshNow(it.id) } }) {
+                    IconButton(onClick = { config.usbLinks.forEach { Rc32Manager.refreshNow(it.id); LinuxBoards.refresh(it.serial) } }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                     }
                     IconButton(onClick = { copy(devicesTable(map, layout.order), "the device list") }) {
@@ -794,7 +797,8 @@ private fun DeviceSheet(
                 }
             }
             InfoRow("Last seen", node.lastSeenS?.let { ago(it) } ?: if (!node.active) "a while ago" else null)
-            InfoRow("Firmware", node.fw?.let { "HaLowRouter $it" })
+            InfoRow("Model", node.model)
+            InfoRow("Firmware", node.firmware)
             InfoRow("Management", node.mgmt?.let { unitMgmtText(it) })
             val kids = map.children(node.key)
             if (node.kind != MapKind.INTERNET && kids.isNotEmpty()) InfoRow("Connected to it", "${kids.size} device${if (kids.size == 1) "" else "s"}")
@@ -807,7 +811,7 @@ private fun DeviceSheet(
                     Text("Copy all")
                 }
                 if (onShowOnMap != null) OutlinedButton(onClick = onShowOnMap) { Text("Show on map") }
-                if (onManage != null) FilledTonalButton(onClick = onManage) { Text("Manage RC32") }
+                if (onManage != null) FilledTonalButton(onClick = onManage) { Text(if (node.segapBoard) OPEN_BOARD_PAGE else "Manage RC32") }
                 if (onManageOnServer != null) OutlinedButton(onClick = onManageOnServer) { Text(MANAGE_ON_SERVER) }
             }
         }
@@ -875,7 +879,8 @@ internal fun deviceText(n: MapNode, map: NetworkMap): String = buildList {
         cl.link?.let { l -> pingText(l, null)?.let { add("  Ping: $it") } }
         crossSignals(cl, map).forEach { (who, rssi) -> add("  Signal at $who: $rssi dBm") }
     }
-    n.fw?.let { add("Firmware: HaLowRouter $it") }
+    n.model?.let { add("Model: $it") }
+    n.firmware?.let { add("Firmware: $it") }
     n.mgmt?.let { add("Management: ${unitMgmtText(it)}") }
     n.mgmt?.fm?.let { add("Factory MAC: $it") }
 }.joinToString("\n")

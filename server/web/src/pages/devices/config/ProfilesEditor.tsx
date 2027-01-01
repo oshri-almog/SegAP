@@ -9,7 +9,7 @@
 import { Badge, Button, Chip, Group, Menu, Modal, NumberInput, Paper, Radio, SegmentedControl, Select, Stack, Text, TextInput } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconCopy, IconDots, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { randomLocalMac } from "../../../lib/ipv4";
 import {
   CHANNELS_24GHZ,
@@ -23,6 +23,7 @@ import {
   addProfile,
   deleteProfile,
   effectiveBands,
+  isUsbIface,
   saveProfile,
   ssidBytes,
   syncedProfiles,
@@ -120,6 +121,7 @@ export function ProfileForm({
   country = "",
   measure,
   boards,
+  adapters = [],
 }: {
   profile: HotspotSettings;
   edit: (patch: Partial<HotspotProfile>) => void;
@@ -139,6 +141,8 @@ export function ProfileForm({
   /** An ESP32 device: measuring the channels, and the HaLow boards' Wi-Fi. */
   measure?: ReactNode;
   boards?: ReactNode;
+  /** A phone: the specific USB Wi-Fi adapters ("usb:<MAC>") to offer besides the one this profile names. */
+  adapters?: string[];
 }) {
   const engine: EngineMode = profile.engineMode ?? "AUTO";
   const ssidError = validateSsid(profile.ssid);
@@ -357,13 +361,17 @@ export function ProfileForm({
         </Stack>
       </Radio.Group>
 
-      <SectionLabel>Radio interface</SectionLabel>
+      <SectionLabel>Wi-Fi adapter for the hotspot</SectionLabel>
       <Radio.Group
         value={profile.iface}
-        onChange={(v) => edit(v === "wlan0" ? { iface: "wlan0", wifiMode: "OFF" } : { iface: "swlan0", wifiMode: profile.iface === "wlan0" ? "KEEP" : profile.wifiMode })}
+        onChange={(v) => edit({ iface: v, wifiMode: v === "wlan0" ? "OFF" : profile.iface === "wlan0" ? "KEEP" : profile.wifiMode })}
       >
         <Stack gap={6}>
-          <Radio value="swlan0" label="swlan0 (recommended)" description="Works alongside the phone's own Wi-Fi connection." disabled={readOnly} />
+          <Radio value="swlan0" label="Built-in Wi-Fi" description="On most phones it works alongside the phone's own Wi-Fi connection; on the others Wi-Fi is off meanwhile." disabled={readOnly} />
+          {[...new Set([...adapters, profile.iface])].filter((a) => a !== "usb" && isUsbIface(a)).map((a) => (
+            <Radio key={a} value={a} label={`USB Wi-Fi adapter ${a.slice(4)}`} description="Only this adapter." disabled={readOnly} />
+          ))}
+          <Radio value="usb" label="Any USB Wi-Fi adapter" description="Whichever one is plugged in when the hotspot starts. The phone's own Wi-Fi can stay connected." disabled={readOnly} />
           <Radio value="wlan0" label="wlan0 (not recommended)" description="Uses the phone's own Wi-Fi interface, so the phone's Wi-Fi is off meanwhile." disabled={readOnly} />
         </Stack>
       </Radio.Group>
@@ -397,6 +405,9 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
   const inUse = profile.id === synced.activeProfile;
   const edit = (patch: Partial<HotspotProfile>) => onChange(saveProfile(config, { ...profile, ...patch }));
   const noun = nounOf({ router, ...p });
+  // the specific USB adapters the profiles name; one stays a choice after another is picked, until the page is left
+  const adapters = useRef(new Set<string>());
+  for (const q of synced.profiles) if (q.iface !== "usb" && isUsbIface(q.iface)) adapters.current.add(q.iface);
 
   const remove = () =>
     modals.openConfirmModal({
@@ -469,7 +480,7 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
         </Text>
       )}
 
-      <ProfileForm profile={profile} edit={edit} readOnly={readOnly} router={router} noun={noun} auto24={auto24} bothBands={bothBands}
+      <ProfileForm profile={profile} edit={edit} readOnly={readOnly} router={router} noun={noun} auto24={auto24} bothBands={bothBands} adapters={[...adapters.current]}
         esp={esp}
         country={esp ? readEsp32(config).country : ""}
         measure={esp && <MeasureChannels esp={esp} band={(router ? effectiveBands(profile).includes("5g") : profile.band5) ? "5g" : "2g"} readOnly={readOnlyAll} />}

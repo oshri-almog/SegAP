@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +58,7 @@ import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.Group
 import com.oshri.multihotspot.model.Validation
 import com.oshri.multihotspot.model.shizukuNetwork
+import com.oshri.multihotspot.rc32.LinuxBoards
 import com.oshri.multihotspot.rc32.Rc32Manager
 import com.oshri.multihotspot.rc32.unitMgmt
 import kotlinx.coroutines.launch
@@ -82,6 +84,14 @@ fun NetworksTab(
     val usbProbes by HotspotController.usbProbes.collectAsStateWithLifecycle()
     val remote by Rc32Manager.remoteDevices.collectAsStateWithLifecycle()
     val rc32 by Rc32Manager.states.collectAsStateWithLifecycle()
+    val linux by LinuxBoards.known.collectAsStateWithLifecycle()
+    val boards by LinuxBoards.states.collectAsStateWithLifecycle()
+    // What a board says of itself changes without a new plug-in (its internet, whether the phone may switch it).
+    val boardsHere = usb?.devices.orEmpty().filter { it.linux }.map { it.serial }.toSet()
+    DisposableEffect(boardsHere) {
+        boardsHere.forEach(LinuxBoards::hold)
+        onDispose { boardsHere.forEach(LinuxBoards::release) }
+    }
     val showMessage = LocalShowMessage.current
     var qrFor by remember { mutableStateOf<Group?>(null) }
     val caps = capabilities()
@@ -138,6 +148,7 @@ fun NetworksTab(
                     val st = rc32[l.id]
                     l.id to st?.clients?.units.orEmpty().map { u -> if (u.self) unitMgmt(u, st?.status, l.serial) else unitMgmt(u, null) }
                 },
+                linux = linux, boards = boards,
             ),
             onEdit = onEditUsbLink,
             onManage = onManageRc32,

@@ -7,7 +7,7 @@
     This flag is not the control. The control is in code: Rc32Api only exists for the engine-reported address of a
     board on a USB link that is up and builds its URLs from that literal alone, and the RC32 web page (Rc32WebScreen)
     only loads, and only hands the board's login to, that same address; everything else opens in the browser without
-    it. The only other network use, the Tailscale package download, is HTTPS.
+    it. The page of a board that runs SegAP itself (LinuxPageScreen) and the Tailscale package download are HTTPS.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />

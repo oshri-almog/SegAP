@@ -140,9 +140,14 @@ and the server shows that on such a phone's page and in the apply preview.
   lease: the engine knows them, and rewrites the chain when a client connects). Ports use `-p tcp/udp --dport`
   (one rule per port or range, no `multiport`, which the phones may lack). The internet is `! -o <AP>` minus
   private and tailnet destinations; the tailnet is `-o tun+`.
-- **From the tailnet into a network:** the phone sees that traffic only after its shared-subnet node translated it
-  (`198.18.N.2`), so it can't tell tailnet sources apart: such rules are enforced by the tailnet policy (the
-  Tailscale part below), and the phone applies only their network side.
+- **From the tailnet into a network:** normally the phone sees that traffic only after its shared-subnet node
+  translated it (`198.18.N.2`), so it can't tell tailnet sources apart: such rules are enforced by the tailnet policy
+  (the Tailscale part below), and the phone applies only their network side: a deny of one tailnet machine closes the
+  network to the whole tailnet, an allow of one opens it to every machine the tailnet policy lets in.
+  A device whose kernel has no network namespaces (car head units; `TSMODE=main` in the engine's status) runs that node
+  in its own network and sees the tailnet's real addresses. There a rule applies to exactly the address it names
+  (`100.64.0.0/10`, the whole tailnet, includes what is behind its subnet routers), as on a router, and only to
+  connections opened from the tailnet (connection mark `0x200000`). The tailnet policy still applies before it.
 - **The app:** `acl` is parsed and saved like the other keys (it is dropped today), written only when it has rules
   (so a phone's configuration revision doesn't change until it gets a share), left out of "needs Apply"
   (`normalized()`), and applied live after `config.put` and at every hotspot start.

@@ -83,7 +83,7 @@ Details, notes per device and what other hardware needs: [Hardware](https://gith
 
 | Platform | Latest | Start here |
 |---|---|---|
-| Android app | [1.5](https://github.com/oshri-almog/SegAP/releases/tag/v1.5) | [Install the Android app](https://github.com/oshri-almog/SegAP/wiki/Install-the-Android-app) |
+| Android app | [1.5](https://github.com/oshri-almog/SegAP/releases/tag/v1.5); beta: [1.6-beta1](https://github.com/oshri-almog/SegAP/releases/tag/v1.6-beta1) | [Install the Android app](https://github.com/oshri-almog/SegAP/wiki/Install-the-Android-app) |
 | OpenWrt routers | [0.9.4-1](https://github.com/oshri-almog/SegAP/releases/tag/openwrt-v0.9.4-1) (pre-release) | [Install SegAP on OpenWrt](https://github.com/oshri-almog/SegAP/wiki/Install-SegAP-on-OpenWrt) |
 | Raspberry Pi, Debian 13 boards | [test versions](https://github.com/oshri-almog/SegAP/releases?q=linux&expanded=true) (pre-release) | [Install SegAP on a Raspberry Pi](https://github.com/oshri-almog/SegAP/wiki/Install-SegAP-on-a-Raspberry-Pi) |
 | Management server | built from `master` | [Install the management server](https://github.com/oshri-almog/SegAP/wiki/Install-the-management-server) |
@@ -104,7 +104,7 @@ and [how it works](https://github.com/oshri-almog/SegAP/wiki/How-it-works). The 
 | Folder | What |
 |---|---|
 | [`app/`](app/) | The Android app (Kotlin, Jetpack Compose) and its root engine (`mh_engine.sh`) |
-| [`native/`](native/) | `libmhwl.so`, the Broadcom `sta_info` reader for per-device signal and traffic |
+| [`native/`](native/) | `libmhwl.so`, the Broadcom `sta_info` reader for per-device signal and traffic; [`usbwifi/`](native/usbwifi/README.md): about the drivers for USB Wi-Fi adapters |
 | [`server/`](server/) | The management server: API, web UI and live demo (TypeScript, Docker) |
 | [`openwrt/`](openwrt/) | SegAP on OpenWrt and on Linux boards: segapd (Go), the lite edition (Lua), the LuCI and GL pages, packaging |
 | [`docs/screenshots/`](docs/screenshots/) | The screenshots used here and in the wiki |

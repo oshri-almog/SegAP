@@ -160,7 +160,8 @@ data class HotspotConfig(
     val hidden: Boolean = false,
     val maxClients: Int = 10,
     val bssid: String,
-    val iface: String = "swlan0",
+    /** The Wi-Fi adapter the hotspot runs on ([RadioIface]). */
+    val iface: String = RadioIface.BUILT_IN,
     val wifiMode: WifiMode = WifiMode.KEEP,
     /** When false, devices may talk to each other directly over Wi-Fi (needed for casting/discovery), weaker isolation. */
     val strictIsolation: Boolean = true,
@@ -188,6 +189,16 @@ data class HotspotConfig(
     val activeProfile: String = "",
     /** RC32 boards on USB (root only). Shared by all profiles, like the networks; never part of the hotspot's own run. */
     val usbLinks: List<UsbLink> = emptyList(),
+    /**
+     * This phone's share of the management server's access policy (null: none). Applied live by the root engine,
+     * never with Apply (see [normalized]).
+     */
+    val acl: Acl? = null,
+    /**
+     * The block of subnets the management server gave this phone (null: none). New networks take theirs from it
+     * ([suggestNewGroup]); the server renumbers the existing ones. Never a reason for Apply.
+     */
+    val addressing: Addressing? = null,
 ) {
     fun group(id: String): Group? = groups.firstOrNull { it.id == id }
 
@@ -248,7 +259,8 @@ data class HotspotProfile(
     val hidden: Boolean = false,
     val maxClients: Int = 10,
     val bssid: String,
-    val iface: String = "swlan0",
+    /** The Wi-Fi adapter the hotspot runs on ([RadioIface]). */
+    val iface: String = RadioIface.BUILT_IN,
     val wifiMode: WifiMode = WifiMode.KEEP,
     val strictIsolation: Boolean = true,
     val band5: Boolean = false,
@@ -320,7 +332,7 @@ fun HotspotConfig.active(): HotspotConfig {
  * Order-insensitive form of what the engine runs, so re-saving the same settings (or editing a network that is
  * switched off, or a profile's name) doesn't look like a change. 5 GHz is Shizuku-only.
  * USB links aren't part of the hotspot's run (the engine's USB part applies them live, without a restart), so they
- * and the link ids in a group's access list never ask for Apply.
+ * and the link ids in a group's access list never ask for Apply; nor does the access policy ([HotspotConfig.acl]).
  */
 fun HotspotConfig.normalized(): HotspotConfig {
     val a = active()
@@ -332,6 +344,8 @@ fun HotspotConfig.normalized(): HotspotConfig {
             .sortedWith(compareBy({ it.groupId }, { it.mac })),
         blockedMacs = blockedMacs.map { it.lowercase() }.sorted(),
         band5 = false, channel5 = 0, engineMode = null,
+        // The access policy applies live (mh_engine.sh "acl"): never a reason for Apply. Nor is the address plan.
+        acl = null, addressing = null,
     )
 }
 
@@ -349,6 +363,7 @@ fun HotspotConfig.shizukuView(): HotspotConfig = active().copy(
     txPower = 0, bandwidth40 = false, keepWidth24 = false, macMode = MacMode.RANDOM, engineMode = null,
     channel = if (band5) 0 else channel, channel5 = if (band5) channel5 else 0,
     blockedMacs = blockedMacs.map { it.lowercase() }.sorted(),
+    acl = null, addressing = null,
 )
 
 /**
@@ -361,10 +376,29 @@ private fun HotspotConfig.usbSubnets(): List<Pair<Long, Int>> = usbLinks.flatMap
 }
 
 /**
- * Suggests the next free 192.168.N.0/24 block for a new group. Skips the subnets RC32 boards use by default
- * ([UsbLink.RC32_LAN_OCTETS]): an RC32 on USB, or one the phone reaches, would clash with the group.
+ * The subnet a new network takes on a phone the management server manages the addresses of ([HotspotConfig.addressing]):
+ * the lowest subnet of its block that no network of the phone (switched on or not, USB links and the networks behind
+ * the boards included) overlaps. null: no managed block, or it is full.
+ */
+fun HotspotConfig.freeManagedSubnet(): Pair<Long, Int>? {
+    val a = addressing?.takeIf { it.managed } ?: return null
+    val taken = groups.mapNotNull { g -> Ipv4.parse(g.gateway)?.takeIf { g.prefix in 0..32 }?.let { it to g.prefix } } + usbSubnets()
+    return a.subnets().firstOrNull { (net, p) -> taken.none { (t, tp) -> Ipv4.overlaps(net, p, t, tp) } }
+}
+
+/**
+ * Suggests a subnet for a new group: the lowest free one of the management server's block ([freeManagedSubnet]:
+ * gateway .1, DHCP .100-.200), else the next free 192.168.N.0/24. That one skips the subnets RC32 boards use by
+ * default ([UsbLink.RC32_LAN_OCTETS]): an RC32 on USB, or one the phone reaches, would clash with the group.
  */
 fun HotspotConfig.suggestNewGroup(name: String): Group {
+    freeManagedSubnet()?.let { (net, p) ->
+        return Group(
+            id = nextGroupId(), name = name, password = Passwords.generate(),
+            gateway = Ipv4.format(net + 1), prefix = p,
+            dhcpStart = Ipv4.format(net + 100), dhcpEnd = Ipv4.format(net + 200),
+        )
+    }
     val used = groups.mapNotNull { Ipv4.parse(it.gateway) }.map { (it shr 8) and 255 }.toSet()
     val links = usbSubnets()
     fun free(third: Int) = third.toLong() !in used && third !in UsbLink.RC32_LAN_OCTETS &&
@@ -426,11 +460,17 @@ data class Client(
     val totalBytes: Long get() = uploadBytes + (downloadBytes ?: 0)
 }
 
+/** What [EngineState.STARTING] is: a start, or (with a reason) the engine's own restart after the device slept. */
+fun startingText(reason: String): String = if (reason.isBlank()) "Starting..." else "Starting again by itself..."
+
 data class EngineStatus(
     val state: EngineState = EngineState.UNKNOWN,
-    /** Why the engine is in FAILED state (from the engine), if known. */
+    /** Why the engine is in FAILED state (from the engine), if known; in STARTING: why it starts the hotspot again by itself. */
     val reason: String = "",
+    /** The interface the hotspot runs on (while it doesn't, maybe the config's value: [RadioIface]). */
     val iface: String = "",
+    /** Root engine: what [iface] is, "builtin" or "usb" (a USB Wi-Fi adapter); empty = not said. */
+    val radio: String = "",
     val upstream: String = "",
     /** Tailscale VPN interface the engine routes to (empty = not connected / not used). */
     val tailscale: String = "",
@@ -443,6 +483,8 @@ data class EngineStatus(
     val log: List<String> = emptyList(),
     /** Version of SegAP's own Tailscale binaries on the phone (empty = not installed). */
     val tailscaleVersion: String = "",
+    /** How the root engine runs those: "ns" in network namespaces, "main" on a kernel without them (car head units). */
+    val tailscaleMode: String = "",
     /** Per group using an exit node: whether its traffic currently goes through it. */
     val exits: List<ExitStatus> = emptyList(),
     /** Per group shared with the tailnet: whether its subnet route is approved. */
@@ -457,9 +499,23 @@ data class EngineStatus(
     val phoneHotspot: PhoneHotspotSupport? = null,
     /** [ShizukuConfigPrint] of the phone hotspot's live settings (Shizuku engine only). */
     val liveConfigPrint: String = "",
+    /** Root engine: the access policy share its firewall runs (its rev; null = none, e.g. the hotspot is off). */
+    val aclRev: String? = null,
+    /** "<rule id>: <why>" for parts of the share the engine couldn't apply now (a client without an address...). */
+    val aclSkipped: List<String> = emptyList(),
+    /** Why the engine couldn't apply the share at all ("" = it could). */
+    val aclError: String = "",
+    /** Root engine: every group's Tailscale instance (exit node / shared subnet) and who it is in the tailnet. */
+    val tsNodes: List<TsNodeStatus> = emptyList(),
 ) {
+    val onUsbRadio: Boolean get() = radio == "usb"
+
+    /** On the air, or on its way back by the engine's own restart after a sleep: changed settings have to reach it. */
+    val onOrComingBack: Boolean get() = state == EngineState.RUNNING || (state == EngineState.STARTING && reason.isNotBlank())
+
     fun exit(groupId: String): ExitStatus? = exits.firstOrNull { it.groupId == groupId }
     fun subnet(groupId: String): SubnetStatus? = subnets.firstOrNull { it.groupId == groupId }
+    fun tsNode(groupId: String): TsNodeStatus? = tsNodes.firstOrNull { it.groupId == groupId }
 
     companion object {
         fun parse(output: String): EngineStatus {
@@ -468,6 +524,8 @@ data class EngineStatus(
             val log = mutableListOf<String>()
             val exits = mutableListOf<ExitStatus>()
             val subnets = mutableListOf<SubnetStatus>()
+            val aclSkipped = mutableListOf<String>()
+            val tsNodes = mutableListOf<TsNodeStatus>()
             var inLog = false
             for (raw in output.lineSequence()) {
                 val line = raw.trimEnd()
@@ -498,6 +556,30 @@ data class EngineStatus(
                             backendState = p[3].takeIf { it != "-" } ?: "", nodeIp = p[4],
                         )
                     }
+                    line.startsWith("TSNODE ") -> {
+                        // TSNODE <group> <state|down> <node id|-> <tailnet ip|-> <host name|-> <exit node online 0|1|->
+                        val p = line.split(" ")
+                        fun opt(i: Int) = p.getOrNull(i)?.takeIf { it != "-" && it.isNotEmpty() }
+                        if (p.size >= 3) tsNodes += TsNodeStatus(
+                            groupId = p[1], state = p[2], nodeId = opt(3), ip = opt(4), hostname = opt(5),
+                            exitOnline = opt(6)?.let { it == "1" },
+                        )
+                    }
+                    line.startsWith("TSNODEURL ") -> {
+                        val p = line.split(" ")
+                        if (p.size >= 3 && p[2].startsWith("https://")) {
+                            val i = tsNodes.indexOfFirst { it.groupId == p[1] }
+                            if (i >= 0) tsNodes[i] = tsNodes[i].copy(authUrl = p[2])
+                        }
+                    }
+                    line.startsWith("TSNODEERR ") -> {
+                        // TSNODEERR <group> <why it can't start>
+                        val p = line.split(" ", limit = 3)
+                        val i = tsNodes.indexOfFirst { it.groupId == p.getOrNull(1) }
+                        if (i >= 0) tsNodes[i] = tsNodes[i].copy(error = p.getOrNull(2)?.trim()?.ifEmpty { null })
+                    }
+                    // ACL_SKIP <rule id>: <why>
+                    line.startsWith("ACL_SKIP ") -> line.removePrefix("ACL_SKIP ").trim().takeIf { it.isNotEmpty() }?.let { aclSkipped += it }
                     line.startsWith("SUBNET ") -> {
                         // SUBNET <group> <subnet> <approved 0|1> <tailscale backend state|->
                         val p = line.split(" ")
@@ -518,6 +600,7 @@ data class EngineStatus(
                             })
                             "REASON" -> s.copy(reason = v)
                             "IFACE" -> s.copy(iface = v)
+                            "RADIO" -> s.copy(radio = v.trim())
                             "UPSTREAM" -> s.copy(upstream = v)
                             "TAILSCALE" -> s.copy(tailscale = v)
                             "CFGSUM" -> s.copy(configSum = v)
@@ -525,10 +608,13 @@ data class EngineStatus(
                             "DHCP" -> s.copy(dhcpAlive = v == "1")
                             "DAEMON" -> s.copy(daemonAlive = v == "1")
                             "TSBIN" -> s.copy(tailscaleVersion = v)
+                            "TSMODE" -> s.copy(tailscaleMode = v.trim())
                             "FREQ" -> s.copy(frequencyMhz = v.toIntOrNull() ?: 0)
                             "CHANBW" -> s.copy(bandwidthMhz = v.toIntOrNull() ?: 0)
                             "TXPWR" -> s.copy(txPowerDbm = v.toIntOrNull())
                             "SHZ_CONF" -> s.copy(liveConfigPrint = v)
+                            "ACL_REV" -> s.copy(aclRev = v.trim().ifEmpty { null })
+                            "ACL_ERR" -> s.copy(aclError = v.trim())
                             "SHZ_MAXCLIENTS" -> s.copy(phoneHotspot = (s.phoneHotspot ?: PhoneHotspotSupport()).copy(maxClients = v == "1"))
                             "SHZ_BLOCK" -> s.copy(phoneHotspot = (s.phoneHotspot ?: PhoneHotspotSupport()).copy(blocking = v == "1"))
                             "SHZ_ISOLATION" -> s.copy(phoneHotspot = (s.phoneHotspot ?: PhoneHotspotSupport()).copy(isolation = v == "1"))
@@ -540,7 +626,7 @@ data class EngineStatus(
                     }
                 }
             }
-            return s.copy(clients = clients, log = log, exits = exits, subnets = subnets)
+            return s.copy(clients = clients, log = log, exits = exits, subnets = subnets, aclSkipped = aclSkipped.distinct(), tsNodes = tsNodes)
         }
     }
 }
@@ -571,6 +657,24 @@ data class PhoneHotspotSupport(
     val channels5: List<Int> = emptyList(),
 )
 
+/**
+ * Engine's view of one group's Tailscale instance: its state (tailscaled's BackendState, or "down"), and who it is in
+ * the tailnet as of its last sign-in seen (kept while it is down: the management server matches its machine by it).
+ */
+data class TsNodeStatus(
+    val groupId: String,
+    val state: String,
+    val nodeId: String? = null,
+    val ip: String? = null,
+    val hostname: String? = null,
+    /** The group's exit node is online (null: no exit node, or not known). */
+    val exitOnline: Boolean? = null,
+    /** The login link while it waits for a login. */
+    val authUrl: String? = null,
+    /** Why it can't start (null: it can, or the engine doesn't say). */
+    val error: String? = null,
+)
+
 /** Engine's view of one group shared with the tailnet (as of its watchdog's last pass). */
 data class SubnetStatus(
     val groupId: String,
@@ -583,7 +687,10 @@ data class SubnetStatus(
 /** Engine's view of one exit-node group (as of its watchdog's last pass, every few seconds). */
 data class ExitStatus(
     val groupId: String,
-    /** The group's internet goes through the exit node right now (else: normal internet). */
+    /**
+     * The group's internet goes through the exit node right now, or waits for it for a moment ([backendState] isn't
+     * Running then); else: normal internet.
+     */
     val active: Boolean,
     /** Tailscale state of the group's instance: Running, NeedsLogin, Starting, down... */
     val backendState: String,

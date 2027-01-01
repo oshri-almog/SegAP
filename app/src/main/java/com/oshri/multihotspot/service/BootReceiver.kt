@@ -12,7 +12,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * After the phone starts (or SegAP is updated): brings the USB links up, so RC32s plugged into the phone get their
- * addresses, routes and firewall without SegAP being opened first. Phones without links run nothing here (no su).
+ * addresses, routes and firewall without SegAP being opened first. A device that lost power while the hotspot had its
+ * only Wi-Fi interface gets its Wi-Fi back. Other phones without links run nothing here (no su).
  * The hotspot itself is never started at boot. An enrolled phone also reconnects to its management server.
  */
 class BootReceiver : BroadcastReceiver() {

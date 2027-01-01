@@ -110,7 +110,7 @@ object Rc32Manager {
      * The only way to get one: the address always comes from the engine.
      */
     fun api(linkId: String): Rc32Api? {
-        val link = config?.usbLink(linkId) ?: return null
+        val link = config?.usbLink(linkId)?.takeUnless { LinuxBoards.isLinux(it.serial) } ?: return null
         return Rc32Api.forLink(usb?.link(linkId), link.serial, store)
     }
 
@@ -183,14 +183,14 @@ object Rc32Manager {
     /**
      * Links whose RC32 can be asked: up with an address for the board. Not a phone-is-the-router link whose board
      * hasn't answered on the link yet (no_peer_*): it isn't there, or not in uplink mode, and every call would only
-     * wait for its timeout.
+     * wait for its timeout. Never a board that runs SegAP itself: it has no such API ([LinuxBoards]).
      */
     private fun upLinks(): Set<String> {
         val c = config ?: return emptySet()
         val u = usb ?: return emptySet()
         return c.usbLinks.filter { l ->
             val s = u.link(l.id)
-            l.enabled && s != null && s.up && s.peer != null && s.reason?.startsWith("no_peer") != true
+            l.enabled && !LinuxBoards.isLinux(l.serial) && s != null && s.up && s.peer != null && s.reason?.startsWith("no_peer") != true
         }.map { it.id }.toSet()
     }
 

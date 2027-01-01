@@ -116,6 +116,15 @@ test("config: unknown keys survive, keys sorted, router fields only when set", f
 	eq(lon, 2, "lon")
 end)
 
+test("config: a phone's Android-only fields are kept, not checked", function()
+	for _, iface in ipairs({ "wlan0", "usb", "usb:0e:5e:a1:00:7c:31" }) do
+		local c = C.default()
+		c.iface, c.bssid, c.wifiMode = iface, "nope", "KEEP"
+		eq(#C.validate(c), 0, "problems with " .. iface)
+		eq(assert(C.parse(c:marshal())).iface, iface, "iface kept")
+	end
+end)
+
 test("config: validation messages (the app's)", function()
 	local c = assert(C.parse('{"ssid":"","channel":14,"maxClients":0,"groups":[{"id":"Bad!","name":"N","password":"short","gateway":"10.0.0.0","prefix":24,"dhcpStart":"10.0.0.10","dhcpEnd":"10.0.0.20"}],"bands":["2g","2g"],"width5":30}'))
 	local msgs = {}

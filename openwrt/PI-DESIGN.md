@@ -1464,3 +1464,30 @@ radio as a station, both 2.4 GHz only. The set-up went through `segapd ctl`, not
   SegAP keeps a small copy on the card since then (§5.6); not yet seen on the Pi.
 - **Not tried:** a phone, a device on 5 GHz (the access point ran there for 8 minutes without one), the remedy for a deaf radio, the devices'
   internet when the cable fails, and what else §12.4 names.
+
+### 17.9 Version 0.9.4-1 on the Raspberry Pi, 1 January 2027
+
+The Zero 2 W of §17.8, kernel 6.18.65, one device (the Pi's other adapter in a network namespace, so a few centimetres away), 2.4 GHz.
+
+**Seen**
+
+- Upgrade from 0.9.3-1 and, after a purge, `install.sh` with the public download (48 s): the Pi's own network was the same before and after.
+- RTL8812CU: 6 of 6 starts good. Two networks: joined after 0.6 s, address after 0.7 to 4 s. The guest reached nothing at home, and neither SSH nor the
+  page of the Pi (IPv4). In the first 1 to 2 s after the address some pings to the gateway get lost; the cause isn't known.
+- Blocking: off after about 1 s, hostapd's process the same.
+- `segap-rtw88-usb install`: 51 s and 48 s, at least 93 MB of memory left, the page answered 23 of 23 requests. Loaded without a restart the access point was
+  back 28 s after the stop. 10 minutes of traffic (175 MB each way): gateway 600 of 600 pings, no false restart, no kernel message. There were no USB errors
+  that evening, so the cure itself wasn't seen again. `remove` left nothing.
+- A restart with two networks on: page after 54 s, both networks back, the log from before it is there.
+
+**RTL8192CU as an access point:** of ten starts 1 was good, 5 gave no data, 4 were half bad. Eight more, 30 s each: 3 good, 1 without data, 3 without any connection, 1 half bad.
+
+- The starts without data were noticed each time, 18 to 57 s after the access point was up; 3 of 5 worked after the restart. Once three restarts didn't
+  help, the third with the driver loaded again.
+- **Open: half-bad starts aren't noticed.** The device joins, gets data for about 2 s, loses the access point (reason 4) and joins again: 40 times in 300 s, and nothing
+  in the log. In `wifi/trial.go` each visit answers at first, so TryFresh holds the verdict back, and `sample()` begins anew with every visit. Idea, not tried:
+  count visits that ended before TryWell, and with a weak driver take about 5 of them within 2 minutes as a reason.
+- **Open:** a start in which the password exchange never ends isn't noticed either; it looks like a wrong password.
+- **Open:** choosing this adapter gives no warning in the answer to `apply` or in `status`, only in `platform_get`.
+
+**Not repeated with this version on the Pi:** two devices at once, so their separation; the PC's test adapter was switched off.
