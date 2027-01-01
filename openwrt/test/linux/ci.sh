@@ -5,6 +5,7 @@
 #   ci.sh page                    the web page's type check and tests
 #   ci.sh package                 segapd/dist/pi: the package, install.sh and SHA256SUMS, looked at once more; two builds of it are equal
 #   ci.sh scripts                 the package and install.sh in Debian containers: installed, upgraded, removed (test/linux/package)
+#   ci.sh vm <test...>            tests in the virtual machine (test/linux/vm), with the package made here. It needs /dev/kvm
 #   ci.sh tag <tag>               may this commit be released under this tag?
 #   ci.sh draft <tag> <folder>    makes the draft of a release on GitHub from the files of "package". It never publishes
 #
@@ -104,6 +105,15 @@ scripts() {
 	[ "$(tail -n 1 $SEGAPD/dist/pi-test/systemd.log)" = "ALL GOOD" ] || die "systemd.sh: see above"
 }
 
+vm() {
+	named "${GO:-golang:alpine}" golang:alpine
+	sh openwrt/test/linux/package/packages.sh
+	docker volume create segap-pi-vm > /dev/null
+	in_vm() { in_image "${DEBIAN:-debian:trixie}" "--device /dev/kvm -e VM_LIMIT=$1 -v segap-pi-vm:/vm" "sh openwrt/test/linux/vm/run.sh $2"; }
+	in_vm 1500 prepare
+	in_vm 3000 "/src/$SEGAPD/dist/pi-test/segap_0.9.3-1_amd64.deb $*"
+}
+
 tag() {
 	[ "${1:-}" = "linux-v$VERSION" ] || die "the tag is ${1:-missing}, and openwrt/package/VERSION says $VERSION: the tag must be linux-v$VERSION"
 	# The command in the manual fetches install.sh from master.
@@ -131,6 +141,7 @@ case "$step ${1:-}" in
 "page ") in_image "${NODE:-node:22-alpine}" "" "sh openwrt/test/linux/ci.sh page --here" ;;
 "package ") package ;;
 "scripts ") scripts ;;
+"vm "*) vm "$@" ;;
 "tag "*) tag "$@" ;;
 "draft "*) draft "$@" ;;
 *) die "unknown step \"$step\": see the head of this script" ;;

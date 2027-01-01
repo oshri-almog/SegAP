@@ -14,6 +14,7 @@ docker run --rm --device /dev/kvm --cpus 2 --memory 2g -v segap-pi-vm:/vm -v "$P
 ```
 
 (On Git Bash put `MSYS_NO_PATHCONV=1` before `docker`.) Names of tests after the package run only those: `... 10-first-network`.
+GitHub runs them too: the last commit of a push names them in its message, `[vm 10-first-network 70-package]` (`../ci.sh vm <test...>`).
 `run.sh prepare` only makes the disk. The container needs no privileges but `/dev/kvm`.
 
 The first run downloads Debian's cloud image (437 MB; its version and SHA-512 are fixed in `vm.py`) and makes the disk, which
@@ -61,6 +62,7 @@ A test prints `PASS` and `FAIL` lines, and the last line of each says how it wen
 | `13-power` | The limit of the transmit power: from an access point's first moment, changed while it runs, gone when it stops |
 | `14-bad-start` | An access point that is up but moves no data: SegAP notices by its devices and starts it again; one faulty device beside a good one is no reason; growing pauses and a warning when it doesn't help |
 | `15-rights` | What `segapduser` can do with its three rights and what it can't, program by program; what the root helper does for it and never does; pipes and links in its folders |
+| `16-exit-node` | A network with an exit node while SegAP can't run its Tailscale: no internet, also for an open download, and the status says why; the home and another network are as before |
 | `20-power-cut` | The power goes while a network runs, and while a change waits for its confirmation |
 | `30-isolation` | Devices are kept apart: unicast to the other one's MAC, in one network and across two, on one radio and two; while segapd is dead, around a restart of hostapd, after `nft flush ruleset`. With each protection off the frames arrive |
 | `31-access` | What a network may reach: internet, home, other networks, the Pi; names; false addresses; a download that ends with its permission; blocked devices (without a new start of the access point), fixed addresses, the access policy, passwords |
@@ -75,6 +77,7 @@ A test prints `PASS` and `FAIL` lines, and the last line of each says how it wen
 | `61-guard` | Changes that nobody confirms or that cost the Pi its connection; a cable that is pulled out |
 | `62-cut-applies` | The power goes at five moments of an apply |
 | `63-country` | A country without the channel of the Pi's own Wi-Fi is refused; another one is taken, and taken back |
+| `64-helper-hangs` | The root helper hangs, then the firewall is gone and can't be loaded: both access points are off the air within seconds, and come back when it works again |
 | `70-package` | `install.sh`, an upgrade, one that doesn't work, the power cut in two phases of an upgrade, removed after a restart, installed again, purged |
 | `71-rescue` | Installed with apt from a file, with settings of the user's own around it; a timer that removes SegAP and restarts the Pi when nobody winds it up |
 | `73-from-root` | A SegAP that ran as root becomes `segapduser`'s with the upgrade, goes back to the old package, and comes again, over a restart. It needs `segap_0.9.2-1_amd64.deb` beside the tested package: version 0.9.4 or older, built with `SEGAP_VERSION=0.9.2-1` from commit `bedc5b9` |
