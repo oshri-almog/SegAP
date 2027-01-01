@@ -12,7 +12,9 @@
  *   the x-segap-console-code header: checked first, before the body is read and before the rate limiter, so
  *   without it nobody reaches a password check or uses up the login limit.
  * - The package (MGMT_INSTALL=deb) has no console service and no namespace of its own: the listener is always there,
- *   on 127.0.0.1 (MGMT_LOCAL_HOST), where `tailscale serve` has nothing for this port; the gate is the same code.
+ *   on 127.0.0.1 (MGMT_LOCAL_HOST). Its tailscaled passes connections to the machine's tailnet address on to loopback
+ *   (userspace networking), so the tailnet may reach it, too, unless the policy opens only 443 and 8443: the gate is
+ *   the same code.
  * - Only Host names 127.0.0.1, localhost and [::1] are served (a page on another name cannot rebind to it).
  * - Admins only, with sessions of their own (cookie segap_local_sid, scope "local", 2 h, not Secure: plain http on
  *   loopback). Routes: setup, login, logout, me, /api/v1/tailscale/* and the UI; no agent routes, no live socket,
