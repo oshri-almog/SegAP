@@ -113,7 +113,7 @@ func (t *trial) loser(l *Limits, now time.Time, roamed func(mac string) bool) (w
 			continue
 		}
 		// (The status goes on naming the same one.)
-		if mac == t.told || who != t.told && (n > times || n == times && mac < who) {
+		if who == "" || mac == t.told || who != t.told && (n > times || n == times && mac < who) {
 			who, times = mac, n
 		}
 	}
