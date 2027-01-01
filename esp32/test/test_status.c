@@ -146,6 +146,7 @@ cJSON *segap_store_list(const char *d, int f, int m, segap_why_t *w) { return !s
 esp_err_t segap_store_eject(segap_why_t *w) { return ESP_FAIL; }
 void segap_store_mount(void) { looks++; }
 void segap_ts_status(segap_ts_status_t *s) { memset(s, 0, sizeof *s); }
+void segap_ts_server_text(char *out, size_t n) { strlcpy(out, "relay 4", n); }
 void segap_agent_status(segap_agent_status_t *s) { memset(s, 0, sizeof *s); }
 void segap_update_status(segap_update_status_t *s) { memset(s, 0, sizeof *s); }
 

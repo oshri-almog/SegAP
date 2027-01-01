@@ -37,7 +37,7 @@ console_class_t console_class(const char *line) {
     // Exactly these: "config export" or "log clear" are something else
     static const char *const board_reads[] = { "status", "clients", "config", "log", "uplink", "gps", "gps diag", NULL };
     static const char *const board_acts[] = { "halow base", "gps probe", "gps listen", "mesh", "ping", "battery", "display", "update", "reboot", "halowtest", NULL };
-    static const char *const reads[] = { "help", "status", "tasks", "mem", "net", "plan", "settings", "ports", "ports look", "usb", "uplink", "gps", "gps look",
+    static const char *const reads[] = { "help", "status", "tasks", "mem", "net", "ts", "plan", "settings", "ports", "ports look", "usb", "uplink", "gps", "gps look",
         "card", "pins", "crash show", NULL };
     static const char *const reads_with[] = { "log", "card list", NULL };
     static const char *const acts[] = { "restart", "flash", "fw back", "crash panic", "crash radio", "settings keep", "settings undo", "survey", "survey 5g", "gps stop",

@@ -659,16 +659,16 @@ static void test_server_away(void) {
     guard_rec_t r = { 0 };
     guard_look_state_t s = { 0 };
     guard_look_t away = { .enrolled = true, .online = true, .clients = 3 }, there = { .enrolled = true, .online = true, .connected = true }, off = { .enrolled = true };
-    counts_t c = look(&r, &s, away, 1799);
+    counts_t c = look(&r, &s, away, 239);
     assert(!c.tailscale);
     c = look(&r, &s, away, 1);
     assert(c.tailscale == 1);
     c = look(&r, &s, away, 7200);
-    assert(c.server == 1 && c.at == 5400 && !c.tailscale);           // two hours after it went, devices or not
+    assert(c.server == 1 && c.at == 6960 && c.tailscale == 1);       // once more after half an hour; two hours after it went, devices or not
     // after the restart: once a day, and only while nobody is there
     memset(&s, 0, sizeof s);
     c = look(&r, &s, away, 3 * 86400);
-    assert(!c.server && c.tailscale == 1);
+    assert(!c.server && c.tailscale == 2);
     away.clients = 0;
     c = look(&r, &s, away, 10);
     assert(c.server == 1);
@@ -678,7 +678,7 @@ static void test_server_away(void) {
     // the server was there: patience from the beginning
     memset(&s, 0, sizeof s);
     look(&r, &s, away, 7000); look(&r, &s, there, 1);
-    assert(!s.silent_s && look(&r, &s, away, 1799).tailscale == 0);
+    assert(!s.silent_s && look(&r, &s, away, 239).tailscale == 0);
     // a weak uplink doesn't start the time again, and time without internet doesn't count
     memset(&s, 0, sizeof s); r.server_at = 0;
     for (int i = 0; i < 71; i++) { c = look(&r, &s, away, 100); assert(!c.server); c = look(&r, &s, off, 500); assert(!c.server && !c.uplink); }

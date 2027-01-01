@@ -83,7 +83,7 @@ typedef struct {
     bool our_fault;             // the radio is dead or a driver is silent: a restart can help
     int clients;                // devices on the hotspot
 } guard_look_t;
-typedef struct { uint32_t silent_s, offline_s; bool was_online, tailscale; } guard_look_state_t;
+typedef struct { uint32_t silent_s, offline_s; bool was_online; uint8_t tailscale; } guard_look_state_t;    // tailscale: how often it was started again
 typedef enum { LOOK_FINE, LOOK_TAILSCALE, LOOK_SERVER, LOOK_UPLINK } guard_do_t;        // start Tailscale again; restart for the server, for an uplink
 guard_do_t guard_look(guard_rec_t *r, guard_look_state_t *s, const guard_look_t *in);   // once a second
 

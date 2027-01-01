@@ -314,6 +314,7 @@ static const command_t commands[] = {
     { "rc32", "rc32 [serial] <command>           one command for a HaLow board on USB, e.g. rc32 status", cmd_rc32 },
     { "restart", "restart", cmd_restart },
     { "net", "net                               uplinks, radio, networks and devices in detail", core_cmd_net },
+    { "ts", "ts                                Tailscale, and how the management server is reached", core_cmd_ts },
     { "plan", "plan                              what the settings mean: networks, addresses, boards, uplinks", core_cmd_plan },
     { "settings", "settings [keep|undo]              a change on trial: keep it, or take it back", core_cmd_settings },
     { "ports", "ports [look]                      Ethernet and the main USB port; look: for the Ethernet module again", core_cmd_ports },

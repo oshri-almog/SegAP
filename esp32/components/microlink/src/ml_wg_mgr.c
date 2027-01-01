@@ -1288,6 +1288,11 @@ static void process_peer_updates(microlink_t *ml) {
             wg_mgr_trigger_handshake(ml, update->vpn_ip);
             wg_mgr_send_cmm(ml, update->vpn_ip);
             break;
+        case ML_PEER_REQ_DROP_PATHS:    /* SegAP: another uplink */
+            for (int i = 0; i < ml->peer_count; i++) {
+                if (ml->peers[i].active) drop_direct_path(ml, &ml->peers[i]);
+            }
+            break;
         case ML_PEER_REQ_CMM_ALL:
             /* (Re)start from the first slot; cmm_sweep_step() paces it. */
             ml->cmm_sweep_active = true;
@@ -1329,7 +1334,7 @@ static void cmm_sweep_step(microlink_t *ml) {
 
 esp_err_t ml_wg_mgr_post_request(microlink_t *ml, int action, uint32_t vpn_ip) {
     if (!ml || !ml->peer_update_queue) return ESP_ERR_INVALID_STATE;
-    if (action != ML_PEER_REQ_HANDSHAKE && action != ML_PEER_REQ_CMM_ALL) {
+    if (action != ML_PEER_REQ_HANDSHAKE && action != ML_PEER_REQ_CMM_ALL && action != ML_PEER_REQ_DROP_PATHS) {
         return ESP_ERR_INVALID_ARG;
     }
     ml_peer_update_t *req = ml_psram_calloc(1, sizeof(ml_peer_update_t));
@@ -1646,6 +1651,18 @@ static void process_disco_ping(microlink_t *ml, const ml_rx_packet_t *pkt,
         ml_derp_queue_send(ml, p->public_key, pong, pong_len);
     }
 
+    /* SegAP: as tailscaled does, the address the PING came from is tried in return. A peer behind a NAT (Docker, a home router)
+     * comes from a port it doesn't know itself, and since WireGuard no longer takes unchecked addresses only this finds the
+     * direct way to it. At most once per ML_DISCO_PING_INTERVAL_MS. */
+    uint64_t now = ml_get_time_ms();
+    if (direct_sent && !p->has_direct_path && now - p->last_back_ping_ms >= ML_DISCO_PING_INTERVAL_MS) {
+        uint8_t ping[256];
+        size_t ping_len = 0;
+        p->last_back_ping_ms = now;
+        disco_build_ping(ml, peer_idx, disco_new_round(), pkt->src_ip, pkt->src_port, ping, &ping_len);
+        disco_udp_sendto(ml, ping, ping_len, pkt->src_ip, pkt->src_port);
+    }
+
     ESP_LOGD(TAG, "PONG sent to %s (%s)", p->hostname, direct_sent ? "direct" : "DERP");
 }
 
@@ -1724,10 +1741,7 @@ static void disco_apply_direct_path(microlink_t *ml, ml_peer_t *p, bool switched
                  (int)((p->best_ip >> 24) & 0xFF), (int)((p->best_ip >> 16) & 0xFF),
                  (int)((p->best_ip >> 8) & 0xFF), (int)(p->best_ip & 0xFF),
                  (int)p->best_port, p->hostname, err);
-        p->has_direct_path = false;
-        p->trust_until_ms = 0;
-        p->best_ip = 0;
-        p->best_port = 0;
+        drop_direct_path(ml, p);
         return;
     }
     if (up) return;
@@ -2324,6 +2338,24 @@ static void wg_publish_session_state(microlink_t *ml) {
         if (__atomic_load_n(&ml->wg_session_up_ip[i], __ATOMIC_RELAXED) != up_ip) {
             __atomic_store_n(&ml->wg_session_up_ip[i], up_ip, __ATOMIC_RELEASE);
         }
+    }
+}
+
+void microlink_peer_text(microlink_t *ml, uint32_t vpn_ip, char *out, size_t size) {
+    int i = find_peer_by_ip(ml, vpn_ip);
+    if (!size) return;
+    if (i < 0) { snprintf(out, size, "not known"); return; }
+    const ml_peer_t *p = &ml->peers[i];
+    uint64_t now = ml_get_time_ms();
+    int n = snprintf(out, size, "relay %u (ours %u, %s), direct path %s", p->derp_region, ml->derp_home_region,
+                     ml->derp.connected ? "connected" : "not connected", p->has_direct_path ? "yes" : "no");
+    if (p->has_direct_path && n > 0 && (size_t)n < size) {
+        n += snprintf(out + n, size - n, " %u.%u.%u.%u:%u, %lu ms, trusted for %lld ms", (unsigned)(p->best_ip >> 24), (unsigned)(p->best_ip >> 16 & 255),
+                      (unsigned)(p->best_ip >> 8 & 255), (unsigned)(p->best_ip & 255), p->best_port, (unsigned long)p->best_rtt_ms, (long long)(p->trust_until_ms - now));
+    }
+    if (ml->wg_netif && p->wg_peer_index >= 0 && n > 0 && (size_t)n + 3 < size) {
+        out[n++] = ';'; out[n++] = ' ';
+        wireguardif_peer_text((struct netif *)ml->wg_netif, (u8_t)p->wg_peer_index, out + n, size - n);
     }
 }
 

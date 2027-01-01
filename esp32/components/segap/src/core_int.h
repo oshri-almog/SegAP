@@ -78,6 +78,7 @@ void core_remote_start(bool after_reset);               // reads the switch; a d
 void core_usage(const char *command);
 void core_cmd_net(int n, char **w);                     // console_look.c
 void core_cmd_plan(int n, char **w);
+void core_cmd_ts(int n, char **w);
 void core_cmd_uplink(int n, char **w);
 void core_cmd_ports(int n, char **w);
 void core_cmd_survey(int n, char **w);

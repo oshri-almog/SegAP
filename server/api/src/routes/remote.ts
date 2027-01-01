@@ -26,7 +26,7 @@ import { SEGAPD_UPGRADE_CAP } from "./software.js";
  * typed can hold a password or an enrollment code (`wifi <name> <password>`).
  */
 const KNOWN = [
-  /^(help|status|tasks|mem|net|plan|settings( keep| undo)?|ports( look)?|usb|gps( look| stop)?|card( eject| mount)?|pins|restart|flash|fw back|survey( 5g)?)$/,
+  /^(help|status|tasks|mem|net|ts|plan|settings( keep| undo)?|ports( look)?|usb|gps( look| stop)?|card( eject| mount)?|pins|restart|flash|fw back|survey( 5g)?)$/,
   /^(log( \d+)?( app| radio| usb)?|log (prev|level .+)|safe( .+)?|uplink( (fault|use) .+)?|usb again( .+)?|gps play( .+)?|card list( .+)?|crash (show|panic|radio|hang-\S+))$/,
   /^rc32 [0-9a-f]{12} (status|clients|config|log|uplink|gps( diag)?|(halow base|gps probe|gps listen|mesh|ping|battery|display|update|reboot|halowtest)( .+)?)$/i,
 ];

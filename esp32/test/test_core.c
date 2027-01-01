@@ -219,7 +219,7 @@ static void test_kept(void) {
 static void test_console(void) {
     static const char *const free_[] = { "status", " status ", "help", "tasks", "mem", "net", "usb", "crash show", "crash  show", "log", "log 200", "log 2000 usb", "log prev",
         "rc32 0E5EA1000001 status", "rc32 0e5ea1000001  config", "rc32 0E5EA1000001 clients", "rc32 0E5EA1000001 log", "rc32 0E5EA1000001 uplink", "rc32 0E5EA1000001 gps", "rc32 0E5EA1000001 gps diag",
-        "plan", "settings", "ports", "ports look", "uplink", "gps", "gps look", "card", "card list", "card list logs", "pins" };
+        "ts", "plan", "settings", "ports", "ports look", "uplink", "gps", "gps look", "card", "card list", "card list logs", "pins" };
     static const char *const dangerous[] = { "restart", "safe", "safe on", "safe off", "fw back", "log level usb debug", "crash panic", "crash hang-agent", "crash radio", "uplink fault usb internet 60",
         "rc32 0E5EA1000001 halow base switch", "rc32 0E5EA1000001 mesh set 1", "rc32 0E5EA1000001 mesh", "rc32 0E5EA1000001 ping 1.1.1.1 3", "rc32 0E5EA1000001 battery scan", "rc32 0E5EA1000001 display next",
         "rc32 0E5EA1000001 update check", "rc32 0E5EA1000001 reboot", "rc32 0E5EA1000001 halowtest stall", "rc32 0E5EA1000001 gps probe", "rc32 0E5EA1000001 gps listen 44 9600",

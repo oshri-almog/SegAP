@@ -388,6 +388,9 @@ static err_t wireguardif_output_to_peer(struct netif *netif, struct pbuf *q, con
 	// Unlocked hint only (re-checked under the lock): don't allocate a pbuf
 	// for a peer that has no keys at all.
 	if (!peer->curr_keypair.valid && !peer->prev_keypair.valid) {
+		wg_state_lock();
+		peer->send_handshake = true;	// SegAP: waiting traffic asks for one, as below
+		wg_state_unlock();
 		return ERR_CONN;
 	}
 
@@ -579,7 +582,7 @@ static void wireguardif_process_response_message(struct wireguard_device *device
 	}
 	wg_state_lock();
 	// Update the peer location
-	update_peer_addr(peer, addr, port);
+	if (device->udp_pcb) update_peer_addr(peer, addr, port);	// SegAP: see below
 	// Session is up - reset the give-up counter for the next time we need it.
 	peer->handshake_attempts = 0;
 	bool started = wireguard_start_session(peer, true);
@@ -732,7 +735,10 @@ static void wireguardif_process_data_message(struct wireguard_device *device, st
 
 						// 3. Authentic and fresh: the outer source address may now update the
 						// peer endpoint (roaming). DERP-delivered packets (0.0.0.0) are ignored.
-						update_peer_addr(peer, addr, port);
+						// SegAP: not in magicsock mode, as in tailscaled. There only DISCO sets the endpoint: nobody checks an
+						// address learned here, so when it died everything to this peer was lost for good, while its
+						// handshakes, answered over DERP, kept the session "up".
+						if (device->udp_pcb) update_peer_addr(peer, addr, port);
 
 						now = wireguard_sys_now();
 						keypair->last_rx = now;
@@ -1001,7 +1007,7 @@ void wireguardif_network_rx(void *arg, struct udp_pcb *pcb, struct pbuf *p, cons
 				peer = wireguard_process_initiation_message(device, msg_initiation);
 				if (peer) {
 					// Update the peer location
-					update_peer_addr_locked(peer, addr, port);
+					if (device->udp_pcb) update_peer_addr_locked(peer, addr, port);		// SegAP: see above
 
 					// Build the response and start the responder session
 					struct message_handshake_response resp_msg;
@@ -1778,12 +1784,36 @@ err_t wireguardif_forget_endpoint(struct netif *netif, u8_t peer_index) {
 	err_t result = wireguardif_lookup_peer(netif, peer_index, &peer);
 	if (result == ERR_OK) {
 		wg_state_lock();
+		if (!ip_addr_isany(&peer->ip)) peer->last_initiation_tx = 0;	// one that is under way went to the dead address
 		ip_addr_set_any(false, &peer->ip);
 		ip_addr_set_any(false, &peer->connect_ip);
 		peer->port = peer->connect_port = 0;
 		wg_state_unlock();
 	}
 	return result;
+}
+
+static int peer_key_text(const struct wireguard_keypair *k, const char *name, uint32_t now, char *out, size_t size) {
+	if (!k->valid) return snprintf(out, size, ", %s no key", name);
+	return snprintf(out, size, ", %s key %lu s old, made by %s, sent %llu, heard %ld s ago", name, (unsigned long)(now - k->keypair_millis) / 1000,
+		k->initiator ? "us" : "them", (unsigned long long)k->sending_counter, k->last_rx ? (long)((now - k->last_rx) / 1000) : -1L);
+}
+
+void wireguardif_peer_text(struct netif *netif, u8_t peer_index, char *out, size_t size) {
+	struct wireguard_peer *peer;
+	if (size) out[0] = 0;
+	if (!size || wireguardif_lookup_peer(netif, peer_index, &peer) != ERR_OK) return;
+	wg_state_lock();
+	uint32_t now = wireguard_sys_now();
+	char ip[20];
+	ipaddr_ntoa_r(&peer->ip, ip, sizeof ip);
+	int n = snprintf(out, size, "sends to %s:%u%s, %s, active %d, wants a handshake %d, attempts %u, asked %ld s ago", ip_addr_isany(&peer->ip) ? "the relay" : ip, peer->port,
+		ip_addr_isany(&peer->connect_ip) ? "" : " (or back to a stored address)", wg_peer_can_send(peer) ? "up" : "not up", peer->active, peer->send_handshake,
+		(unsigned)peer->handshake_attempts, peer->last_initiation_tx ? (long)((now - peer->last_initiation_tx) / 1000) : -1L);
+	const struct wireguard_keypair *k[] = { &peer->curr_keypair, &peer->prev_keypair, &peer->next_keypair };
+	static const char *const names[] = { "current", "old", "next" };
+	for (int i = 0; i < 3 && n > 0 && (size_t)n < size; i++) n += peer_key_text(k[i], names[i], now, out + n, size - n);
+	wg_state_unlock();
 }
 
 err_t wireguardif_connect_derp(struct netif *netif, u8_t peer_index) {
@@ -1793,6 +1823,13 @@ err_t wireguardif_connect_derp(struct netif *netif, u8_t peer_index) {
 		wg_state_lock();
 		// Mark peer as active so timer will initiate handshakes
 		peer->active = true;
+		// SegAP: one over DERP is under way. A new one would make its answer void: asked every 2 s, with a round trip longer
+		// than that (a full uplink), there was never a session.
+		if (ip_addr_isany(&peer->ip) && peer->handshake.valid && peer->handshake.initiator && !wireguardif_can_send_initiation(peer)) {
+			peer->handshake_attempts = 0;
+			wg_state_unlock();
+			return ERR_OK;
+		}
 		// Force immediate handshake by setting send_handshake flag
 		peer->send_handshake = true;
 		// CRITICAL: Clear endpoint IP/port to force DERP relay output!

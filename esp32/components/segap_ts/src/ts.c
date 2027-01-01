@@ -469,6 +469,17 @@ void segap_ts_status(segap_ts_status_t *out) {
     xSemaphoreGive(lock);
 }
 
+void segap_ts_server_text(char *out, size_t size) {
+    strlcpy(out, "Tailscale is off", size);
+    if (!lib_lock) return;
+    xSemaphoreTake(lib_lock, portMAX_DELAY);
+    if (ml) {
+        if (server.addr) microlink_peer_text(ml, lwip_ntohl(server.addr), out, size);
+        else strlcpy(out, "no server", size);
+    }
+    xSemaphoreGive(lib_lock);
+}
+
 esp_err_t segap_ts_resolve(const char *name, esp_ip4_addr_t *out) {
     out->addr = 0;
     if (!lib_lock) return ESP_ERR_INVALID_STATE;

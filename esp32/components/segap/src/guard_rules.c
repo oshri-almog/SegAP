@@ -258,7 +258,7 @@ static bool due(const guard_rec_t *r, uint32_t at, uint32_t every) { return !at 
 
 guard_do_t guard_look(guard_rec_t *r, guard_look_state_t *s, const guard_look_t *in) {
     if (in->hands_off) return LOOK_FINE;
-    if (in->connected) { s->silent_s = 0; s->tailscale = false; }
+    if (in->connected) { s->silent_s = 0; s->tailscale = 0; }
     if (in->online) {
         s->was_online = true;
         s->offline_s = 0;
@@ -271,7 +271,8 @@ guard_do_t guard_look(guard_rec_t *r, guard_look_state_t *s, const guard_look_t 
             guard_seal(r);
             return LOOK_SERVER;
         }
-        if (s->silent_s >= 1800 && !s->tailscale) { s->tailscale = true; return LOOK_TAILSCALE; }
+        // Early, because it costs seconds and a server that only restarts is back before; then once more
+        if ((s->silent_s >= 240 && !s->tailscale) || (s->silent_s >= 1800 && s->tailscale == 1)) { s->tailscale++; return LOOK_TAILSCALE; }
         return LOOK_FINE;
     }
     s->offline_s++;

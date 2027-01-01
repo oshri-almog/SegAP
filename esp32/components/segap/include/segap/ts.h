@@ -42,6 +42,7 @@ typedef struct {
     char routes[8][19];         // what is offered to the tailnet, "10.192.8.0/21"
 } segap_ts_status_t;
 void segap_ts_status(segap_ts_status_t *out);   // [any]
+void segap_ts_server_text(char *out, size_t size);      // how the management server is reached, for the console [any]
 
 // The address of another node of the tailnet by its full name ("mgmt.example.ts.net"). ESP_ERR_NOT_FOUND: not known (yet). [any]
 esp_err_t segap_ts_resolve(const char *name, esp_ip4_addr_t *out);

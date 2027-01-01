@@ -292,7 +292,7 @@ needed, and nobody's last change gets lost. After a trial that was undone there 
   after saving the log (3 s at most), and gets 20 s before the supervisor ends it.
 - Every start and every restart give the main USB port to the console and reset both USB controllers (`main_port.c`).
 
-**When the way is gone** (`guard_look()`, never during an update or a trial): internet but no server for 30 minutes → Tailscale starts again;
+**When the way is gone** (`guard_look()`, never during an update or a trial): internet but no server for 4 minutes → Tailscale starts again, and once more after 30;
 2 hours → one restart, then at most one a day and only with nobody on a network, HaLow boards' included; with somebody there again only after a
 day in which the server was there for 10 minutes. No internet at all for 30 minutes → a restart only when
 there was some since the start, or the device has reached its server before, and the fault is on our side (the radio is dead, the USB port hangs), at most every 6 hours. A hotspot

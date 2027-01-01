@@ -68,6 +68,16 @@ static void show_devices(void) {
     free(c);
 }
 
+void core_cmd_ts(int n, char **w) {
+    segap_ts_status_t s;
+    segap_ts_status(&s);
+    char *t = core_psram(800);
+    if (!t) return;
+    segap_ts_server_text(t, 800);
+    printf("%s " IPSTR " %s, relay %s, %d machines %s\nserver: %s\n", s.state == SEGAP_TS_UP ? "connected" : "not connected", IP2STR(&s.ip), s.name, s.relay, s.peers, s.error, t);
+    free(t);
+}
+
 void core_cmd_net(int n, char **w) {
     segap_hotspot_t h;
     segap_radio_t r = { 0 };

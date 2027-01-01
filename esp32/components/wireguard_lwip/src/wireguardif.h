@@ -162,6 +162,8 @@ void wireguardif_set_ip_filter(struct netif *netif, wireguard_ip_filter_fn rx_al
 err_t wireguardif_connect_derp(struct netif *netif, u8_t peer_index);
 // SegAP: the direct way to the peer has died: nothing may send there again.
 err_t wireguardif_forget_endpoint(struct netif *netif, u8_t peer_index);
+// SegAP: the state of one peer in words, for finding faults.
+void wireguardif_peer_text(struct netif *netif, u8_t peer_index, char *out, size_t size);
 
 // Shutdown WireGuard interface - cancels all timers before freeing resources
 // MUST be called before netif_remove/mem_free to prevent use-after-free in wireguardif_tmr

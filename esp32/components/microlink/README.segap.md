@@ -25,6 +25,10 @@ Each one is marked with `SegAP:` in the source.
 | 8 | `src/ml_nat66.c` | its table lies in PSRAM | 11 KB of internal memory for an IPv6 exit node, which SegAP doesn't offer |
 | 9 | `src/ml_stun.c` `ml_stun_pick_nearest_region` | every relay region is asked from a socket of its own, six at a time | a router with ESP-IDF's NAT (HaLowRouter before 1.11) remembers only the last destination of a port: only the last region was ever heard, always Dallas |
 | 10 | `src/ml_wg_mgr.c` `disco_periodic_probes` (the end of a direct path, `drop_direct_path`) and `wg_mgr_trigger_handshake`; `wireguardif_forget_endpoint` in `../wireguard_lwip/src/wireguardif.c`/`.h` | the address of a direct path that died is forgotten | the next handshake put it back: after a network cable was pulled nothing reached the server any more, for good, although the relay worked |
+| 11 | `../wireguard_lwip/src/wireguardif.c`: no roaming without an own socket; `src/ml_wg_mgr.c` `process_disco_ping`: a ping back to where theirs came from | only an address that DISCO has checked is sent to, as in tailscaled | WireGuard took the source of any packet as the peer's address and nobody checked it later: once it died (another uplink), nothing reached that peer any more until a restart, while the handshakes kept the session "up" |
+| 12 | `ML_PEER_REQ_DROP_PATHS`, sent by `microlink_rebind` | another uplink: no direct path is trusted any more | 15 s without the peers that had one |
+| 13 | `wireguardif_connect_derp`; `wireguardif_output_to_peer` | no second handshake while one is under way; traffic without keys asks for one | asked every 2 s, with a longer round trip there was never a session |
+| 14 | `microlink_peer_text`, `wireguardif_peer_text` | the state of one peer in words | console command `ts` |
 
 ## Subnet routes
 
