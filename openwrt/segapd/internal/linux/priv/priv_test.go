@@ -51,7 +51,7 @@ func (s shut) ReadFile(path string) ([]byte, error) {
 func rig() (*System, *helper, shut) {
 	f, h := shut{system.NewFake(), map[string]bool{}}, &helper{answer: "{}"}
 	now := time.Unix(1800000000, 0)
-	p := &System{System: f, root: h}
+	p := &System{System: f, root: h, soon: h}
 	p.now = func() time.Time { return now }
 	p.sleep = func(d time.Duration) { now = now.Add(d) }
 	return p, h, f
@@ -123,6 +123,41 @@ func TestTheHelpersErrors(t *testing.T) {
 	h.down = 1000
 	if err := host.SystemdOn(p); !errors.Is(err, roothelper.ErrNotRunning) || h.down < 900 {
 		t.Errorf("one that doesn't start: %v, %d", err, h.down)
+	}
+}
+
+// What keeps an access point in hand doesn't wait as long as a change in NetworkManager does.
+func TestAHelperThatHangs(t *testing.T) {
+	p, slow, _ := rig()
+	quick := &helper{answer: "{}", err: roothelper.ErrNotRunning}
+	p.soon = quick
+	if err := p.Exec("systemctl", "stop", "--no-block", "segap-hostapd@2g.service"); !errors.Is(err, roothelper.ErrNotRunning) {
+		t.Error(err)
+	}
+	for _, path := range []string{"/etc/ssh/sshd_config", "/etc/sysctl.conf", "/etc/ufw/sysctl.conf"} {
+		if _, ok := p.closedFile(path); ok {
+			t.Error(path)
+		}
+	}
+	_, _ = p.Query("ss", "-H", "-tanp")
+	_, _ = p.Query("journalctl", "-o", "cat", "--no-pager", "-n", "20", "_SYSTEMD_INVOCATION_ID=x")
+	if want := []string{`unit {"unit":"ap-2g","do":"stop"}`, "closed", `sockets {"which":"tcp"}`, `messages {"run":"x","lines":20}`}; !slices.Equal(quick.asked, want) || len(slow.asked) > 0 {
+		t.Errorf("%q %q", quick.asked, slow.asked)
+	}
+	real := New(system.NewFake())
+	if s, l := real.soon.(roothelper.Client), real.root.(roothelper.Client); s.Timeout > 30*time.Second || l.Timeout < time.Minute {
+		t.Errorf("%v %v", s.Timeout, l.Timeout)
+	}
+}
+
+func TestMessages(t *testing.T) {
+	p, h, f := rig()
+	h.answer = `"dnsmasq: failed to bind\n"`
+	if out, err := p.Query("journalctl", "-o", "cat", "--no-pager", "-n", "80", "_SYSTEMD_INVOCATION_ID=0123"); err != nil || out != "dnsmasq: failed to bind\n" {
+		t.Errorf("%q %v", out, err)
+	}
+	if want := []string{`messages {"run":"0123","lines":80}`}; !slices.Equal(h.asked, want) || len(f.Calls) > 0 {
+		t.Errorf("%q %q", h.asked, f.Calls)
 	}
 }
 

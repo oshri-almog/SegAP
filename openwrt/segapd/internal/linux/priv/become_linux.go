@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"os/user"
+	"strings"
 	"syscall"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/roothelper"
@@ -41,6 +42,7 @@ func Become(args []string) (code int, done bool) {
 		"--inh-caps=" + rights, "--ambient-caps=" + rights, "--bounding-set=" + rights, "--no-new-privs", "--", exe}, args...)...)
 	c.Cancel = func() error { return c.Process.Signal(syscall.SIGTERM) }
 	c.Dir = "/"
+	c.Env = environ(os.Environ())
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice == 0 {
 		c.Stdin = os.Stdin
@@ -57,4 +59,16 @@ func Become(args []string) (code int, done bool) {
 	}
 	fmt.Fprintln(os.Stderr, "segapd: as the user "+roothelper.Segapd+":", err)
 	return 1, true
+}
+
+// environ is what the command gets of root's environment. Everybody with its user can read it there, and root's may have a secret.
+func environ(all []string) []string {
+	var out []string
+	for _, v := range all {
+		switch name, _, _ := strings.Cut(v, "="); name {
+		case "PATH", "LANG", "LC_ALL", "TZ", "SERVICE_RESULT":
+			out = append(out, v)
+		}
+	}
+	return out
 }

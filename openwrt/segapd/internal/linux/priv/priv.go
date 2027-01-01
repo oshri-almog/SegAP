@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,7 @@ type Asker interface {
 type System struct {
 	system.System // with them alone
 	root          Asker
+	soon          Asker // for what must not wait long (soonLimit)
 	now           func() time.Time
 	sleep         func(time.Duration)
 
@@ -46,12 +48,16 @@ var _ platform.Asking = (*System)(nil)
 
 // New is s for a process without root's rights.
 func New(s system.System) *System {
-	return &System{System: s, root: roothelper.Client{Timeout: askLimit}, now: time.Now, sleep: time.Sleep}
+	return &System{System: s, root: roothelper.Client{Timeout: askLimit}, soon: roothelper.Client{Timeout: soonLimit}, now: time.Now, sleep: time.Sleep}
 }
 
 const (
 	// askLimit is for an action of many commands, each of which ends after a minute.
 	askLimit = 5 * time.Minute
+	// soonLimit is for a unit's start or stop and for what is only read. A helper that hangs must not keep segapd from looking
+	// after the firewall, nor an access point on the air that has to go: then its interface is deleted without the unit's stop
+	// (wifi.takeDown). systemd gives dnsmasq 10 seconds to stop.
+	soonLimit = 20 * time.Second
 	// helperStarts is how long a helper that isn't there is waited for: systemd starts it again after two seconds.
 	helperStarts = 10 * time.Second
 	closedFresh  = 5 * time.Second
@@ -59,6 +65,10 @@ const (
 
 // AsksRoot makes it a platform.Asking.
 func (*System) AsksRoot() {}
+
+// soon are the actions with soonLimit, and whether a helper that is being started is waited for (false: the answer can be done
+// without).
+var soon = map[string]bool{platform.ActUnit: true, platform.ActSockets: false, platform.ActMessages: false, platform.ActClosed: false}
 
 // ask waits for a helper that is being started, unless the answer can be done without.
 func (p *System) ask(action string, params any) (json.RawMessage, error) {
@@ -71,10 +81,15 @@ func (p *System) ask(action string, params any) (json.RawMessage, error) {
 			return nil, err
 		}
 	}
+	root := p.root
+	wait, quick := soon[action]
+	if quick {
+		root = p.soon
+	}
 	begun := p.now()
 	for {
-		out, err := p.root.Do(action, data)
-		if errors.Is(err, roothelper.ErrNoSocket) && p.now().Sub(begun) < helperStarts && action != platform.ActSockets && action != platform.ActClosed {
+		out, err := root.Do(action, data)
+		if errors.Is(err, roothelper.ErrNoSocket) && p.now().Sub(begun) < helperStarts && (wait || !quick) {
 			p.sleep(300 * time.Millisecond)
 			continue
 		}
@@ -111,11 +126,28 @@ func (p *System) Query(argv ...string) (string, error) {
 			if err != nil {
 				return p.System.Query(argv...) // without the names of other users' programs
 			}
-			var text string
-			return text, json.Unmarshal(out, &text)
+			return textOf(out)
+		}
+	}
+	// journalctl -o cat --no-pager -n <lines> _SYSTEMD_INVOCATION_ID=<run>
+	if len(argv) == 7 && argv[0] == "journalctl" && argv[4] == "-n" {
+		run, ok := strings.CutPrefix(argv[6], "_SYSTEMD_INVOCATION_ID=")
+		lines, err := strconv.Atoi(argv[5])
+		if ok && err == nil {
+			out, err := p.ask(platform.ActMessages, platform.RootMessages{Run: run, Lines: lines})
+			if err != nil {
+				return "", err
+			}
+			return textOf(out)
 		}
 	}
 	return p.System.Query(argv...)
+}
+
+func textOf(answer json.RawMessage) (string, error) {
+	var text string
+	err := json.Unmarshal(answer, &text)
+	return text, err
 }
 
 func rawParams(argv []string) any {
@@ -188,7 +220,7 @@ func (p *System) closedFile(path string) (string, bool) {
 		out, err := p.ask(platform.ActClosed, nil)
 		files := map[string]string{}
 		if err != nil || json.Unmarshal(out, &files) != nil {
-			return "", false
+			files = map[string]string{} // not asked again for each of the files: it may hang
 		}
 		p.closed, p.closedAt = files, p.now()
 	}

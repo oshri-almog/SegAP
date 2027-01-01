@@ -71,7 +71,7 @@ var limits = map[string]struct {
 	platform.ActNetworkdOn: {30, 10 * time.Minute}, platform.ActNetworkdOff: {30, 10 * time.Minute},
 	platform.ActAdapter: {60, time.Minute}, // and adapterMost
 	platform.ActTty:     {30, time.Minute},
-	platform.ActSockets: {120, time.Minute}, platform.ActClosed: {120, time.Minute},
+	platform.ActSockets: {120, time.Minute}, platform.ActMessages: {120, time.Minute}, platform.ActClosed: {120, time.Minute},
 	platform.ActPortSet: {30, 10 * time.Minute}, platform.ActPortKeep: {30, 10 * time.Minute}, platform.ActPortRevert: {30, 10 * time.Minute},
 	platform.ActUpgrade: {10, time.Hour}, platform.ActUpgrading: {240, time.Minute},
 }
@@ -107,6 +107,7 @@ func (d *Device) actions() map[string]func(peer, json.RawMessage) (any, error) {
 		platform.ActAdapter:     d.adapter,
 		platform.ActTty:         d.tty,
 		platform.ActSockets:     d.sockets,
+		platform.ActMessages:    d.messages,
 		platform.ActClosed:      d.closed,
 		platform.ActPortSet:     d.portSet,
 		platform.ActPortKeep:    d.plain("USB port: the change is kept", func() error { return d.port().Keep() }),
@@ -426,6 +427,22 @@ var SocketArgs = map[string][]string{
 	"tcp":  {"ss", "-H", "-tanp"},
 	"dhcp": {"ss", "-H", "-ulnp", "sport = :67"},
 	"dns":  {"ss", "-H", "-ulnp", fmt.Sprintf("sport = :%d", compile.DnsPort)},
+}
+
+var runRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// messages are hostapd's or dnsmasq's in one run, for the reason why it ended. The journal has every program's, with codes and
+// commands that are none of segapd's business: so the unit counts as well, which journald knows from the process.
+func (d *Device) messages(params json.RawMessage) (any, error) {
+	var in platform.RootMessages
+	if decode(params, &in) != nil || !runRe.MatchString(in.Run) || in.Lines < 1 || in.Lines > 200 {
+		return nil, errRequest
+	}
+	argv := []string{"journalctl", "-o", "cat", "--no-pager", "-n", strconv.Itoa(in.Lines), "_SYSTEMD_INVOCATION_ID=" + in.Run}
+	for _, unit := range []string{"ap-2g", "ap-5g", "dhcp", "dns"} {
+		argv = append(argv, "_SYSTEMD_UNIT="+platform.RootUnits[unit]) // any of these
+	}
+	return d.sys.Query(argv...)
 }
 
 var (

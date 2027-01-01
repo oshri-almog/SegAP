@@ -229,6 +229,18 @@ func (m *Manager) Stop(ifname string) error {
 	return err
 }
 
+// Silence takes every access point off the air at once, without hostapd's end: stopping that is the root helper's and systemd's
+// work, and can take long when one of them hangs. Stop or StopAll comes next.
+func (m *Manager) Silence() {
+	for n := range m.devs() {
+		if strings.HasPrefix(n, "segap-") && !strings.Contains(n, "-v") {
+			if err := m.Sys.Exec("ip", "link", "set", "dev", n, "down"); err != nil {
+				m.Logf("%s can't be switched off: %v", n, err)
+			}
+		}
+	}
+}
+
 // StopAll stops every access point there is, or was.
 func (m *Manager) StopAll() error {
 	names := map[string]bool{"segap-2g": true, "segap-5g": true}

@@ -87,6 +87,8 @@ func TestDeviceRefuses(t *testing.T) {
 		`adapter {"interface":"1-1.5:1.0","driver":"r8152","do":"unbind"}`, `adapter {"interface":"1-1","driver":"usb","do":"unbind"}`,
 		`adapter {"interface":"` + theUSB + `","driver":"../../pci/drivers/x","do":"unbind"}`, `adapter {"interface":"` + theUSB + `","driver":"rtl8192cu","do":"bind"}`,
 		`adapter {"interface":"` + theUSB + `","driver":"rtl8192cu","do":"remove"}`, `adapter {"interface":"..","driver":"x","do":"bind"}`,
+		`messages {"run":"","lines":20}`, `messages {"run":"0123456789abcdef0123456789abcdef","lines":0}`, `messages {"run":"0123456789abcdef0123456789abcdef","lines":100000}`,
+		`messages {"run":"0123456789abcdef0123456789abcdef + _UID=0","lines":20}`, `messages {"run":"0123456789abcdef0123456789abcdef\n","lines":20}`, `messages {"lines":20}`, `messages`,
 		`sockets {"which":"-K"}`, `sockets {"which":""}`, `sockets`, `closed {"path":"/etc/shadow"}`,
 		`usbport_set {"config":{"role":"lan","lan":{"ip":"8.8.8.8"}}}`, `usbport_set {"config":{"role":"x"}}`, `usbport_set {"config":{"run":"x"}}`, `usbport_set {}`,
 		`usbport_set {"config":{"lan":{"canReach":["a b"]}}}`, `usbport_keep {"x":1}`, `usbport_revert {}`,
@@ -220,6 +222,18 @@ func TestDeviceBoardsConsole(t *testing.T) {
 	w.must(platform.ActTty, platform.RootTty{Tty: "ttyACM0"})
 	if !slices.Equal(f.Calls, []string{"chown 990 /dev/ttyACM0"}) {
 		t.Errorf("%q", f.Calls)
+	}
+}
+
+// Only hostapd's and dnsmasq's: the journal has other programs' secrets.
+func TestDeviceMessages(t *testing.T) {
+	w := newWorld(t)
+	f := w.board()
+	const run = "0123456789abcdef0123456789abcdef"
+	f.Queries["journalctl -o cat --no-pager -n 80 _SYSTEMD_INVOCATION_ID="+run+" _SYSTEMD_UNIT=segap-hostapd@2g.service _SYSTEMD_UNIT=segap-hostapd@5g.service"+
+		" _SYSTEMD_UNIT=segap-dnsmasq@dhcp.service _SYSTEMD_UNIT=segap-dnsmasq@dns.service"] = "AP-ENABLED\n"
+	if got := w.must(platform.ActMessages, platform.RootMessages{Run: run, Lines: 80}).Result; got != "AP-ENABLED\n" {
+		t.Errorf("%q", got)
 	}
 }
 

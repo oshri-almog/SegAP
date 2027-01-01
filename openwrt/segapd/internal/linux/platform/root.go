@@ -24,6 +24,7 @@ const (
 	ActUnit        = "unit"         // RootUnit
 	ActAdapter     = "adapter"      // RootAdapter: a USB Wi-Fi adapter's driver
 	ActSockets     = "sockets"      // RootSockets: what ss says, with the programs' names
+	ActMessages    = "messages"     // RootMessages: what hostapd or dnsmasq wrote in one of its runs
 	ActClosed      = "closed"       // the lines SegAP needs of files that only root can read: path -> text
 	ActPortSet     = "usbport_set"  // RootPort
 	ActPortKeep    = "usbport_keep"
@@ -73,6 +74,12 @@ type RootAdapter struct {
 // RootSockets says which: "tcp", "dhcp" (UDP port 67) or "dns" (the port of SegAP's own).
 type RootSockets struct {
 	Which string `json:"which"`
+}
+
+// RootMessages names a run of a unit by systemd's InvocationID, and how many of its last lines are wanted.
+type RootMessages struct {
+	Run   string `json:"run"`
+	Lines int    `json:"lines"`
 }
 
 // RootPort are settings of the USB port, all or some (usbport.Config).
