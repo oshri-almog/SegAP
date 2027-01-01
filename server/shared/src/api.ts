@@ -191,6 +191,12 @@ export interface DeviceSummary {
   configSet: { id: string; name: string; choosesProfile: boolean } | null;
   /** It takes an automatic 2.4 GHz channel and "as the radio is set" as the width (the cap radio.auto24). */
   auto24: boolean;
+  /** What an admin can do on it from a distance (SegAP boards from 0.2.1); empty: nothing. */
+  remote: RemoteFeature[];
+  /** It gets the logins of HaLow boards: of every paired unit that is plugged into it (an admin sets it, PUT /devices/:id/board-logins). */
+  boardLogins: boolean;
+  /** Boards on its USB whose login it asks for, waiting for an admin's click. Admins only: always empty for the others. */
+  loginRequests: LoginRequest[];
   clientCount: number;
   rc32Count: number;
   battery: { pct: number | null; charging: boolean | null; tempC: number | null } | null;
@@ -198,6 +204,52 @@ export interface DeviceSummary {
   configRev: string | null;
   enrolledAt: string;
   notes: string;
+}
+
+/** console: run a command; crash: read a crash dump; install: an image from the server; trial: keep or leave a firmware on trial. */
+export type RemoteFeature = "console" | "crash" | "install" | "trial";
+
+/** A device asks for the login of a board on its USB (GET /login-requests). Open for 10 minutes, opened again while the board still waits. */
+export interface LoginRequest {
+  id: string;
+  deviceId: string;
+  nodeId: string;
+  serial: string;
+  /** The unit's name. */
+  unit: string;
+  /** Paired with the server: once the device is marked, such a unit's login comes by itself. */
+  paired: boolean;
+  at: string;
+}
+/** POST /login-requests/:id. give: this unit; always: this unit, and the device is marked; no: nothing, until the board is plugged in again. */
+export const loginAnswerSchema = z.object({ answer: z.enum(["give", "always", "no"]) }).strict();
+export const boardLoginsSchema = z.object({ on: z.boolean() }).strict();
+
+/** POST /devices/:id/console: one line of the board's own console. `dangerous`: also commands that restart or disturb it. */
+export const consoleSchema = z.object({
+  line: z.string().trim().min(1).max(400).regex(/^[^\x00-\x1f\x7f]+$/, "one line without control characters"),
+  timeoutMs: z.number().int().min(1000).max(30_000).optional(),
+  dangerous: z.boolean().optional(),
+}).strict();
+export interface ConsoleResult { output: string; truncated: boolean }
+/** GET /devices/:id/crash. size 0: no crash dump is stored. elfSha: the start of the hash that names the image's .elf file. */
+export interface CrashInfo { size: number; version: string | null; elfSha: string | null; task: string | null; pc: string | null; reason: string | null }
+
+/** POST /devices/:id/software/image: the image is the body (`application/octet-stream`). */
+export const softwareImageQuerySchema = z.object({
+  filename: z.string().trim().min(1).max(120).regex(/^[^\\/\0]+$/, "a file name").optional(),
+  /** Minutes after the start during which only "Keep this firmware" ends the trial; 0: the server's connection does, after a minute. */
+  holdMin: z.coerce.number().int().min(0).max(60).default(0),
+});
+export interface SoftwareImageResult { version: string; sha256: string; elfSha: string }
+
+/** DELETE /devices/:id: what the removed device still knows, so that an admin can replace it. */
+export interface DeviceRemoval {
+  tailnet?: DeviceTailnetRemoval;
+  /** HaLow units whose login it was given and that have had no new one since. */
+  logins: { nodeId: string; name: string; paired: boolean; givenAt: string | null }[];
+  /** Wi-Fi networks whose password stands in its configuration. */
+  networks: string[];
 }
 
 export interface DeviceDetail {
@@ -812,6 +864,11 @@ export const settingsSchema = z.object({
     watchIntervalS: z.number().int().min(2).max(60),
     location: z.boolean(),
   }),
+  /**
+   * HaLow boards on a device's USB. Optional, as every key added here must be: stored settings that don't parse count as
+   * the defaults. giveLogins (default true): devices can get the logins the server keeps (services/boardLogins.ts).
+   */
+  boards: z.object({ giveLogins: z.boolean().default(true) }).optional(),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 

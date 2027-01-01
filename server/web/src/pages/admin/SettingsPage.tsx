@@ -56,6 +56,14 @@ function SettingsForm({ initial }: { initial: Settings }) {
             />
           </Stack>
         </SectionCard>
+        <SectionCard title="HaLow boards">
+          <SwitchRow
+            label="Give devices the logins of boards"
+            description="A device with a HaLow board on its USB can get the login this server keeps: after your click, or by itself when you marked the device on its page. Off: nobody gets one, and it has to be typed on the device."
+            checked={s.boards?.giveLogins !== false}
+            onChange={(v) => setS({ ...s, boards: { giveLogins: v } })}
+          />
+        </SectionCard>
         <SectionCard title="Retention">
           <Stack gap="sm">
             <NumberInput label="Raw samples (days)" value={s.retention.rawDays} onChange={(v) => ret("rawDays", v)} min={1} max={3650} allowDecimal={false} error={issue("retention.rawDays")} />
@@ -88,7 +96,7 @@ export function SettingsPage() {
   const settings = useSettings();
   return (
     <>
-      <PageHeader title="Settings" subtitle="Server-wide telemetry, data retention and the address plan" />
+      <PageHeader title="Settings" subtitle="Server-wide telemetry, logins of boards, data retention and the address plan" />
       <Stack gap="xl">
         <QueryView query={settings}>{(s) => <SettingsForm initial={s} />}</QueryView>
         <AddressPlanPanel />

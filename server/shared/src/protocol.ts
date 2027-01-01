@@ -160,6 +160,8 @@ export const rc32TelemetrySchema = z.object({
   phoneIp: z.string().nullish(),
   up: z.boolean().nullish(),
   error: z.string().nullish(),
+  /** Whether the board takes the device's login (cap rc32.login.ask); others say it in `error`. */
+  login: z.enum(["ok", "unknown", "refused", "asked", "locked"]).nullish().catch(undefined),
   statusAt: epochMs.nullish(),
   status: rawJson.nullish(),
   clientsAt: epochMs.nullish(),
@@ -313,6 +315,8 @@ export interface Welcome {
   name: string;
   time: number;
   telemetry: { intervalS: number; watchIntervalS: number; location: boolean };
+  /** What this server can do besides version 1 of the protocol (absent on older servers). `login.ask`: it answers `rc32.login.wanted`. */
+  server?: { version: string; features: string[] };
 }
 
 /**
@@ -325,7 +329,8 @@ export type AgentOp =
   | "status.get" | "watch.set" | "logs.get" | "diag.ping" | "node.http" | "rc32.login.set"
   | "ts.authkey" | "ts.logout" | "usb.pair"
   | "segapd.upgrade" | "segapd.upgrade.status" | "segapd.releases"
-  | "node.confirm.arm" | "node.confirm.cancel" | "node.blob.put" | "node.blob.drop";
+  | "node.confirm.arm" | "node.confirm.cancel" | "node.blob.put" | "node.blob.drop"
+  | "diag.console" | "diag.coredump" | "segapd.install" | "segapd.confirm" | "segapd.back" | "rc32.login.none";
 
 /**
  * The capability (hello `caps`) of an agent that relays HaLowRouter signed management: `node.http` takes
@@ -364,6 +369,18 @@ export const CAP_NODE_BLOB = "node.blob";
 export const CAP_AUTO24 = "radio.auto24";
 /** A SegAP board with an ESP32 (platform openwrt): one Wi-Fi network, no exit node, no subnet shared on Tailscale. */
 export const CAP_ESP32 = "esp32";
+
+/**
+ * For looking after a SegAP board from a distance (ESP32, from 0.2.1; PROTOCOL.md "Remote access"). The first two are
+ * sent only while "Remote access for tests" is on at the board's own setup page.
+ */
+export const CAP_CONSOLE = "diag.console";
+export const CAP_INSTALL = "segapd.install";
+export const CAP_COREDUMP = "diag.coredump";
+/** It takes `segapd.confirm` (keep the firmware on trial) and `segapd.back` (the other slot's firmware again). */
+export const CAP_TRIAL = "segapd.trial";
+/** It asks for the login of a board on its USB (evt `rc32.login.wanted`) and takes the server's no (`rc32.login.none`). */
+export const CAP_LOGIN_ASK = "rc32.login.ask";
 
 /** The capabilities (hello `caps`) a router (segapd) sends besides the phone's ones it supports. */
 export const ROUTER_CAPS = ["openwrt", "tailscale-nodes", "usb-boards", "uplinks"] as const;
@@ -536,6 +553,34 @@ export const rc32PreparedSchema = z.object({
   keys: z.array(z.string().max(80)).max(64).default([]),
   login: loginSchema.nullish(),
   apPass: z.string().max(128).nullish(),
+});
+
+/** evt `rc32.login.wanted`: a board on the agent's USB, whose login it doesn't have (cap rc32.login.ask). */
+export const rc32LoginWantedSchema = z.object({
+  serial: z.string().regex(/^[0-9A-Fa-f]{12}$/),
+  linkId: z.string().max(64).nullish(),
+  fm: z.string().max(12).nullish(),
+  tried: z.string().max(16).nullish(),
+});
+
+/** `rc32.login.none`: why the login doesn't come. Sent for answers that time doesn't change, and `click` once. */
+export type LoginNoneCode = "unknown" | "no-login" | "off" | "click" | "limit";
+
+/* ---------------------------------------------------------------- remote access (caps diag.console, diag.coredump, segapd.*) */
+
+export const consoleResultSchema = z.object({ output: z.string(), truncated: z.boolean().default(false) });
+
+/** The largest piece of a crash dump one `diag.coredump` returns (decoded). */
+export const COREDUMP_PIECE_BYTES = 196_608;
+/** `diag.coredump`: what crashed. `size` 0: no crash dump is stored. `data` (base64): only when a piece was asked for. */
+export const coredumpResultSchema = z.object({
+  size: z.number().int().nonnegative(),
+  version: z.string().max(40).nullish(),
+  elfSha: z.string().max(64).nullish(),
+  task: z.string().max(40).nullish(),
+  pc: z.union([z.number(), z.string().max(20)]).nullish(),
+  reason: z.string().max(400).nullish(),
+  data: z.string().nullish(),
 });
 
 /* ---------------------------------------------------------------- pre-signed confirms (cap node.confirm) */
