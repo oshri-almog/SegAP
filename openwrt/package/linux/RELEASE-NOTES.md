@@ -19,18 +19,21 @@ SegAP up there.
 - **On a real Raspberry Pi Zero 2 W: the version before this one, 0.9.3-1,** on 30 December 2026. Installing the package, two networks, devices
   kept apart, a guest network, the way back after a change that cuts the connection, an upgrade and back, restarts, removal, and 30 minutes of
   light traffic. With USB adapters on 2.4 GHz and two devices that were not phones.
-- **On the same Pi, in a short test on 1 January 2027: this version, 0.9.4-1,** with one device on 2.4 GHz and an RTL8812CU adapter. The upgrade
-  from 0.9.3-1, a restart, two networks with internet and a guest network that reaches nothing at home, blocking a device without a restart of the
-  Wi-Fi, the repaired adapter driver (`segap-rtw88-usb`), and the log from before the restart.
-- **Only on a PC and in a virtual machine:** that SegAP notices an access point which moves no data and starts it again, and that the Wi-Fi's IPv6
-  settings are as before when SegAP is removed.
-- **Not tested on a real board:** devices on 5 GHz, phones that save power for hours, a HaLow board on the Pi, a network with a Tailscale of its own,
-  other Raspberry Pi models. The [whole list](https://github.com/oshri-almog/SegAP/wiki/Raspberry-Pi-troubleshooting#what-is-not-tested-yet).
+- **On the same Pi, on 1 January 2027: this version, 0.9.4-1,** with one device on 2.4 GHz and an RTL8812CU adapter. The installation with the command
+  above, the upgrade from 0.9.3-1, two networks with internet, a guest network that reached neither the home nor the Pi's own pages, blocking a device
+  without a restart of the Wi-Fi, 10 minutes of steady traffic, the repaired adapter driver (built in under a minute), a restart of the Pi after which
+  everything came back by itself, and removal.
+- **Not repeated with this version on a real Pi:** several devices at once, and so that they can't reach each other. That was seen with 0.9.3-1, and
+  with this version in a virtual machine.
+- **Not tested on a real board:** devices on 5 GHz, phones, a HaLow board on the Pi, a network with a Tailscale of its own, other Raspberry Pi models.
+  The [whole list](https://github.com/oshri-almog/SegAP/wiki/Raspberry-Pi-troubleshooting#what-is-not-tested-yet).
 
 **Know before you start**
 
 - Take a USB Wi-Fi adapter with the chip RTL8812CU: the best one tried. The kernel's driver for it can go deaf after errors on the USB connection;
-  `sudo segap-rtw88-usb install` builds a repaired one. Adapters with the RTL8192CU are not recommended.
+  `sudo segap-rtw88-usb install` builds a repaired one.
+- **Don't use an adapter with the RTL8192CU.** Only 1 of 10 starts was good. SegAP noticed all 5 starts in which the device got no data, and starting
+  again cured 3 of them. It doesn't notice yet when devices lose the connection every few seconds (4 of 10).
 - On the test board the USB hub dropped out several times, with everything that was plugged into it. The cause is not known.
 - SegAP's program runs as root in this version.
 - Networks reach your home network unless you switch that off. In the first steps, switch **May reach the home network** off for *Guest*.
