@@ -12,7 +12,8 @@ work_begin() {
 	umask 077
 	work_end
 	mkdir $WORK
-	# PostgreSQL may be down, on a full card: it comes back with the space.
+	# PostgreSQL may be down, on a full card: it comes back with the space. (changeover ends this.)
+	loading=1
 	trap '[ -z "${loading:-}" ] || cluster_on; work_end' EXIT
 	trap 'exit 130' INT TERM HUP
 	trap : PIPE # the connection that shows the messages is gone: it goes on without them
@@ -71,6 +72,15 @@ check_dump() {
 	die "the data needs TimescaleDB $1, and this board's package, $here, doesn't contain that old one any more. Nothing was changed. Get the older package, then try again (in between the server here can't run): sudo apt update && sudo apt install --allow-downgrades 'timescaledb-2-postgresql-17=$1~*' 'timescaledb-2-loader-postgresql-17=$1~*'"
 }
 
+# not_full: ends the loading when the card is almost full. PostgreSQL would stop, and not start again without space.
+not_full() {
+	while sleep 1 && kill -0 $$ 2>/dev/null; do
+		[ "$(df -Pm /var/lib/postgresql | awk 'NR == 2 { print $4 }')" -ge 150 ] && continue
+		echo "The card is almost full: the loading ends here."
+		sql postgres postgres "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'segap_new'" >/dev/null
+	done
+}
+
 # load <timescaledb version>: $WORK/segap.dump into the new database segap_new, after check_dump
 load() {
 	# The extensions are made here, in this board's versions. The Docker image has one more, which the server doesn't use.
@@ -78,7 +88,6 @@ load() {
 	chmod 644 $WORK/list
 	drop segap_new
 	drop segap_setup
-	loading=1
 	sql postgres postgres "create database segap_setup" || return 1
 	# Until it is renamed only the superuser gets in (pg_hba.conf).
 	sql postgres segap_setup "create extension timescaledb schema public version '$1'" "create extension postgis schema public" \
@@ -98,14 +107,19 @@ load() {
 		"grant usage, select, update on sequence $sequences to segap" \
 		"select public.timescaledb_pre_restore()" >/dev/null || return 1
 	swap segap_setup segap_new || return 1
-	pg $ACCOUNT pg_restore --no-owner --no-privileges --exit-on-error -d segap_new -L /dev/fd/3 <$WORK/segap.dump 3<$WORK/list || return 1
+	not_full >&2 9>&- & # without the lock of only_one: it may live a moment longer
+	watch=$!
+	pg $ACCOUNT pg_restore --no-owner --no-privileges --exit-on-error -d segap_new -L /dev/fd/3 <$WORK/segap.dump 3<$WORK/list
+	loaded=$?
+	kill $watch
+	[ $loaded = 0 ] || return 1
 	sql postgres segap_new "revoke create on schema _timescaledb_internal from segap" \
 		"revoke insert, update on $tables, public.spatial_ref_sys from segap" \
 		"revoke usage, select, update on sequence $sequences from segap" \
 		"alter table $jobs drop constraint segap_only" || return 1
-	# Only the superuser may end the restoring. The dump could have put a function of its own in this one's place.
-	post=public.timescaledb_post_restore
-	[ "$(sql postgres segap_new "select $post() where exists (select 1 from pg_depend where classid = 'pg_proc'::regclass and objid = '$post()'::regprocedure and deptype = 'e')")" = t ] || return 1
+	# Only the superuser may end the restoring. Not with timescaledb_post_restore(): in that database any function, also one of
+	# an extension, can be the dump's. TimescaleDB's workers start with PostgreSQL's restart (try_server).
+	sql postgres postgres "alter database segap_new reset timescaledb.restoring" || return 1
 	sql $ACCOUNT segap_new "analyze" >/dev/null 2>$WORK/err || { cat $WORK/err >&2; return 1; }
 }
 
@@ -506,9 +520,11 @@ cmd_import() {
 	! again || note="$note again"
 	trap '' INT TERM HUP
 	server_off
-	cp -p $ETC/secret.env $ETC/secret.env.before
-	cp -p $ETC/server.env $ETC/server.env.before
-	echo "$note" | put_file $IMPORTING 644 root
+	cp -p $ETC/secret.env $ETC/secret.env.before && cp -p $ETC/server.env $ETC/server.env.before && echo "$note" | put_file $IMPORTING 644 root || {
+		rm -f /etc/segap-mgmt/secret.env.before /etc/segap-mgmt/server.env.before /etc/segap-mgmt/secret.env.import
+		as_it_was
+		die "the present key could not be put aside. Is the card full? Nothing was changed"
+	}
 	mv $ETC/secret.env.import $ETC/secret.env
 	[ "$KIND" = final ] || fence_on
 	if changeover && swapped=1 && { [ "$KIND" = rehearsal ] || take_over_settings; } && try_server; then
