@@ -75,14 +75,14 @@ type witness struct {
 	asked               int // questions since the last answer
 	firstAsk, lastAsk   time.Time
 	answered            time.Time
-	came    time.Time   // the last joining (lost.go)
-	exact   bool        // it is from an event
-	went    time.Time   // the end of that visit, if hostapd noticed it
-	dumb    bool        // SegAP's last question before that had no answer
-	again   time.Time   // it joined then, and not for the first time
-	sign    time.Time   // the last time something is known to have come from it
-	before  time.Time   // the same, without what came since the last tick
-	lost    []time.Time // visits that it didn't end itself, by the joining after them
+	came                time.Time   // the last joining (lost.go)
+	exact               bool        // it is from an event
+	went                time.Time   // the end of that visit, if hostapd noticed it
+	dumb                bool        // SegAP's last question before that had no answer
+	again               time.Time   // it joined then, and not for the first time
+	sign                time.Time   // the last time something is known to have come from it
+	before              time.Time   // the same, without what came since the last tick
+	lost                []time.Time // visits that it didn't end itself, by the joining after them
 
 	given               int // DHCP answers sent to it that it didn't act on
 	firstGive, lastGive time.Time
