@@ -10,14 +10,14 @@ a setup page, firmware updates, and management by the SegAP management server. U
 Why it is built like this: [DESIGN.md](DESIGN.md). The configuration: [components/segap/CONFIG.md](components/segap/CONFIG.md).
 The setup page's API: [components/segap_web/API.md](components/segap_web/API.md).
 
-> **State: December 2026.** The finished firmware runs on a FireBeetle 2 ESP32-P4. See [What is untested](#what-is-untested).
+> **State: January 2027.** 0.2 runs on a FireBeetle 2 ESP32-P4; 0.3 has not run on a board yet. See [What is untested](#what-is-untested).
 
 ## Components
 
 | Folder | What it does |
 |---|---|
 | `segap` | what a project includes (`segap.h`); start, configuration, secrets, log, console, firmware update, board profiles |
-| `segap_net` | uplinks with failover, hotspot, address translation, DNS, clock |
+| `segap_net` | up to ten uplinks, checked through themselves (away from a dead one after about 15 s, back after a minute), hotspot, ports as WAN or LAN, forwarding and address translation, DNS, clock |
 | `segap_radio` | the radio (ESP32-C6, C5 or C61): which chip it is, version and update of its firmware |
 | `segap_usb` | USB host: HaLow boards on a hub and on both ports (network, console), USB Ethernet adapters (RTL8152/8153/8156, AX88179A, AX88772D, other CDC-ECM and CDC-NCM ones) |
 | `segap_ts` | Tailscale, on top of `microlink` and `wireguard_lwip` (third party, patches in `microlink/README.segap.md`) |
@@ -78,7 +78,8 @@ bash tools/release.sh firebeetle2-p4-rev1 <folder> 0.2.1-901
    python tools/mkradio.py network_adapter.bin 2.13.1 radiofw.bin
    python -m esptool --chip esp32p4 --port <port> write_flash 0x820000 radiofw.bin
    ```
-   `network_adapter.bin` is ESP-Hosted's `slave` project, built for the ESP32-C6. The update takes about a minute, then the board
+   `network_adapter.bin` is ESP-Hosted's `slave` project, built for the chip of your board's radio (FireBeetle: ESP32-C6). An image for
+   another chip is never sent: the log says `stored image is for ESP32-C6, not ESP32-C5: write the right one`. The update takes about a minute, then the board
    restarts. Don't switch it off meanwhile.
 
 Without esptool's `flash_args`: boot loader 0x2000, partition table 0x8000, OTA data 0x19000, firmware 0x20000.
@@ -216,6 +217,9 @@ bash test/run.sh net web    # some
   - from the server: pairing a board on USB, confirms while the server is away, and SegAP's own update from a release (there is none yet)
   - both examples
 - **PlatformIO** itself was not run with `examples/arduino`.
+- **All of 0.3**: written and tested on a PC, nothing of it has run on a board yet. Among it: several HaLow boards behind a hub, USB Ethernet
+  adapters, networks on HaLow boards, up to ten uplinks, our own forwarding in place of lwIP's translation, 5 GHz.
+- A radio with an ESP32-C5 (5 GHz) or C61: no such board was there.
 - **Boards** other than the FireBeetle 2, chips from v3.0 on.
 - **Phones:** whether iOS and Android open the setup page by themselves.
 
@@ -225,12 +229,15 @@ Known limits:
   an Intel AX211 on the same PC loses none.
 - The internet check is a ping to 1.1.1.1 and 8.8.8.8. On a network that blocks ping the board counts as offline, and Tailscale and
   the management server are not tried.
-- One hotspot network, 2.4 GHz, at most 10 devices, no fixed addresses. With a Wi-Fi uplink the hotspot is on its channel.
-- An RC32 works directly on the USB port only, not behind a hub.
-- When the RC32 gets its internet from this board: devices on the hotspot can't open this board's page at its address on that link, and
-  connections into a network behind the RC32 need address translation switched off there. Two RC32 don't reach each other.
+- The device's own radio carries one network for at most 10 devices. With a Wi-Fi uplink the hotspot is on its channel. Further networks run on
+  HaLow boards, each on its own radio.
+- A device on a cable keeps its old address after a change of the network's addresses until its lease is renewed or the cable is pulled.
+- Ethernet and USB Ethernet as LAN ask for a router on the cable first (3 s), and again every minute while there is one.
+- A HaLow board's own factory access points stay on until a network or a job is given to that radio; their password is public.
+- A HaLow board gets its login only over HTTP. Without it SegAP changes the board over the console, where nothing goes back by itself, and never
+  while it carries the uplink in use. Two HaLow boards whose router is this device don't reach each other.
 - A new password for an RC32 that is set on the setup page isn't told to the server, only that it was changed.
-- No exit nodes, no shared subnets, no IPv6 for the hotspot's devices. The server's access policy is not enforced.
+- No exit nodes, no IPv6 for the networks' devices. The server's access policy is not enforced.
 - The setup page is plain HTTP, and it can be opened from the uplinks' networks too (with its password). Use it from the hotspot or
   over Tailscale. Everybody who knows the hotspot's password can listen in there.
 - Wi-Fi passwords, the server's token, the Tailscale keys and the HaLow boards' logins lie unencrypted in the flash. A reset removes
