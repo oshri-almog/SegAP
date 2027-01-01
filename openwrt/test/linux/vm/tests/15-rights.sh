@@ -4,7 +4,7 @@
 . /lab/guest/lib.sh
 # as_ <command...>: with the user, groups and rights of segap.service.
 as_() {
-	systemd-run --quiet --wait --pipe --collect -p User=segapduser -p SupplementaryGroups="segap-tty systemd-journal" \
+	systemd-run --quiet --wait --pipe --collect -p User=segapduser -p SupplementaryGroups="segap-tty" \
 		-p AmbientCapabilities="CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE" \
 		-p CapabilityBoundingSet="CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE" -p NoNewPrivileges=yes -p LimitNICE=+0 -- "$@"
 }
@@ -73,7 +73,7 @@ cannot "read a closed file of root's" "cat /etc/ssh/sshd_config"
 
 echo "== systemd, NetworkManager, udev"
 can "ask for a unit's state" "systemctl show -p ActiveState -p InvocationID -p MainPID segap-root.service | grep -q ActiveState=active"
-can "read a unit's messages" "journalctl -o cat --no-pager -n 20 _SYSTEMD_INVOCATION_ID=$(systemctl show -P InvocationID segap-root.service) && journalctl --no-pager -n 1 _PID=1 | grep -q systemd"
+cannot "read other programs' messages" "journalctl -q -o cat --no-pager -n 20 _SYSTEMD_INVOCATION_ID=$(systemctl show -P InvocationID segap-root.service) | grep . || journalctl -q --no-pager -n 1 _PID=1 | grep ."
 cannot "start a unit" "systemctl start segap-dnsmasq@dns.service"
 can "ask NetworkManager" "timeout 10 nmcli -t -f DEVICE,STATE device | grep -q '^eth0:connected' && nmcli -g GENERAL.STATE device show eth0 | grep -q ^100"
 can "read its saved connections, without passwords" "nmcli -t -f connection.uuid,connection.id,connection.type connection show 00000000-0000-4000-8000-000000000001 | grep -q Wired"
@@ -98,7 +98,13 @@ ask() {
 }
 answer() { ask segapduser "$2" | jq -e "$1"; } # <jq filter> <request>
 refused() { yes_ "never: $1" answer '.error.code | IN("forbidden", "bad_request", "unknown_action", "missing", "failed")' "$2"; }
+# A run of SegAP's DNS, for its messages.
+as_ sh -c 'mkdir -p /run/segap && printf "port=10053\nbind-dynamic\ninterface=lo\nno-hosts\n" > /run/segap/dnsmasq-dns.conf'
+yes_ "it starts one" answer '.error == null' '{"action":"unit","params":{"unit":"dns","do":"restart"}}'
+sleep 1; DNS=$(systemctl show -P InvocationID segap-dnsmasq@dns.service)
 yes_ "it stops a unit of SegAP's" answer '.error == null' '{"action":"unit","params":{"unit":"dns","do":"stop"}}'
+yes_ "it says what dnsmasq wrote" answer '.result | contains("dnsmasq")' "{\"action\":\"messages\",\"params\":{\"run\":\"$DNS\",\"lines\":20}}"
+yes_ "and nothing of another program" answer '.result | contains("systemctl") | not' "{\"action\":\"messages\",\"params\":{\"run\":\"$(systemctl show -P InvocationID segap-root.service)\",\"lines\":20}}"
 echo 'Port 2222' >> /etc/ssh/sshd_config
 yes_ "it says sshd's port from a closed file, and no more" answer '.result["/etc/ssh/sshd_config"] == "Port 2222\n"' '{"action":"closed"}'
 refused "another unit" '{"action":"unit","params":{"unit":"ssh","do":"stop"}}'

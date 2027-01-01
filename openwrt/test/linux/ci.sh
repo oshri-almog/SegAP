@@ -92,8 +92,10 @@ package() {
 scripts() {
 	named "${GO:-golang:alpine}" golang:alpine
 	sh openwrt/test/linux/package/packages.sh
+	in_image "${DEBIAN:-debian:trixie}" "" "bash openwrt/test/linux/package/folders.sh"
 	for script in package installer; do
-		in_image "${DEBIAN:-debian:trixie}" "--cap-add NET_ADMIN" "bash openwrt/test/linux/package/$script.sh"
+		# SYS_PTRACE: the tests look at the programs of segapduser
+		in_image "${DEBIAN:-debian:trixie}" "--cap-add NET_ADMIN --cap-add SYS_PTRACE" "bash openwrt/test/linux/package/$script.sh"
 	done
 }
 

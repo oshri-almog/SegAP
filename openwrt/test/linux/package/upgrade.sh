@@ -231,6 +231,7 @@ power() {
 	rm -rf /run/segap /run/segap-root /run/segapd.sock
 	find /run/fake -name '*.pid' -delete
 	mkdir -p /run/segap/hostapd /run/segap-root
+	! getent passwd segapduser > /dev/null || chown -R segapduser: /run/segap # as tmpfiles.d has it
 	(cd /etc/systemd/system/multi-user.target.wants && ls) | grep segap | grep -v upgrade | xargs systemctl start 2>/dev/null
 }
 # after <text> <from> <to>: the unit goes on until it ends; then one of the two works.

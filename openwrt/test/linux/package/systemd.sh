@@ -129,6 +129,19 @@ systemctl start segap-hostapd@5g.service 2>/dev/null; sleep 1
 is "no access point without the firewall" "$(prop ActiveState segap-hostapd@5g.service)" failed
 journalctl -o cat --no-pager "_SYSTEMD_INVOCATION_ID=$(prop InvocationID segap-hostapd@5g.service)" > /tmp/out
 says "the journal has the reason" "^refused: .*table inet segap"
+# messages <unit>: the last messages of its run, as segapd gets them: it can't read the journal.
+messages() {
+	setpriv --reuid=segapduser --regid=segapduser --init-groups python3 -c 'import json, socket, sys
+s = socket.socket(1); s.connect("/run/segap-root/helper.sock")
+s.sendall((json.dumps({"action": "messages", "params": {"run": sys.argv[1], "lines": 20}}) + "\n").encode())
+print(json.loads(s.makefile().readline()).get("result"))' "$(prop InvocationID "$1")"
+}
+yes_ "segapd is told" messages segap-hostapd@5g.service
+says "the same reason" "^refused: .*table inet segap"
+yes_ "it asks for the helper's own messages" messages segap-root.service
+is "and gets none" "$(grep -vc -e '^-- No entries' -e '^$' /tmp/out)" 0
+no_ "segapduser can't read the journal" sh -c 'setpriv --reuid=segapduser --regid=segapduser --init-groups journalctl --no-pager -n 5 -u segap-root.service | grep -v "No entries" | grep .'
+is "the helper is started again however often it ends" "$(prop StartLimitIntervalUSec segap-root.service)" 0
 up() { files; nft add table inet segap; nft add table inet sgfw; systemctl reset-failed segap-hostapd@5g.service 2>/dev/null; systemctl start segap-hostapd@5g.service; sleep 1; }
 up
 is "with it hostapd runs" "$(prop ActiveState segap-hostapd@5g.service)" active

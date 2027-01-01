@@ -3,6 +3,8 @@
 [Unit]
 Description=SegAP root helper
 Documentation=https://github.com/oshri-almog/SegAP/wiki
+# Never give up starting it: without it segapd can neither start nor stop an access point.
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify

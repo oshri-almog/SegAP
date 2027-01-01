@@ -35,6 +35,19 @@ put() {
 	printf '%s\n' "$2" > "$W/$1.tmp" && sync "$W/$1.tmp" && mv "$W/$1.tmp" "$W/$1" && sync "$W"
 }
 get() { sed -n "s/^$1=//p" "$W/plan" | head -n 1; }
+# as_owner <command...>: as the user whose folder $ETC is, for ten seconds at most. It may be segapduser's, who could have a link
+# or a pipe there: root reads nothing through that.
+as_owner() {
+	set -- "$(stat -c %u "$ETC")" "$(stat -c %g "$ETC")" "$@"
+	if [ "$1" = 0 ]; then
+		shift 2
+		timeout 10 "$@"
+	else
+		u=$1 g=$2
+		shift 2
+		timeout 10 setpriv --reuid="$u" --regid="$g" --clear-groups "$@"
+	fi
+}
 sum() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 # mark, since: the log's size now, and what was added after it.
 mark() { MARK=$(wc -c < "$W/log"); }
@@ -116,8 +129,7 @@ finish() {
 	running=false same=true was=false
 	[ "$(state)" = active ] && running=true
 	[ "$ACTIVE" = 1 ] && was=true
-	# With a time limit: whoever may write in $ETC could put a pipe there.
-	[ ! -s "$W/etc.sum" ] || timeout 10 sha256sum --status -c "$W/etc.sum" 2>/dev/null || same=false
+	[ ! -s "$W/etc.sum" ] || as_owner sha256sum --status -c - < "$W/etc.sum" 2>/dev/null || same=false
 	log "$3"
 	msg=$(printf '%s' "$3" | tr -d '\000-\037' | sed 's/["\\]/\\&/g')
 	put result.json "$(printf '{"ok":%s,"from":"%s","to":"%s","installed":"%s","rolledBack":%s,"wasRunning":%s,"running":%s,"restartedTailscale":null,"etcKept":%s,"kept":"%s","log":"%s","message":"%s"}' \
@@ -192,7 +204,7 @@ log "SegAP $FROM -> $TO"
 [ "$(sum "$NEW")" = "$(get newsum)" ] || finish false false "The package of SegAP $TO is damaged: nothing was changed. Try again"
 [ "$(sum "$KEPT")" = "$(get keptsum)" ] || finish false false "The package of SegAP $FROM is damaged: nothing was changed. Try again"
 for f in config.json mgmt.json platform.json; do
-	[ ! -f "$ETC/$f" ] || timeout 10 sha256sum "$ETC/$f"
+	[ ! -f "$ETC/$f" ] || as_owner sha256sum "$ETC/$f"
 done > "$W/etc.sum"
 # SegAP still runs here, and maybe the way to Debian's servers goes through it. Old package lists name files that are gone.
 if ! apt_install --download-only; then
