@@ -97,6 +97,11 @@ scripts() {
 		# SYS_PTRACE: the tests look at the programs of segapduser
 		in_image "${DEBIAN:-debian:trixie}" "--cap-add NET_ADMIN --cap-add SYS_PTRACE" "bash openwrt/test/linux/package/$script.sh"
 	done
+	# systemd is the container's first process and has the console: the results are in a file.
+	in_image "${DEBIAN:-debian:trixie}" "--cgroupns=private --cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_PTRACE --security-opt apparmor=unconfined \
+		--security-opt writable-cgroups=true --tmpfs /run" "exec bash openwrt/test/linux/package/systemd.sh" || echo "systemd.sh ended with $?"
+	cat $SEGAPD/dist/pi-test/systemd.log
+	[ "$(tail -n 1 $SEGAPD/dist/pi-test/systemd.log)" = "ALL GOOD" ] || die "systemd.sh: see above"
 }
 
 tag() {
