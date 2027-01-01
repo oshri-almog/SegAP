@@ -61,7 +61,7 @@ function ConsoleCard({ device }: { device: DeviceSummary }) {
 function CrashCard({ device }: { device: DeviceSummary }) {
   const qc = useQueryClient();
   const key = ["devices", "crash", device.id] as const;
-  const crash = useQuery({ queryKey: key, queryFn: () => api.get<CrashInfo>(`${pathOf(device)}/crash`), enabled: device.online, staleTime: 60_000, retry: false });
+  const crash = useQuery({ queryKey: key, queryFn: () => api.get<CrashInfo>(`${pathOf(device)}/crash`), enabled: device.online, staleTime: 60_000, retry: 1, retryDelay: 3000 });
   const erase = useMutation({
     mutationFn: () => api.del(`${pathOf(device)}/crash`),
     onSuccess: () => {
@@ -75,7 +75,7 @@ function CrashCard({ device }: { device: DeviceSummary }) {
     <SectionCard title="Last crash" actions={<Button size="compact-xs" variant="subtle" loading={crash.isFetching} disabled={!device.online} onClick={() => void crash.refetch()}>Look again</Button>}>
       <Stack gap="sm">
         {crash.error && <ErrorAlert error={crash.error} />}
-        {c && !crashed && <Text size="sm" c="dimmed">No crash is stored on this board.</Text>}
+        {c && !crash.error && !crashed && <Text size="sm" c="dimmed">No crash is stored on this board.</Text>}
         {c && crashed && (
           <>
             <KeyValue
