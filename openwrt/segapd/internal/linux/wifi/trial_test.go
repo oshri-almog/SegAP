@@ -32,6 +32,7 @@ type air struct {
 	asks     int
 	h        *fakeHostapd
 	joinAt   time.Time
+	joins    func(*airDev) // a device has just joined
 }
 
 type airDev struct {
@@ -48,6 +49,11 @@ type airDev struct {
 	sta     *fakeSta
 	loner   bool // it isn't let in: the wrong password
 	renewed bool
+
+	// It joins anew (lost_test.go), in the starts that are bad for it (nil: all). Seconds from its joining:
+	awake, leaves, every int // it is heard and hears until awake; says goodbye at leaves (0: it doesn't); joins again at every (0: never)
+	bad                  func(start int) bool
+	left                 bool
 }
 
 func always(int) bool { return true }
@@ -100,6 +106,9 @@ func (x *air) next() (tapFrame, bool) {
 func (d *airDev) port() string { return "segap-5g-v" + strconv.Itoa(d.vlan) }
 
 func (x *air) idle(d *airDev) bool {
+	if d.awake > 0 && x.w.now().Sub(d.joined) >= time.Duration(d.awake)*time.Second && x.badFor(d) {
+		return true
+	}
 	return d.mute || d.sleeps > 0 && x.w.now().Sub(d.joined) >= time.Duration(d.sleeps)*time.Second
 }
 
@@ -164,7 +173,7 @@ func (x *air) second() {
 	if h := w.hostapd(); h != x.h {
 		x.h, x.joinAt = h, w.now().Add(3*time.Second)
 		for _, d := range x.devs {
-			d.sta = nil
+			d.sta, d.left = nil, false
 		}
 	}
 	if x.h == nil || w.now().Before(x.joinAt) || !w.m.State("segap-5g").Up {
@@ -173,9 +182,15 @@ func (x *air) second() {
 	for i, d := range x.devs {
 		gw := gatewayOf(d.vlan + x.moved)
 		server := gw.net.Addr().String()
+		if x.comesAndGoes(d); d.left {
+			continue
+		}
 		if d.sta == nil {
 			d.joined, d.renewed = w.now(), false
-			d.sta = x.h.join(d.mac, d.vlan, pwA)
+			x.told(!d.loner, func() { d.sta = x.h.join(d.mac, d.vlan, pwA) })
+			if x.joins != nil {
+				x.joins(d)
+			}
 			x.h.with(func() { d.sta.away, d.sta.signal, d.sta.auth = true, d.signal, !d.loner }) // only its frames count
 		}
 		if d.loner || x.idle(d) || (int(w.now().Sub(d.joined).Seconds())-1)%3 != 0 {

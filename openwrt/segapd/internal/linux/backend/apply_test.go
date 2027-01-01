@@ -107,6 +107,22 @@ func (p *pi) down(band string) {
 	}
 }
 
+// A weak adapter is named in the answer to a change and in the status, not only among the device's radios.
+func TestAWeakAdapterIsNamed(t *testing.T) {
+	weak := dual()
+	weak.Driver = "rtl8192cu"
+	p := newPi(t, weak).daemon()
+	p.c.Init()
+	const text = "The Wi-Fi adapter wlan1 (rtl8192cu) often starts badly as an access point"
+	res := p.mustApply(cfg(only5, g1), us)
+	if n := strings.Count(strings.Join(res.Warnings, "\n"), text); n != 1 {
+		t.Errorf("apply: %q", res.Warnings)
+	}
+	if w := p.c.Status().Warnings; strings.Count(strings.Join(w, "\n"), text) != 1 {
+		t.Errorf("status: %q", w)
+	}
+}
+
 func TestFirstApplyConfirmAndStop(t *testing.T) {
 	p := fresh(t)
 	before := p.state()

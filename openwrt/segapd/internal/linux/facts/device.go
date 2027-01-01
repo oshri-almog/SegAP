@@ -252,7 +252,7 @@ func radioWarnings(st platform.Settings, radios []platform.Radio) []string {
 			}
 		}
 		if r.Weak != "" {
-			out = append(out, "The Wi-Fi adapter "+name+" ("+r.Driver+") "+r.Weak)
+			out = append(out, r.WeakText())
 		}
 		if r.Bus == "usb" && r.ClientLimit > 0 && r.ClientLimit < 10 {
 			out = append(out, "The Wi-Fi adapter "+name+" ("+r.Driver+") takes about "+strconv.Itoa(r.ClientLimit)+" devices at a time")

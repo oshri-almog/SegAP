@@ -85,6 +85,7 @@ type ap struct {
 	useless  bool        // starting hostapd again didn't cure this radio's deafness last time, the driver did
 	try      trial
 	trying   atomic.Bool // it is on trial
+	marks    []mark      // what hostapd said since the last tick, for the trial
 	duds     int         // starts in a row that went badly
 	dudAt    time.Time   // the last of them
 	un       *usbInterface
@@ -440,7 +441,7 @@ func (m *Manager) event(a *ap, text string) {
 	now := m.now()
 	switch name {
 	case "AP-STA-CONNECTED":
-		a.set(func() { a.ears.joined(now) })
+		a.set(func() { a.ears.joined(now); a.noted(mac, now, true) })
 		if a.trying.Load() {
 			a.lookNow.Store(true)
 		}
@@ -454,7 +455,7 @@ func (m *Manager) event(a *ap, text string) {
 	case "AP-STA-POLL-OK":
 		a.set(func() { a.ears.pollWorks = true; a.ears.joined(now) })
 	case "AP-STA-DISCONNECTED":
-		a.set(func() { a.ears.left(mac, now) })
+		a.set(func() { a.ears.left(mac, now); a.noted(mac, now, false) })
 	case "CTRL-EVENT-TERMINATING", "AP-DISABLED", "INTERFACE-DISABLED":
 		a.lookNow.Store(true)
 	}
