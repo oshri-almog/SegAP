@@ -23,6 +23,9 @@
 #define HOLD_MAX_S 3600
 #define ABANDONED_MS 60000              // an upload without a new piece for that long doesn't block the next one
 
+// ESP-IDF's linker script puts this right behind the application description: fw_image.h
+static const __attribute__((used, section(".rodata_custom_desc"))) char built_for[FW_BOARD] = FW_BOARD_MARK CONFIG_SEGAP_BOARD;
+
 static SemaphoreHandle_t lock;          // short: st
 static SemaphoreHandle_t work;          // one call of begin, write, end, abort at a time
 static segap_update_status_t st;
@@ -132,7 +135,8 @@ static esp_err_t write_flash(const uint8_t *data, size_t len) {
 static esp_err_t check_head(segap_why_t *why) {
     esp_chip_info_t chip;
     esp_chip_info(&chip);
-    fw_want_t want = { .chip = CONFIG_IDF_FIRMWARE_CHIP_ID, .revision = chip.revision, .project = esp_app_get_description()->project_name };
+    fw_want_t want = { .chip = CONFIG_IDF_FIRMWARE_CHIP_ID, .revision = chip.revision, .project = esp_app_get_description()->project_name,
+                      .board = built_for + sizeof FW_BOARD_MARK - 1 };
     char version[21];
     const char *bad = fw_image_problem(up.head, &want, version);
     if (bad) return failed(why, ESP_ERR_INVALID_ARG, bad);
@@ -372,6 +376,7 @@ static void read_tried(void) {
         segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "firmware %s did not prove itself: the one before it runs again", st.rolled_back);
     }
     if (!st.trial) segap_secret_set(TRIED, NULL);
+    else st.hold_s = trial.hold_s;
 }
 
 static bool enrolled_now(void) {
@@ -442,7 +447,7 @@ void segap_update_tick(void) {
     segap_update_status(&s);
     if (!s.trial || restarting) return;
     segap_agent_status(&a);
-    trial.enrolled |= a.enrolled;
+    trial.enrolled = a.state != SEGAP_AGENT_REMOVED && (trial.enrolled || a.enrolled);      // removed: that server can't confirm anything any more
     trial.online = core_online();
     trial.connected = core_connected();
     guard_verdict_t v = guard_trial(&trial, &since, core_ms());

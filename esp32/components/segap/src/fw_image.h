@@ -4,12 +4,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define FW_HEAD 288             // image header, first segment's header, application description
+#define FW_BOARD_MARK "SEGAP-BOARD:"        // followed by the board's id and a 0. Images before 0.2.1 don't have it
+#define FW_BOARD 48             // all of it, filled up with 0
+#define FW_HEAD (288 + FW_BOARD)        // image header, first segment's header, application description, board
 
 typedef struct {
     uint16_t chip;              // ESP_CHIP_ID_ESP32P4
     uint16_t revision;          // of this chip, 103 = v1.3
     const char *project;        // the running image's project name
+    const char *board;          // the board it was built for. An image for another one would have wrong pins, and might prove itself all the same
 } fw_want_t;
 
 // NULL = fine, version (sg_version_ok or "") filled in; else why not, in words for the user.
