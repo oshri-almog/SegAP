@@ -32,7 +32,9 @@ SegAP up there.
 - Take a USB Wi-Fi adapter with the chip RTL8812CU: the best one tried. The kernel's driver for it can go deaf after errors on the USB connection;
   `sudo segap-rtw88-usb install` builds a repaired one. Adapters with the RTL8192CU are not recommended.
 - On the test board the USB hub dropped out several times, with everything that was plugged into it. The cause is not known.
-- SegAP's program runs as root in this version.
+- SegAP's program no longer runs as root, but as a user of its own, `segapduser`, with the rights over the network only. An upgrade from a
+  version that ran as root does that by itself. **Networks with a Tailscale of their own don't work in this version**, nor does the
+  board's own way to a management server over Tailscale.
 - Networks reach your home network unless you switch that off. In the first steps, switch **May reach the home network** off for *Guest*.
 - SegAP has no licence yet, so nobody has been given permission to copy, change or pass on its own code. The parts made by others have their own
   licences, which are in the package: `/usr/share/doc/segap/licences.txt`.

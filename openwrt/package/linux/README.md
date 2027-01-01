@@ -95,6 +95,8 @@ back). Also the user `segapduser` (expired, without a password and a shell) and 
 - `apt remove` puts the network back and keeps `/etc/segap`. `apt purge` leaves no file, account, rule or unit, and says that
   machines may remain in the Tailscale network.
 - A SegAP that ran as root (up to 0.9.4) becomes `segapduser`'s with the upgrade, and the older package works again after a way back.
+- Nothing that runs as `segapduser` outlives an upgrade or a removal, and what an older SegAP would do as root with files of
+  `segapduser`'s is taken away first (`PI-USERS-DESIGN.md` 14.4).
 - Everything can run twice, after a break-off, without a running systemd and without NetworkManager.
 - Debian's masked `hostapd.service` is left alone.
 - The device's network may be run by NetworkManager or by systemd-networkd. `install.sh` refuses only when both run.
