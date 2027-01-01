@@ -28,7 +28,7 @@ import { SEGAPD_UPGRADE_CAP } from "./software.js";
 const KNOWN = [
   /^(help|status|tasks|mem|net|plan|settings( keep| undo)?|ports( look)?|usb|gps( look| stop)?|card( eject| mount)?|pins|restart|flash|fw back|survey( 5g)?)$/,
   /^(log( \d+)?( app| radio| usb)?|log (prev|level .+)|safe( .+)?|uplink( (fault|use) .+)?|usb again( .+)?|gps play( .+)?|card list( .+)?|crash (show|panic|radio|hang-\S+))$/,
-  /^rc32 [0-9a-f]{12} (status|clients|config|log|uplink|gps|(halow base|mesh|ping|battery|display|update|reboot|halowtest)( .+)?)$/i,
+  /^rc32 [0-9a-f]{12} (status|clients|config|log|uplink|gps( diag)?|(halow base|gps probe|gps listen|mesh|ping|battery|display|update|reboot|halowtest)( .+)?)$/i,
 ];
 export function auditedLine(line: string): string {
   const words = line.trim().split(/\s+/);
@@ -38,7 +38,7 @@ export function auditedLine(line: string): string {
 }
 
 /** What takes a board on USB longer than the usual answer: the console waits as long as it is given. */
-const SLOW = /^\s*(survey|update\s+check|rc32\s+\S+\s+(ping|update\s+check|halow\s+base\s+scan|halowtest))\b/i;
+const SLOW = /^\s*(survey|update\s+check|rc32\s+\S+\s+(ping|update\s+check|halow\s+base\s+scan|gps\s+listen|halowtest))\b/i;
 
 const SWITCH = "switch on \"Remote access for tests\" on the board's own setup page (it needs SegAP 0.2.1 or newer there)";
 const OLD = "update SegAP on it (0.2.1 or newer)";

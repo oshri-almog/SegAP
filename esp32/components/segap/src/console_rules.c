@@ -35,8 +35,8 @@ const char *console_rc32(const char *line, char serial[13]) {
 
 console_class_t console_class(const char *line) {
     // Exactly these: "config export" or "log clear" are something else
-    static const char *const board_reads[] = { "status", "clients", "config", "log", "uplink", "gps", NULL };
-    static const char *const board_acts[] = { "halow base", "mesh", "ping", "battery", "display", "update", "reboot", "halowtest", NULL };
+    static const char *const board_reads[] = { "status", "clients", "config", "log", "uplink", "gps", "gps diag", NULL };
+    static const char *const board_acts[] = { "halow base", "gps probe", "gps listen", "mesh", "ping", "battery", "display", "update", "reboot", "halowtest", NULL };
     static const char *const reads[] = { "help", "status", "tasks", "mem", "net", "plan", "settings", "ports", "ports look", "usb", "uplink", "gps", "gps look",
         "card", "pins", "crash show", NULL };
     static const char *const reads_with[] = { "log", "card list", NULL };

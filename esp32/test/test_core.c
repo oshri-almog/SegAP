@@ -218,11 +218,11 @@ static void test_kept(void) {
 
 static void test_console(void) {
     static const char *const free_[] = { "status", " status ", "help", "tasks", "mem", "net", "usb", "crash show", "crash  show", "log", "log 200", "log 2000 usb", "log prev",
-        "rc32 0E5EA1000001 status", "rc32 0e5ea1000001  config", "rc32 0E5EA1000001 clients", "rc32 0E5EA1000001 log", "rc32 0E5EA1000001 uplink", "rc32 0E5EA1000001 gps",
+        "rc32 0E5EA1000001 status", "rc32 0e5ea1000001  config", "rc32 0E5EA1000001 clients", "rc32 0E5EA1000001 log", "rc32 0E5EA1000001 uplink", "rc32 0E5EA1000001 gps", "rc32 0E5EA1000001 gps diag",
         "plan", "settings", "ports", "ports look", "uplink", "gps", "gps look", "card", "card list", "card list logs", "pins" };
     static const char *const dangerous[] = { "restart", "safe", "safe on", "safe off", "fw back", "log level usb debug", "crash panic", "crash hang-agent", "crash radio", "uplink fault usb internet 60",
         "rc32 0E5EA1000001 halow base switch", "rc32 0E5EA1000001 mesh set 1", "rc32 0E5EA1000001 mesh", "rc32 0E5EA1000001 ping 1.1.1.1 3", "rc32 0E5EA1000001 battery scan", "rc32 0E5EA1000001 display next",
-        "rc32 0E5EA1000001 update check", "rc32 0E5EA1000001 reboot", "rc32 0E5EA1000001 halowtest stall",
+        "rc32 0E5EA1000001 update check", "rc32 0E5EA1000001 reboot", "rc32 0E5EA1000001 halowtest stall", "rc32 0E5EA1000001 gps probe", "rc32 0E5EA1000001 gps listen 44 9600",
         "settings keep", "settings undo", "survey", "survey 5g", "uplink use usb:u1", "gps play", "gps play track/x.nmea", "gps stop", "card eject", "card mount", "usb again", "usb again 0E5EA1000001", "flash" };
     // everything that gives out or takes a password, and what nobody thought of
     static const char *const local[] = { "", " ", "hotspot", "wifi", "wifi a b", "forget a", "enroll segap://x", "reset", "reset yes", "remote", "remote on", "crash erase", "crash", "fw", "gps raw", "card format", "card delete x", "settings export", "plan x", "pins 4", "uplink usex", "ports x", "statusx", "status x", "logs", "\"status\"", "log \"level\" usb none", "log \"level\" \"usb\" none", "safe \"2\"", "log \"200\"",
