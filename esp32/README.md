@@ -11,7 +11,7 @@ Why it is built like this: [DESIGN.md](DESIGN.md). The configuration: [component
 The setup page's API: [components/segap_web/API.md](components/segap_web/API.md), and
 [where each setting is](components/segap_web/SETTINGS.md), on the page and on the server.
 
-> **State: January 2027.** 0.2 runs on a FireBeetle 2 ESP32-P4; 0.3 has not run on a board yet. See [What is untested](#what-is-untested).
+> **State: January 2027.** 0.3 runs on a FireBeetle 2 ESP32-P4 with three HaLow boards. See [What is untested](#what-is-untested).
 
 ## Components
 
@@ -247,20 +247,33 @@ Before another ESP-Hosted is taken (now 2.13.1) run `test/run.sh radio`: it comp
     in its start, one never reaches the server) were undone without anybody's help, after 10 s, 2 minutes and 15 minutes; three crashes lead to
     safe mode 1 with the server connected, `safe 2` and `safe off` work; a hanging agent or supervisor restarts the board after 3 minutes, also
     while the radio is dead; a crash dump read with the .elf names the line; installing an image twelve times in a row
+- **0.3, on the same board** with three RC32 (HaLowRouter 1.11), two of them and an RTL8153 adapter on a hub at the high-speed port, one on the main port:
+  - one board gives internet over HaLow, two are access points: one Wi-Fi name on three 2.4 GHz channels (the board's own radio, both RC32), two HaLow
+    access points on channels that SegAP chose; a mesh gateway with a mesh point; changing what a board is for takes 10 to 20 s
+  - uplinks HaLow, cable and Wi-Fi at once. An RC32 on USB that restarts costs a device on the hotspot no answer; internet that is gone only behind it costs
+    14 s; a wrong HaLow password nothing, and after 5 minutes the board has its old settings again
+  - two networks on one RC32 are kept apart; a blocked device is out within seconds; a network password reaches the boards with one restart
+  - logins of two new boards came from the server by themselves; HaLowRouter 1.11 installed on them through this board
+  - a shared network reached from another machine of the tailnet; positions sent to the boards and the server (played ones: `gps play`)
+  - the SD card: logs, download over the server, eject, and reports from a time without the server that were sent later
+  - Ethernet and GPS switched on without the hardware: a text that says what is missing, nothing else
+  - going back to 0.2.1 with a 0.3 configuration and forward again; 129 KB of internal memory free with all of this running
+  - a device behind an RC32 with about 6 Mbit/s in both directions together over HaLow
 - **Not yet on a board**; built, and the logic tested on a PC:
-  - of 0.2.1: the chip's own watchdog behind the supervisor, the other firmware as the way out of safe mode, going back from 0.3
-  - the direction in which the HaLow board gets its internet from this board, a new HaLow password over USB
-  - from the server: pairing a board on USB, confirms while the server is away, and SegAP's own update from a release (there is none yet)
+  - Ethernet modules on the header and the boards' own PHYs; a GPS receiver, here or on a HaLow board (only played sentences); four HaLow boards at once
+  - the main USB port as a network adapter; a USB Ethernet adapter as a LAN
+  - several networks on the board's own radio (they come with 0.3.1)
+  - the chip's own watchdog behind the supervisor, the other firmware as the way out of safe mode
+  - from the server: confirms while the server is away
   - both examples
 - **PlatformIO** itself was not run with `examples/arduino`.
-- **All of 0.3**: written and tested on a PC, nothing of it has run on a board yet. Among it: several HaLow boards behind a hub, USB Ethernet
-  adapters, networks on HaLow boards, up to ten uplinks, our own forwarding in place of lwIP's translation, 5 GHz; Ethernet modules and the boards' own
-  PHYs as ports, the main USB port as a HaLow port and as a network adapter, a GPS receiver (only with sentences made by hand), the SD card, and
-  MicroLink as subnet router. The setup page was tried in Edge
-  against a pretended device, not in Firefox, Safari or on a phone.
+- The setup page was tried in Edge against a pretended device, not in Firefox, Safari or on a phone.
 - A radio with an ESP32-C5 (5 GHz) or C61: no such board was there.
 - **Boards** other than the FireBeetle 2, chips from v3.0 on.
 - **Phones:** whether iOS and Android open the setup page by themselves.
+
+When boards on a hub drop out again and again, look at the cables first: one bad plug disturbs every device on the hub. `usb` on the console counts the
+repairs, and the log says why (`error on the bus`). Switch the links off one after the other to find it.
 
 Known limits:
 

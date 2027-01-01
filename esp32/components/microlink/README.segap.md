@@ -44,7 +44,7 @@ Networks with *Share with tailnet* and HaLow boards with `shareBoard` are offere
   *Machines*, the device, *Edit route settings*.
 - `ip_napt_enable_netif()` in `src/ml_wg_mgr.c` does nothing here and answers 1: `segap_net` wraps it and translates by itself.
 - Never offered: `0.0.0.0/0` (exit node), IPv6.
-- **Not yet tried on a P4.** If it doesn't work there: `CONFIG_ML_SUBNET_ROUTER=n`. Then no route is offered, everything else of
+- Tried on a P4 with one shared network (a /21 block). If it makes trouble: `CONFIG_ML_SUBNET_ROUTER=n`. Then no route is offered, everything else of
   Tailscale stays, and the agent must not announce `ts.routes`.
 
 ## Known, not patched

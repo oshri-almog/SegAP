@@ -1,7 +1,7 @@
 # The SD card
 
 Off until `esp32.storage.enabled` is on. Nothing depends on the card: without one, with a slow one, or when it is pulled out, everything
-else goes on. **Not tested on hardware yet** (FireBeetle 2: GPIO 39-45 over SPI3).
+else goes on. Tested with a 32 GB card in a FireBeetle 2 (GPIO 39-45 over SPI3); not tested: pulling the card out, *Format*.
 
 ## Cards
 FAT32 (small ones also FAT16). Most cards over 32 GB come with exFAT: the device says so and can format them (*Format*, everything on the card

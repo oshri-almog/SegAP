@@ -320,7 +320,7 @@ for ever. `segap_on_reset()` takes NVS namespaces of up to 15 characters, and fi
 4. Agent stage 1, enrollment on the real server.
 5. Agent stage 2, updates, the direction `wan`, other boards, use from Arduino/PlatformIO.
 
-1 to 4 ran on the board. 5 is written and tested on a PC, not yet on the board (README, "What is untested").
+1 to 4 ran on the board, and most of 5 (README, "What is untested").
 
 ## 13. When a change counts
 
