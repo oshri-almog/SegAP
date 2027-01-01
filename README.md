@@ -6,7 +6,8 @@ internet. Every network gets its own subnet, DHCP, DNS and firewall rules, and c
 
 **[Wiki](https://github.com/oshri-almog/SegAP/wiki)**: installing, using and configuring every platform ·
 **[Live demo](https://oshri-almog.github.io/SegAP/)**: the management server's web UI with fictional devices, in your
-browser · **[Releases](https://github.com/oshri-almog/SegAP/releases)**
+browser · **[ESP32-P4 live demo](https://oshri-almog.github.io/SegAP/esp32-p4/)**: the setup page of an ESP32-P4 board with
+four HaLow boards · **[Releases](https://github.com/oshri-almog/SegAP/releases)**
 
 <p align="center">
 <img src="docs/screenshots/status.png" alt="Status tab: the hotspot is on, its profile, connected devices with signal and live traffic" width="250">

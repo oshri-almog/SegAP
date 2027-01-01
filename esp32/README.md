@@ -1,5 +1,7 @@
 # SegAP for ESP32-P4
 
+**[Live demo](https://oshri-almog.github.io/SegAP/esp32-p4/)**: the setup page with a fictional device, in your browser.
+
 Gives an ESP32-P4 board its connections: internet over HaLow boards on USB, Wi-Fi, Ethernet or a USB adapter with failover, a hotspot, networks
 on the HaLow boards and on its ports, Tailscale, a setup page, its position, firmware updates, and management by the SegAP management server. Use it as
 
@@ -10,6 +12,10 @@ on the HaLow boards and on its ports, Tailscale, a setup page, its position, fir
 Why it is built like this: [DESIGN.md](DESIGN.md). The configuration: [components/segap/CONFIG.md](components/segap/CONFIG.md).
 The setup page's API: [components/segap_web/API.md](components/segap_web/API.md), and
 [where each setting is](components/segap_web/SETTINGS.md), on the page and on the server.
+
+<p align="center">
+<a href="https://oshri-almog.github.io/SegAP/esp32-p4/"><img src="../docs/screenshots/esp32-p4-demo.png" width="760" alt="The setup page's network map: the ESP32-P4, its uplinks, four HaLow boards and the devices on them (click to open the live demo)"></a>
+</p>
 
 > **State: January 2027.** 0.3 runs on a FireBeetle 2 ESP32-P4 with three HaLow boards. See [What is untested](#what-is-untested).
 
