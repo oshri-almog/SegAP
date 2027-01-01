@@ -6,7 +6,7 @@
 #include "lwip/dns.h"
 #include "lwip/sockets.h"
 #include "lwip/tcpip.h"
-#include "net_int.h"
+#include "up_int.h"
 #include "uplink_rules.h"
 
 esp_err_t net_bind(int sock, esp_netif_t *netif) {
@@ -77,14 +77,14 @@ esp_err_t segap_net_ping(const char *target, const char *uplink, int count, int 
     if (!target || !*target) return segap_fail(why, ESP_ERR_INVALID_ARG, "Give an address or a name");
     if (count < 1 || count > 10 || timeout_ms < 1 || timeout_ms > 60000) return segap_fail(why, ESP_ERR_INVALID_ARG, "1 to 10 pings, each up to 60 seconds");
     esp_netif_t *netif = uplink ? net_uplink_find(uplink) : NULL;
-    if (uplink && !netif) return segap_fail(why, ESP_ERR_NOT_FOUND, "The uplink %.16s is not up", uplink);
+    if (uplink && !netif) return segap_fail(why, ESP_ERR_NOT_FOUND, "The uplink %.23s is not connected", uplink);
     uint32_t ip;
     esp_err_t e = lookup(target, &ip, 5000);
     if (e != ESP_OK) return segap_fail(why, e, "%.100s: the name was not found", target);
     int s = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
     if (s < 0) return segap_fail(why, ESP_ERR_NO_MEM, "No free socket");
-    if (netif && (e = net_bind(s, netif)) != ESP_OK) { close(s); return segap_fail(why, e, "The uplink %.16s is not ready", uplink); }
-    uint16_t id = (uint16_t)esp_random();
+    if (netif && (e = net_bind(s, netif)) != ESP_OK) { close(s); return segap_fail(why, e, "The uplink %.23s is not ready", uplink); }
+    uint16_t id = (uint16_t)(1 + esp_random() % NET_PING_IDS);
     float sum = 0;
     for (int i = 0; i < count; i++) {
         float ms = one(s, ip, id, (uint16_t)(i + 1), timeout_ms);
