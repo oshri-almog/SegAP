@@ -583,7 +583,9 @@ by it as well: if the planned name is another radio by then, SegAP looks for the
 - **A radio given to SegAP is taken from NetworkManager for good,** not only at run time: segapd writes `90-segap-radio.conf`
   (`match-device=<SegAP's interface names>,mac:<permanent MAC>`, `managed=0` [S: NetworkManager.conf(5)]) and reloads NetworkManager's configuration.
   Without the file, NetworkManager could join the home Wi-Fi through the *adapter* at the next boot, before SegAP starts. The
-  radio's own `wlanN` is not changed otherwise. Stop removes the file.
+  radio's own `wlanN` is not changed otherwise. Stop removes the file. The file also notes the radio's `accept_ra` and
+  `addr_gen_mode` from before, and stop puts them back: NetworkManager sets both when it first sees a radio, but not on one
+  that it gets later, as after a restart of the Pi with SegAP on the radio (seen with 1.52).
 - **Way back:** if SegAP holds a radio that has a saved profile and no other uplink works for 60 seconds, the access point
   stops, the radio goes back to NetworkManager, and the GUI says so. This is the case "set up on a cable, cable removed later".
 - **Both bands wanted, one radio** (common in a config set made for routers): 2.4 GHz if the radio has it, else 5 GHz, with a
