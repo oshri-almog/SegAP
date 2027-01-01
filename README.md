@@ -57,7 +57,8 @@ A self-hosted server (Docker, reachable over your tailnet only) for many phones,
 with history and rollback, topology and maps, statistics, global config sets with schedules and bulk actions, a
 fleet-wide access policy, an address plan, HaLow meshes and firmware rollouts.
 [Try the live demo](https://oshri-almog.github.io/SegAP/) ·
-[Install the management server](https://github.com/oshri-almog/SegAP/wiki/Install-the-management-server)
+[Install the management server](https://github.com/oshri-almog/SegAP/wiki/Install-the-management-server) ·
+[Management server on a small board](https://github.com/oshri-almog/SegAP/wiki/Management-server-on-a-small-board), without Docker (not released yet)
 
 <p align="center">
 <a href="https://oshri-almog.github.io/SegAP/"><img src="docs/screenshots/mgmt-config-sets.png" width="760" alt="The management server's Global config page: config sets, who follows each, their sync state and what each sets (click to open the live demo)"></a>
@@ -75,7 +76,7 @@ The phone's own hotspot with one network, through Shizuku: root-only settings st
 | **Routers** | GL.iNet GL-MT1300, GL-AR300M, GL-MT300N and GL-AXT1800 (OpenWrt 22.03 to 24.10, GL firmware 4.x) |
 | **Linux boards** | Raspberry Pi Zero 2 W with an RTL8812CU USB Wi-Fi adapter (Raspberry Pi OS 64-bit, Trixie): the version before in full, the present one in a short test. MangoPi MQ-Quad (Armbian): an earlier test build |
 | **HaLow boards** | Heltec RC32 and Seeed XIAO ESP32S3 with a Wi-Fi HaLow module, running HaLowRouter |
-| **Server** | Any machine that runs Docker, with 2 GB of RAM |
+| **Server** | Any machine that runs Docker, with 2 GB of RAM. Without Docker, not released yet: Debian 13 (arm64 or amd64) with 1 GB, tried in containers on a PC only |
 
 Details, notes per device and what other hardware needs: [Hardware](https://github.com/oshri-almog/SegAP/wiki/Hardware).
 
@@ -87,6 +88,7 @@ Details, notes per device and what other hardware needs: [Hardware](https://gith
 | OpenWrt routers | [0.9.4-1](https://github.com/oshri-almog/SegAP/releases/tag/openwrt-v0.9.4-1) (pre-release) | [Install SegAP on OpenWrt](https://github.com/oshri-almog/SegAP/wiki/Install-SegAP-on-OpenWrt) |
 | Raspberry Pi, Debian 13 boards | [test versions](https://github.com/oshri-almog/SegAP/releases?q=linux&expanded=true) (pre-release) | [Install SegAP on a Raspberry Pi](https://github.com/oshri-almog/SegAP/wiki/Install-SegAP-on-a-Raspberry-Pi) |
 | Management server | built from `master` | [Install the management server](https://github.com/oshri-almog/SegAP/wiki/Install-the-management-server) |
+| Management server without Docker | no release yet: build it from `master` | [Management server on a small board](https://github.com/oshri-almog/SegAP/wiki/Management-server-on-a-small-board) |
 | HaLowRouter firmware | [1.10.1](https://github.com/oshri-almog/HaLowRouter/releases/tag/v1.10.1) | [HaLowRouter](https://github.com/oshri-almog/HaLowRouter) |
 
 ## Documentation
