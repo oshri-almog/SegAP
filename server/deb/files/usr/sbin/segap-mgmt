@@ -71,7 +71,9 @@ begin_change() {
 	only_one || die "another restore, import or upgrade runs. Try again when it is done"
 	[ ! -e $UPGRADING ] || die "$UPGRADE_TEXT"
 	WAS=$(systemctl is-active $TARGET)
-	cluster_on || die "the database doesn't start. See: sudo journalctl -u $PGUNIT"
+	cluster_on || die "the database doesn't start. See: sudo journalctl -u $PGUNIT, and /var/log/postgresql/postgresql-17-$CLUSTER.log. If its files are damaged and you have a backup: these two commands DELETE the database and make a new, empty one; key, settings, backups and the Tailscale login stay. Then restore the backup.
+  echo creating | sudo tee $VAR/cluster
+  sudo dpkg-reconfigure segap-mgmt"
 	# What a power cut left of one that was loading.
 	drop segap_new
 	drop segap_setup

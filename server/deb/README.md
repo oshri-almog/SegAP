@@ -48,6 +48,16 @@ A restore loads the backup beside the present data, tries every stored password 
 server doesn't answer then, it goes back. If the power fails in between, `status` says so, and `restore --keep` or
 `restore --back` decides. An import that was cut off goes back with `restore --back`, and is then run again. What comes out of a dump never runs as PostgreSQL's superuser.
 
+When the database itself is damaged and PostgreSQL doesn't start any more, a new, empty one takes the backup. This deletes the
+damaged one; key, settings, backups and the Tailscale login stay (`apt purge` would delete the login, which is in no backup,
+and the server would get another address):
+
+```sh
+echo creating | sudo tee /var/lib/segap-mgmt/cluster
+sudo dpkg-reconfigure segap-mgmt      # after an upgrade that stopped because of it: sudo dpkg --configure -a
+sudo segap-mgmt restore NAME          # the list: sudo ls /var/backups/segap-mgmt
+```
+
 ## Upgrade, remove
 
 - An upgrade makes a backup first. An older version can't read a newer database: to go back, install the old package and

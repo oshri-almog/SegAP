@@ -121,7 +121,7 @@ only_one() {
 # prerm makes this note at an upgrade, and it goes when there is a backup from before. As long as it is there the server's unit
 # doesn't start: the new version may change the database, and the old one can't read that any more.
 UPGRADING=$VAR/upgrading
-UPGRADE_TEXT="an upgrade isn't complete: there is no backup from before it, and the new version may change the database. So the server stays off. If the card is full, make some space. Then: sudo dpkg --configure -a; sudo segap-mgmt backup; sudo segap-mgmt start. (To go on without a backup: sudo rm $UPGRADING)"
+UPGRADE_TEXT="an upgrade isn't complete: there is no backup from before it, and the new version may change the database. So the server stays off. If the card is full, make some space. Then: sudo dpkg --configure -a; sudo segap-mgmt backup; sudo segap-mgmt start. (To start it without a backup: sudo rm $UPGRADING; sudo segap-mgmt start)"
 # The rehearsal's drop-ins (data.sh) are also what says that this is one.
 rehearsal() { [ -e $RUNTIME/segap-mgmt.service.d/rehearsal.conf ]; }
 

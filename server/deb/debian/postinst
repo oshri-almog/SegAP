@@ -111,7 +111,7 @@ fi
 rm -f /var/lib/segap-mgmt/off
 if ! booted; then
 	pg_ctlcluster --skip-systemctl-redirect 17 $CLUSTER stop >/dev/null 2>&1 || :
-	echo "The SegAP management server is installed. systemd doesn't run here: it starts at the next boot."
+	[ -e $UPGRADING ] || echo "The SegAP management server is installed. systemd doesn't run here: it starts at the next boot."
 	exit 0
 fi
 systemctl daemon-reload || :

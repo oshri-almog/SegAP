@@ -98,5 +98,19 @@ says "  it was loaded to the end" "Changing over"
 no_ "  has not run as the superuser" test -e /tmp/evil-was-here
 DB=postgres db "drop database evil with (force)" >/dev/null
 is "after all that" "$(until_ 60 healthy; sites) $(databases)" "3 postgres segap"
+
+section "the database is damaged"
+echo "made-up login" | as $U tee /var/lib/segap-mgmt/tailscale/test >/dev/null
+K=$(md5sum /etc/segap-mgmt/*.env)
+systemctl stop segap-mgmt.target postgresql@17-segap.service
+head -c 8192 /dev/urandom >/var/lib/postgresql/17/segap/global/pg_control
+systemctl start --no-block segap-mgmt.target
+no_ "a restore can't begin" segap-mgmt restore "$F" --yes; says "  it says what to do" "echo creating | sudo tee /var/lib/segap-mgmt/cluster"
+echo creating | tee /var/lib/segap-mgmt/cluster >/dev/null
+yes_ "a new database, as it says" dpkg-reconfigure segap-mgmt; sed 's/^/     /' /tmp/out
+yes_ "  then the restore" segap-mgmt restore "$F" --yes; tail -n 2 /tmp/out | sed 's/^/     /'
+login $J anna $PW2 >/dev/null
+is "  the data, the keys, the login" "$(sites) $(databases) $(md5sum /etc/segap-mgmt/*.env | md5sum) $(cat /var/lib/segap-mgmt/tailscale/test)" "3 postgres segap $(echo "$K" | md5sum) made-up login"
+rm -f /var/lib/segap-mgmt/tailscale/test
 is "the user's cluster is as it was" "$(users_cluster)" "$CLUSTER_BEFORE"
 rm -f /root/*.dump /root/secret.txt

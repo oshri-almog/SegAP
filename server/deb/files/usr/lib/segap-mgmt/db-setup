@@ -18,7 +18,9 @@ if [ ! -e $PGCONF/postgresql.conf ]; then
 		echo "The server's data is in /var/lib/postgresql/17/segap, but its settings in $PGCONF are gone. Put them back from a copy, or move the data away to begin anew." >&2
 		exit 1
 	fi
-	p=5433
+	# the one that the settings have already, when this is a new cluster for them
+	p=$(sed -n 's/^DATABASE_URL=.*[?&]port=\([0-9]*\).*/\1/p' $ETC/server.env 2>/dev/null | tail -n 1)
+	p=${p:-5433}
 	while pg_lsclusters -h | awk '{ print $3 }' | grep -qx $p; do p=$((p + 1)); done
 	mark creating
 	pg_createcluster --start-conf=manual -p $p --locale C.UTF-8 --encoding UTF8 17 $CLUSTER -- \
