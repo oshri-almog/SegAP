@@ -23,6 +23,23 @@ Each one is marked with `SegAP:` in the source.
 | 6 | `src/ml_filter.c` `flow_match_locked` | the age of a flow is compared signed | `now` is read before the lock: a flow refreshed a moment later looked 49 days old, and a UDP answer was dropped |
 | 7 | `CMakeLists.txt` | `-fmacro-prefix-map` for the WireGuard sources | the image named the folder it was built in |
 
+## Subnet routes
+
+Networks with *Share with tailnet* and HaLow boards with `shareBoard` are offered as routes (`CONFIG_ML_SUBNET_ROUTER`, rules in
+`../segap_ts/src/ts_rules.h`, test `test/run.sh ts`):
+
+- The library reads its routes only in `microlink_init()`. `segap_ts` restarts it when they differ, at most once a minute. This cuts
+  the connection to the management server for some seconds.
+- With an address block from the server the route is the whole block, so later changes inside it need no restart. What of the block
+  isn't shared is dropped by `segap_net`. Without a block each shared network and board is a route, at most 8, networks first.
+- A route goes away only when the configuration changes, not when a board is unplugged or restarts.
+- Somebody has to approve a route before the tailnet uses it: the tailnet policy's `autoApprovers`, or Tailscale's admin console,
+  *Machines*, the device, *Edit route settings*.
+- `ip_napt_enable_netif()` in `src/ml_wg_mgr.c` does nothing here and answers 1: `segap_net` wraps it and translates by itself.
+- Never offered: `0.0.0.0/0` (exit node), IPv6.
+- **Not yet tried on a P4.** If it doesn't work there: `CONFIG_ML_SUBNET_ROUTER=n`. Then no route is offered, everything else of
+  Tailscale stays, and the agent must not announce `ts.routes`.
+
 ## Known, not patched
 
 - Upstream issue 61 (`src/ml_derp.c`, `src/ml_wg_mgr.c`): a peer whose home relay is another region is not reached through
@@ -34,4 +51,4 @@ Each one is marked with `SegAP:` in the source.
 ## Taking a newer version
 
 Copy both folders again, change line ends to LF, repeat the patches, update the commit above, then test login, reconnect after
-an uplink change, and a restart without a key.
+an uplink change, a restart without a key, and a shared network from another machine of the tailnet.
