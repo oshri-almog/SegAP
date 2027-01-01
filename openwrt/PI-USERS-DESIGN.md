@@ -684,7 +684,11 @@ and no device nodes, but for Tailscale's.
 ### 14.5 Left for part 2
 
 1. **Tailscale.** Until then a network's node and the board's own node for the management server don't start: making a network
-   namespace and working in it needs SYS_ADMIN, and the status shows "can't create the node's network namespace". In the code that is
+   namespace and working in it needs SYS_ADMIN, and the status shows "can't create the node's network namespace". A network that is set to
+   an exit node has **no internet** meanwhile (`compile.Options.NoNodes`): the first rule of its chain refuses every address that isn't
+   private or in an uplink's own network, before open connections, the access policy and a board's link, and a warning says why. As root
+   it goes out by the plain uplink while its exit node can't be used, as on a router; which of the two holds once the nodes work again
+   is to be decided then. In the code that is
    `ts/manager.go` (`netUp`, `daemonUp`, `killDaemon`, `downLocked`, `Cleanup`), `ts/router.go` and the steps of `render/ts.go`.
    Planned as in 12.4: the actions "node up" (network id, slot, DNS servers, program: the system's or SegAP's), "node rules" (exit
    node on or off, shared subnet) and "node down"; the helper builds `NetSteps` and `NetnsNft` itself from these values. A unit
@@ -713,7 +717,12 @@ By somebody who didn't write it, from the place of a segapd that was taken over.
 | `run.sh` opened the settings as root, also through a link | Root opens any device or file (nothing of it comes out) | As the folder's owner | `folders.sh` |
 | `sudo segapd ...` took root's environment along, which everybody with the same user can read | A secret that is in it | Five variables | unit test |
 | A helper that hangs was waited for 5 minutes, also when an access point had to go because its firewall was gone and couldn't be loaded again | Up to 10 minutes on the air without rules | The interface goes down first, with segapd's own rights; 20 s for units | `TestSilentBeforeTheStop`, `TestAHelperThatHangs` |
+| What ends segapduser's programs ran as segapduser itself. Another of its programs could stop it (`SIGSTOP`), and had its terminal, which is that of whoever upgrades | An upgrade that never ends, and the attacker stays | First the units' groups as a whole (`cgroup.kill`), then each program by its number as root; the rest with a limit of two seconds and without a terminal | `folders.sh`, `systemd.sh` |
+| A file with a second name outside the folders stays writable there, also after it has become root's | The Tailscale that an older version starts as root | Made anew before it becomes root's; over 1 MB it is deleted | `folders.sh` |
+| `segap-teardown.service` waited for segapd's own end longer than systemd waits for it, when the helper hangs | `ap-off` never ran | 150 s, then `ap-off` | `package.sh` |
 | The console's terminal on the USB port could be opened by the group `dialout` until the console ran (12.2) | For other users of the board: what is typed there | Root only | `package.sh` |
+
+The last three but one were found in a second look at the corrections, on the same day.
 
 **What the three rights still permit,** and no change here can prevent: everything in the board's network. Who has taken over segapd reads
 and changes all traffic that passes the board, its own included, can switch off the firewall, redirect names and connections, and join the
@@ -723,3 +732,35 @@ also have the board upgrade to a newer release of SegAP's, change the role of th
 may (`segapd passwd --server off` forbids it), and it stays segapduser over a restart by what it writes into the settings. The kernel's
 own code for nftables and network interfaces is open to it, where holes that give root were found before; a board that is kept up to date has
 fewer of them.
+
+### 14.7 Before this can be released
+
+**Shown by GitHub's tests** for every push (`ci.sh`): the Go tests, the attacks on the folders (`folders.sh`), the package installed,
+upgraded and removed (`package.sh`, `installer.sh`), and the units under a real systemd (`systemd.sh`).
+
+**Not shown there.** The virtual machine had passed 10, 11, 12, 13, 15, 20, 30, 31, 41, 50, 51, 60, 61, 63, 70, 71, 73, 80 and 82 before the corrections of
+14.6, and none of these since. It has to show on the final state:
+
+| Test | For what |
+|---|---|
+| 15-rights | segapd can't read the journal and gets hostapd's and dnsmasq's messages from the helper |
+| 10, 11, 12 | Networks come up with the changed order, and networkd's actions still work |
+| 60-kills, 61 | An access point whose interface is switched off before hostapd ends comes back, and none is on the air without the tables. New: the helper stopped (`SIGSTOP`), then `nft flush ruleset`: both access points are off within seconds |
+| 70, 73 | From the public version, back and again; programs of segapduser's left over don't outlive it |
+| 50, 51 | ufw, Docker and iptables-legacy, which need the lock file |
+| 14, 32, 40, 42, 43, 62, 81 | No run with `User=segapduser` is noted |
+
+`upgrade.sh` in full (about an hour: the power cut at every step) has not run since 14.6 either.
+
+**On real boards:** everything with "unit tests" in 14.1; an upgrade from 0.9.4-1 with its settings, and back; the repaired driver of the
+RTL8812CU with an interface that goes down before hostapd ends; a HaLow board on the USB port; the board's own USB port through an upgrade
+that is done over it.
+
+**To decide or to do:**
+
+1. Tailscale (14.5). Either it is ready, or the release says plainly that networks with an exit node have no internet, as the
+   release notes do now. Who uses one should not get this version as an automatic upgrade without having read that.
+2. The management server's page says "not in use: normal internet" for an exit node. For such a board that is wrong: `RouterOverview.tsx`.
+3. An action of the helper other than a unit's is waited for up to 5 minutes (NetworkManager hangs). Meanwhile segapd doesn't look
+   after the firewall. An access point that loses its tables in that time stays on the air until the action ends.
+4. hostapd, dnsmasq and segapd are one user (14.5, 2).
