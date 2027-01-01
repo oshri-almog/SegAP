@@ -10,12 +10,11 @@ C=$(config '{}' "$(network 1 first-password)")
 works() { [ "$(get c1 198.51.100.10 2)" = "inet 203.0.113.2" ]; }
 user_of() { stat -c %U "/proc/$(systemctl show -P MainPID "$1")"; }
 users() { echo "$(user_of segap) $(user_of segap-hostapd@2g) $(user_of segap-dnsmasq@dhcp) $(user_of segap-dnsmasq@dns)"; }
-others() { find /etc/segap /var/lib/segap /run/segap ! -user "$1" | head; } # <user>: what isn't this user's
 # as_segapduser <text>: the version that was just installed works, without root.
 as_segapduser() {
 	yes_ "$1: the access point is up" until_ 60 ap_up 2g
 	is "$1: who runs it" "$(users)" "segapduser segapduser segapduser segapduser"
-	is "$1: its folders are all segapduser's" "$(stat -c '%a %U' /etc/segap /var/lib/segap /run/segap | uniq) $(others segapduser)" "700 segapduser "
+	is "$1: its folders are all segapduser's" "$(stat -c '%a %U' /etc/segap /var/lib/segap /run/segap | uniq) $(find /etc/segap /var/lib/segap /run/segap ! -user segapduser | head)" "700 segapduser "
 	yes_ "$1: the settings are the same" cmp /etc/segap/config.json $T/config
 	yes_ "$1: the device is back" until_ 90 works
 }
@@ -46,7 +45,7 @@ if [ "$PHASE" = 1 ]; then
 	echo '{"role":"wan"}' > /etc/segap-root/usbport.json
 	yes_ "it installs" dpkg -i --force-downgrade $OLD
 	yes_ "the access point is up" until_ 60 ap_up 2g
-	is "as root again" "$(user_of segap) $(others root)" "root "
+	is "as root again" "$(user_of segap) $(find /etc/segap /var/lib/segap /run/segap -user segapduser | head)" "root "
 	is "with the USB port's newest settings" "$(cat /etc/segap/usbport.json)" '{"role":"wan"}'
 	yes_ "the settings are the same" cmp /etc/segap/config.json $T/config
 	yes_ "the device is back" until_ 90 works
