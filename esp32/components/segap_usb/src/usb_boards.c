@@ -969,6 +969,27 @@ static void share_sides(void) {
     segap_net_sides(now, n, plan->number);
 }
 
+static bool leads_to(const board_t *b, uint32_t ip);
+
+// Older boards don't know who is blocked, so segap_net drops what comes from the addresses these devices have now.
+static void share_blocked(void) {
+    static esp_ip4_addr_t last[32];         // only in this task
+    static size_t last_n;
+    esp_ip4_addr_t now[32];
+    size_t n = 0;
+    for (int i = 0; i < BOARDS; i++) {
+        const board_t *c = look(i);
+        for (int k = 0; k < c->n_blocked; k++) {
+            const esp_ip4_addr_t ip = net_ip(c->blocked[k]);
+            if (c->way.client && leads_to(c, ip.addr)) now[n++] = ip;       // not one of the same number behind somebody's router
+        }
+    }
+    if (n == last_n && !memcmp(now, last, n * sizeof *now)) return;
+    memcpy(last, now, n * sizeof *now);
+    last_n = n;
+    segap_net_blocked(now, n);
+}
+
 // ---------------------------------------------------------------- state, uplinks, networks
 
 static const char *failed_text(const board_t *c) { return c->look == LOOK_FAILED || c->look == LOOK_CANT ? c->cant : ""; }
@@ -1235,6 +1256,7 @@ static void board_task(void *arg) {
             watch_silence(i);
         }
         share_sides();
+        share_blocked();
         report_uplinks();
         tell_segments();
         give_turn();
@@ -1248,10 +1270,6 @@ static void on_event(const segap_event_info_t *e, void *arg) {
     atomic_store(&cfg_new, true);
     usb_boards_wake();
 }
-
-// old.h: 0.2's segap_net_wait_applied() asks for these. They go with it.
-uint32_t segap_usb_follow(void) { return 0; }
-bool segap_usb_followed(uint32_t ticket) { return !(segap_cfg_steps() & SEGAP_STEP_BOARDS); }
 
 static bool make_places(void) {
     lock = xSemaphoreCreateMutex();
@@ -1277,8 +1295,9 @@ esp_err_t segap_usb_start(void) {
     }
     safe = segap_safe_mode() != SEGAP_SAFE_NO;
     if (!segap_safe_allows("usb")) {
-        segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "safe mode: the USB port isn't used");
-        return ESP_OK;
+        const bool adapter = segap_safe_allows("usbeth");       // the driver alone: no board is announced then
+        segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, adapter ? "safe mode: HaLow boards aren't used" : "safe mode: the USB port isn't used");
+        return adapter ? usb_dev_start() : ESP_OK;
     }
     esp_err_t e = usb_nif_start();
     if (e != ESP_OK) return e;

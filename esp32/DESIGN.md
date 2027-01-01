@@ -13,8 +13,8 @@ RC32 (HaLowRouter) on its high-speed USB port.
 |---|---|---|
 | SDK | ESP-IDF 5.5.5 | the current ESP-Hosted, USB and Arduino releases all fit it; 6.1 means porting without a gain for these chips |
 | Chip revision | two images: rev < 3.0 (`SELECTS_REV_LESS_V3`) and rev >= 3.1 | one image can't start on both |
-| Radio | ESP-Hosted 2.13.1 on both sides, esp_wifi_remote 1.6.5 | 2.13.1 allocates the receive buffers in advance (issue 243: one failed allocation stops Wi-Fi for good); 3.x has an open start-up race. The radio's firmware must match: the P4 updates it over SDIO |
-| USB | espressif/usb 1.7.0 and our own driver for the board (network and console, one client) | there is no published NCM host driver |
+| Radio | ESP32-C6, C5 or C61, one firmware for all; ESP-Hosted 2.13.1 on both sides, esp_wifi_remote 1.6.5 | 2.13.1 allocates the receive buffers in advance (issue 243: one failed allocation stops Wi-Fi for good); 3.x has an open start-up race. The radio's firmware must match: the P4 updates it over SDIO |
+| USB | our own copy of espressif/usb 1.7.0 with patches, at full speed, and our own driver: boards behind hubs and on both ports, CDC-NCM and CDC-ECM adapters | there is no published NCM host driver, and the library gives up on a hub too easily |
 | Tailscale | MicroLink (espkvm/microlink `upstream-1117`, dd5a668), pinned, own patches listed | runs on a P4 in two other projects |
 | Server | a router on the wire: `platform` `openwrt` plus the capability `esp32` | the server that is in use accepts it as it is (the Linux boards do the same with `linux`) |
 | Hotspot | one network (one name, one password), 2.4 GHz | the radio's firmware has one access point interface, and the channel follows the Wi-Fi uplink |
@@ -68,36 +68,80 @@ firmware is good).
 
 ## 4. Network
 
-- **Uplinks**, in the order of the config: `usb` (the HaLow board in `usb.mode` `lan`), `wifi`, `eth` (boards with a PHY).
-  Each is checked by a ping bound to it (1.1.1.1, 8.8.8.8) every 10 s; two failures take it out of use, two answers put it
-  back. The default route and DNS follow the first good one. Tailscale is told after each change.
-- **Hotspot**: IP forwarding with NAPT on the hotspot's interface, and on that of a HaLow board whose router this board is
-  (`ip_napt_enable_netif` on lwIP's thread: `esp_netif_napt_enable` switches it off everywhere else). UDP sessions 120 s instead
-  of 2 s. Who may reach whom is decided in lwIP's hooks (`lwip_hooks.c`, `wan_side.c`).
+- **Uplinks**, up to ten, in the order of `esp32.uplinks` (`uplink.c`, rules in `uplink_rules.c`, pings in `probe.c`). Each is asked through
+  itself: its router and the first of two hosts, 2 s later the second one, 2 s later the round has failed. The one in use every 5 s,
+  the others every 15 s, every 3 s while a verdict is open. Three failed rounds take it out of use (about 15 s, at most 17), two good
+  ones bring it back, more after quick relapses. One raw socket of lwIP serves them all; our echo ids are 1 to 9999.
+- **Choice**: *Use now* as long as it works; else internet before unchecked before link only, then the order. Away from a dead one at once,
+  back to an earlier one after 60 s without a failed round, other changes 10 s apart. In the first 90 s, and for 10 s after the user
+  changed something, nobody waits. When none has internet, the one in use stays.
+- **A switch**: default route and DNS, then `UPLINK_CHANGED`. Connections of an uplink that lost its link end at once; those of one that
+  stopped answering only when another one has internet, because it may come back in time.
+- **Same addresses**: an uplink in use that has those of a subnet this device chose for 30 s makes that one move. With a network's own
+  subnet the network steps aside, unless another uplink has internet and devices are on the network: then the new uplink is refused, and
+  stays so while another one works.
+- **Forwarding** (`hooks.c`, `fwd.c`, `conn.c`): one table of interfaces and one decision per packet in lwIP's task. `fwd.c` says who may go where and over which interface; `conn.c` remembers 2048 connections (137 KB of PSRAM) with the uplink each began on, and translates in place of lwIP's NAPT, whose functions are wrapped. No interface has the flag `napt`, also when MicroLink asks for it.
+  - Order: input hook (nothing from outside aims into a LAN) → `ip_napt_recv` (an answer, or an error about one, gets the device's address) → forward hook (decision) → route hook (the interface decided on) → `ip_napt_forward` (size first, then our address).
+  - A packet of our own goes by its destination first, then by our address, then out at the uplink in use: else the page's answers leave at the interface that has the address, not where the question came from.
+  - Translated ports and echo ids are 20000-48999; our own sockets use 49152 and up, our own pings ids 1-9999. One port for all peers of a device's port.
+  - An uplink fails: its TCP connections are reset towards the devices, UDP begins anew at the next one. It only loses its first place: they stay. TCP in the middle of a connection nobody knows (after a restart) is reset too.
+  - A rule that is taken back ends what it allowed at once.
+  - Lifetimes: TCP 30 min, 60 s without an answer or after its end, UDP 120 s, ping 10 s. A device has at most 512. When there is no room, what has used up most of its lifetime goes.
+  - Blocked devices: at our own LANs by MAC, behind HaLow boards by address (`segap_net_blocked`).
+  - Interfaces have numbers of our own there, because lwIP's change whenever one stops and starts.
+- **Tests**: `test/run.sh lwip lwip_speed`: ESP-IDF's real lwIP, packets in, packets out.
+- **Own LANs** (`hotspot.c`, `ports.c`, `lan.c`): the hotspot and each port that is a LAN have an interface, a DHCP server and DNS of their own.
+  Before a port becomes a LAN it asks for a router on the cable (3 s, again at each link-up and every minute while there is one).
+- **DHCP**: ESP-IDF's server; `dhcp_fixed.c` gets each message first and puts the device into the server's list with its address: the fixed
+  one, else the one of last time (64 devices, kept in NVS, written at most every 6 minutes), else a free one. It includes ESP-IDF's
+  `dhcpserver.c`, so the private structure is always the right one; `test/run.sh dhcp` runs it with the real server.
+- **Wi-Fi uplink**: after 2 minutes without internet the next saved network in range gets its chance, but not while devices on the
+  hotspot have internet over another uplink.
 - **lwIP's task never waits for the radio.** ESP-Hosted would block it until its queue has room; then nothing moves over USB,
   Ethernet or Tailscale either, and received frames pile up in internal memory (from 78 KB free to 4 under load).
   `hosted_fix.c` drops what finds no place: at most 40 frames wait, small ones (acknowledgements, ping, DNS) have places of
   their own, both directions get the same share. Received frames and ESP-Hosted's buffers lie in PSRAM.
 - **All `esp_wifi_*` calls go through one task** (ESP-Hosted issue 242: answers can be swapped between callers), scans are
   non-blocking (issue 270).
-- **Clash**: when an uplink's subnet overlaps the hotspot's, the hotspot says so and stays off until its subnet is changed.
 - **No radio** (none fitted, or its firmware is dead): the board still starts, and is managed over the HaLow board.
 
-## 5. HaLow board on USB
+## 5. HaLow boards on USB
 
-- One USB client holds the device; it claims console and network. Lost transfers are recovered in this order: alternate
-  setting 0 and halt cleared, then the root port off, wait for "all free", port on. Never close a device with a control
-  transfer under way (the stack asserts).
+- **The library** is our own copy of espressif/usb 1.7.0 (patches: `usb/private_include/usb_ext_private.h`), at full speed: it can't speak to
+  full-speed boards behind a hub that runs at high speed. One task, one client, one data task (`sg_usb`) for both ports.
+- **Channels:** the high-speed port has 16. A hub takes 2, a board 3, a console conversation 2 more while it lasts, an adapter 3: three
+  boards, an adapter and one console fill it. So consoles are claimed for a conversation only, one at a time per port.
+- **Recovery**, in this order: the endpoint, the network function, a replug of the board's place, its root port only when nothing else works
+  there and at most every 10 minutes. The library tries a device that didn't enumerate again after 1, 3, 10 and then every 60 s. Never
+  close a device with a control transfer under way (the stack asserts).
 - The board starts as 303a:1001 for up to 15 s: no error before 30 s. On that interface no line state is ever sent.
-- Directly on the port only: there is no transaction translator, so a full-speed board behind a high-speed hub doesn't work.
 - **5 V can't be switched off on the FireBeetle**: recovery is by USB reset or the board's own console.
-- Two directions. `RC32_ROUTER` (the board's `usb.mode` `lan`): it is the router and may be an uplink. `PHONE_ROUTER` (`wan`):
-  the P4 is the router, with fixed addresses and no DHCP, and gives the HaLow side the internet of whichever uplink is in use.
-  Only answers come in there from an uplink or the tailnet; the hotspot only where `canReach` allows it.
-- The configuration decides the direction and `segap_usb` changes the board. When that doesn't work the board is made the router
-  again, in the configuration too: a board in the wrong mode is out of reach.
-- A login that the board refused is not sent again, and at most 4 wrong ones in a row: at the fifth the board would lock out this
-  board's address, and with it the hotspot's devices.
+- Two directions. The board is the router (`usb.mode` `lan`, link `RC32_ROUTER`): the uplink `usb:<link>` when `internetSource` is set.
+  This device is the router (`wan`, `PHONE_ROUTER`): the board has a fixed address, its 2.4 GHz and HaLow networks are segments behind it.
+- **What a board gets** is computed from the plan (`board_plan.c`, plain C) as the part of the board's configuration that is ours, and
+  compared with what the board has. Only what differs is sent, all in one request, for each write restarts the board (15 s). A link that
+  carries nothing gets what 0.2 wrote. Compared is its export with passwords (HTTP) or, without a login, the console's `config` without
+  them; then a note says whether these passwords were given to it.
+- **Order:** access points, then boards that give internet, the uplink in use last; one at a time. None in safe mode, none by the start
+  itself while the firmware is on trial.
+- **When it counts:** over HTTP the board waits for our confirm (120 s, with internet 300 s) and else goes back by itself. Confirmed is an
+  access point that answers at its new address, and an internet board that has internet again, if it had any before. What went back or was
+  refused isn't sent again until the settings, the board's firmware change, or *Try again*; at most three times an hour the same. The
+  configuration stays as it is. Over the console nothing goes back by itself: a board that doesn't return as our client is made the router.
+- **How a board is found again:** it may be the other way round than we think. After 8 to 12 s of silence the other way is tried, after
+  20 s its console is asked.
+- **What was ours** stands per serial number in NVS (`segap_usb`): a radio that we switched on is switched off once when its job ends.
+- **HaLow channels** (`halow_plan.c`): the widest at which every access point has one of its own, one free beside it where possible, not
+  that of the access points above. Chosen for all at once, kept in NVS. If the channel above was still unknown and turns out to
+  collide, they are chosen once more.
+- **Loops:** own access points are refused in `bases`; with the same HaLow name above and below the board is pinned to the access point
+  it is connected to; an own board above an internet board (`/api/clients`) takes that uplink out.
+- **Logins:** a refused one is never sent again (the board locks out after 5). An unknown board: the server first, if it answers such
+  questions, `admin`/`admin` after its no or 20 s. An access point still on the factory login gets a random one in the same request.
+- **Tasks:** `sg_board` decides and never waits; each board has its own task for everything that takes time, so a silent board delays
+  nobody. A board that stays silent: its link started over twice, replugged, restarted over its console.
+- **Tests:** `test/run.sh board_plan usb_boards console`. With `HLR=<HaLowRouter's repository>` `board_plan` also gives every change to
+  the firmware's own parser and validator.
 - Several console commands that belong together (`usb.pair`) hold the board (`segap_usb_hold`): nothing else changes it meanwhile,
   and a new password is tried only after the board has restarted with it.
 
@@ -149,7 +193,9 @@ firmware is good).
 - Releases on GitHub: tag `esp32-v<version>` with `SHA256SUMS` and `segap_<version>_<board>-rev1.bin` (chips before v3.0) or `-rev3.bin`.
   `<board>` is the profile's id: the profile and the radio's pins are compiled in.
 - The radio's firmware lies in the partition `radiofw`, and is written only when the versions differ and
-  the running one answers.
+  the running one answers, and only when the stored image is for the radio's own chip. The radio names its chip when it starts; ESP-Hosted
+  would stop the board if it isn't the one it was built for, so `segap_radio` enters a C5, C61 or ESP32 as that one (wrap of
+  `process_priv_communication`). A chip that can't be a radio on SDIO is a dead radio with a text, no restart.
 
 ## 11. When something goes wrong
 
@@ -163,12 +209,13 @@ Nobody may be at the board. Three things keep it reachable; the rules are plain 
 | A bad start | panic, watchdog or supervisor within 10 minutes of the start. Six restarts of that kind within 24 hours of running count as three, however long each run was |
 | 3 in a row | **safe mode 1**. A firmware confirmed less than 24 hours ago goes back to the one before it instead |
 | 3 more | the other firmware, if it can run; else **safe mode 2** |
-| 3 with the same optional driver (`segap_starting()`, or its task crashed) | only that driver stays off |
+| 3 with the same optional driver (`segap_starting()`, or its task crashed) | only that driver stays off; with one left out already the next bad one leads to safe mode |
 | Counted from anew | after 10 minutes with the server (30 minutes online when not enrolled) |
 | What doesn't count | planned restarts, the power, and what another firmware did: a bad image on its trial leaves no trace in the old one's record |
 
 Safe mode 1 runs the Wi-Fi uplink, the hotspot, Tailscale, the agent, the setup page, and the part that last carried the connection to the
-server for a minute; HaLow boards get no other settings. Safe mode 2 also leaves out the hotspot and uses the configuration before the last
+server for a minute (the record also says whether that way hung on the main USB port: then that port goes to the boards); HaLow boards get no
+other settings. Safe mode 2 also leaves out the hotspot and uses the configuration before the last
 change. Each start function asks `segap_safe_allows()` for its own part. It ends by `safe off` (console, setup page), by another firmware,
 and once by itself after 6 hours.
 
@@ -182,7 +229,7 @@ and once by itself after 6 hours.
 - Every start and every restart give the main USB port to the console and reset both USB controllers (`main_port.c`).
 
 **When the way is gone** (`guard_look()`, never during an update or a trial): internet but no server for 30 minutes → Tailscale starts again;
-2 hours → one restart, then at most one a day and only with nobody on the hotspot. No internet at all for 30 minutes → a restart only when
+2 hours → one restart, then at most one a day and only with nobody on a network, HaLow boards' included. No internet at all for 30 minutes → a restart only when
 there was some since the start and the fault is on our side (the radio is dead, the USB port hangs), at most every 6 hours. A hotspot
 without internet in a car or a field is never restarted.
 
@@ -205,7 +252,7 @@ a later version, which takes "off" when nothing is stored, doesn't lose these to
 
 1 to 4 ran on the board. 5 is written and tested on a PC, not yet on the board (README, "What is untested").
 
-## 12. When a change counts
+## 13. When a change counts
 
 The rule of the config store, for everybody (`segap/config.h`: trials and steps).
 
@@ -231,7 +278,7 @@ order; it closes the step NET when these and the default route have followed.
 6. A restart that nobody planned during a trial: back. The one planned for `usbPort.use` is marked by bit 1 of the stored trial field
    (0.2.1 reads bit 0 only, and so goes back).
 
-## 13. Start order and safe mode
+## 14. Start order and safe mode
 
 1. Main port to the console, USB controllers reset, boot guard, deadline timer. 2. Log, flash, storage, configuration, events, network
 stack. 3. `segap_net_start`. 4. `segap_usbport_start` (returns at once, its task waits 4 s). 5. `segap_usb_start`. 6.

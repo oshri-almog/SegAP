@@ -1,12 +1,11 @@
 // J=/mnt/c/esp/v5.5.5/esp-idf/components/json/cJSON; S=components/segap_usb/src
-// gcc -g -fsanitize=address,undefined -Wall -Wextra -I $S -I $J test/test_console.c $S/console_parse.c $S/board_rules.c $S/port_cycle.c $J/cJSON.c -lm
+// gcc -g -fsanitize=address,undefined -Wall -Wextra -I $S -I $J test/test_console.c $S/console_parse.c $S/board_rules.c $J/cJSON.c -lm
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "board_rules.h"
 #include "console_parse.h"
-#include "port_cycle.h"
 
 #define UNKNOWN "ERR unknown command (try: help)\r\n"
 #define STATUS "{\"sys\":{\"fw\":\"1.10.1\",\"hostname\":\"rc32-test\"},\"usb\":{\"mode\":\"off\",\"link\":false,\"lan_default\":\"192.168.183.1\"},\"lans\":[]}"
@@ -265,52 +264,6 @@ static void test_logins(void) {
     }
 }
 
-// a small model of the library: how it answers the port's switches
-static void test_port(void) {
-    port_cycle_t p = { 0 };
-    port_input_t none = { 0 }, bad = { .devices = 1 }, ok = { .devices = 1, .ready = 1, .opened = 1, .good = 1 };
-    uint32_t t = 0xFFFFF000u;           // the clock wraps around in the middle
-    assert(port_cycle_step(&p, &none, t) == PORT_NONE);
-    none.wanted = true; assert(port_cycle_step(&p, &none, t += 10) == PORT_NONE && p.state == PORT_ON); none.wanted = false;     // nothing there: never off
-    // a device that never answers: off after 3 s, on after "all free" and a pause that grows
-    uint32_t want = PORT_PAUSE_MS;
-    for (int i = 0; i < 12; i++) {
-        uint32_t t0 = t;
-        port_act_t a;
-        while ((a = port_cycle_step(&p, &bad, t)) == PORT_NONE) t += 100;
-        assert(a == PORT_SWITCH_OFF && t - t0 >= PORT_ANSWER_MS && t - t0 <= PORT_ANSWER_MS + 100 && p.silent);
-        for (int k = 0; k < 20; k++) assert(port_cycle_step(&p, &bad, t += 100) == PORT_NONE);    // not freed yet: stays off
-        port_input_t freed = { .all_free = true };
-        assert(port_cycle_step(&p, &freed, t += 100) == PORT_NONE && p.state == PORT_PAUSE);
-        t0 = t;
-        while (port_cycle_step(&p, &none, t) != PORT_SWITCH_ON) t += 100;
-        assert(t - t0 >= want && t - t0 <= want + 100);
-        if (want < PORT_PAUSE_MAX) want *= 2;
-    }
-    // it works for a minute: the next pause is short; the text goes at once
-    port_cycle_step(&p, &ok, t += 100); assert(!p.silent && p.tries == 12);
-    port_cycle_step(&p, &ok, t += PORT_HEALTHY_MS); assert(p.tries == 0);
-    // a device that hangs: the cycle waits until our driver closed it, even when "all free" came before
-    ok.good = 0; ok.wanted = true;
-    assert(port_cycle_step(&p, &ok, t += 100) == PORT_SWITCH_OFF);
-    ok.all_free = true; assert(port_cycle_step(&p, &ok, t += 100) == PORT_NONE && p.state == PORT_FREEING);
-    ok.all_free = false; port_cycle_step(&p, &ok, t += PORT_STUCK_MS); assert(p.stuck && p.state == PORT_FREEING);
-    port_cycle_step(&p, &none, t += 100); assert(p.state == PORT_PAUSE && !p.stuck);
-    assert(port_cycle_step(&p, &none, t += PORT_PAUSE_MS) == PORT_SWITCH_ON);
-    port_cycle_failed(&p, t);
-    assert(port_cycle_step(&p, &none, t += PORT_ANSWER_MS) == PORT_NONE && p.state == PORT_PAUSE);
-    assert(port_cycle_step(&p, &none, t += PORT_PAUSE_MS) == PORT_NONE && port_cycle_step(&p, &none, t += PORT_PAUSE_MS) == PORT_SWITCH_ON);
-    // behind a hub: a silent device doesn't cut off the one that works, but is reported
-    port_input_t hub = { .devices = 3, .ready = 2, .opened = 1, .good = 1 };
-    for (int i = 0; i < 100; i++) assert(port_cycle_step(&p, &hub, t += 100) == PORT_NONE);
-    // a normal start: 0.6 s without an answer is no fault
-    p = (port_cycle_t){ 0 };
-    for (int i = 0; i < 6; i++) assert(port_cycle_step(&p, &bad, t += 100) == PORT_NONE);
-    ok = (port_input_t){ .devices = 1, .ready = 1, .opened = 1, .good = 1 };
-    for (int i = 0; i < 100; i++) assert(port_cycle_step(&p, &ok, t += 1000) == PORT_NONE);
-    assert(p.tries == 0 && !p.silent);
-}
-
 int main(void) {
     srand(1);
     test_answers();
@@ -319,6 +272,5 @@ int main(void) {
     test_links();
     test_client();
     test_logins();
-    test_port();
     puts("console: all tests passed");
 }

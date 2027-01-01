@@ -80,6 +80,8 @@ bool board_frame_from(const uint8_t *frame, size_t n, uint32_t ip);
 
 // Whether one of our own access points (their serials) stands above the board in its GET /api/clients: a loop. name: of that one.
 bool board_loop(const cJSON *clients, const char (*own)[13], int n, char name[33]);
+// The addresses that blocked devices have in the same list, in host byte order. How many, at most max.
+int board_blocked(const cJSON *clients, const uint8_t (*mac)[6], int n, uint32_t *out, int max);
 
 // ---------------------------------------------------------------- login, API
 

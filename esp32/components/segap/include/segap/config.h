@@ -75,11 +75,13 @@ uint32_t segap_cfg_trial_left(void);    // [any] seconds, 0 = nothing on trial
 // way round; a change by SEGAP_BY_CONSOLE ends any trial and keeps what is there.
 #define SEGAP_CFG_PAGE_TRIAL_S 300
 #define SEGAP_CFG_TRIAL_MAX_S  900
-segap_by_t segap_cfg_trial_by(void);    // [any] whose change is on trial; only valid while segap_cfg_trial_left() > 0
+// [any] whose change is on trial; only valid while segap_cfg_trial_left() > 0. SEGAP_BY_CONSOLE: a new job for the main USB port; the port
+// decides by itself, page and server only show it.
+segap_by_t segap_cfg_trial_by(void);
 esp_err_t segap_cfg_keep(void);         // [any] the user says: keep it. ESP_ERR_INVALID_STATE: steps are still open
 void segap_cfg_undo(const char *why);   // [any] back now, whoever's trial it is
 
-// STEPS of a change. A component that needs time to follow calls segap_cfg_follower() once in its start. With every new plan whose flags
+// STEPS of a change (which flags open which: CONFIG.md 7). A component that needs time to follow calls segap_cfg_follower() once in its start. With every new plan whose flags
 // concern it the store opens its step, before the event; the component closes it when it has followed, or can't and has said so in its
 // own status. While a step is open the time of a trial doesn't run and nothing confirms it, at most SEGAP_CFG_TRIAL_MAX_S in all;
 // then it goes back.
@@ -90,13 +92,13 @@ uint32_t segap_cfg_steps(void);                                 // those still o
 // RESTART is the store's own: a change of esp32.usbPort.use against the running one opens it, whoever made the change; 3 s after the
 // others are closed the store restarts the device, and the trial survives this one restart. segap_usbport closes it when the port runs
 // its job, or says why not: then the configuration goes back.
-void segap_cfg_step_failed(segap_step_t step, const char *why); // [any]
+void segap_cfg_step_failed(segap_step_t step, const char *why); // [any] takes the change back for RESTART only; the others it closes, and logs why
 
 // A NEWER VERSION'S DOCUMENT. What is wrong is refused as ever. What only says "this firmware can't" (CONFIG.md 9) refuses a change only
 // while the document in force has nothing of that kind: else a newer version wrote it, and these points become lines in the log. So a
 // board that went back to this firmware can still be changed, and the newer one finds its settings again.
 esp_err_t segap_cfg_previous(void);     // [start] safe mode 2: puts the configuration before the last change in force, in RAM only. ESP_ERR_NOT_FOUND
-bool segap_cfg_newer(void);             // (0.2.1) the document in force uses what only a newer version can do [any]
+bool segap_cfg_newer(void);             // the document in force asks for something this device can't do: another radio, a newer version's [any]
 // (0.2.1) The Wi-Fi network over which the server was last reached for 10 minutes. Wipe after use. False: none. [waits: flash]
 bool segap_cfg_last_wifi(char ssid[33], char password[65]);
 void segap_cfg_note_wifi(const char *ssid);     // by the supervisor: that is the one in use now [waits: flash]

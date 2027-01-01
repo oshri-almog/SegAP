@@ -12,7 +12,7 @@ if [ ! -d "$t/lwip_src" ]; then         # from /mnt/c everything is slow
 fi
 (cd "$t" && rm -rf seg stub hooks shim segap)
 cp -r "$here/stub" "$t"; cp -r "$here/../lwip" "$t/hooks"; cp -r "$esp/test/agent/shim" "$t"; cp -r "$esp/components/segap/include" "$t/segap"
-mkdir "$t/seg"; cp "$here"/../src/{hooks,fwd,conn,dns_rules,net_rules}.c "$here"/../src/{fwd,conn,dns_rules,net_rules,net_old,net_int}.h "$here/test_lwip.c" "$t/seg"
+mkdir "$t/seg"; cp "$here"/../src/{hooks,fwd,conn,dns_rules,net_rules}.c "$here"/../src/{fwd,conn,dns_rules,net_rules,net_int}.h "$here/test_lwip.c" "$t/seg"
 cd "$t"
 build() {       # <name> <options>
     local o=$1; shift; mkdir -p "$o"

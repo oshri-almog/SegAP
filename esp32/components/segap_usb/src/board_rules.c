@@ -265,6 +265,19 @@ bool board_loop(const cJSON *j, const char (*own)[13], int n, char name[33]) {
     return false;
 }
 
+int board_blocked(const cJSON *j, const uint8_t (*mac)[6], int n, uint32_t *out, int max) {
+    const cJSON *d;
+    int k = 0;
+    cJSON_ArrayForEach(d, obj(j, "devices")) {
+        uint8_t m[6];
+        const uint32_t ip = board_ip4(str(d, "ip"));
+        if (k == max) break;
+        if (!ip || !board_mac(str(d, "mac"), m)) continue;
+        for (int i = 0; i < n; i++) if (!memcmp(mac[i], m, 6)) { out[k++] = ip; break; }
+    }
+    return k;
+}
+
 // ---------------------------------------------------------------- login, API
 
 static bool plain(const char *s) {

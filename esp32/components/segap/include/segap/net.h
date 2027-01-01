@@ -67,7 +67,7 @@ typedef enum { SEGAP_AP_STOPPED, SEGAP_AP_STARTING, SEGAP_AP_RUNNING, SEGAP_AP_F
 // Describes "radio0": its first network
 typedef struct {
     segap_ap_state_t state;     // the server's words: STOPPED STARTING RUNNING FAILED
-    char reason[120];           // why it is stopped or failed, "" = nothing to say
+    char reason[120];           // why it is stopped or failed, or runs otherwise than set (another band); "" = nothing to say
     char ssid[33], group_id[17], profile_id[33];
     uint8_t channel;            // the one on the air: with a Wi-Fi uplink the uplink's
     bool shared;                // the radio also carries the Wi-Fi uplink
@@ -91,7 +91,8 @@ typedef struct {
     esp_err_t (*send)(void *arg, const void *frame, size_t n);
     void *arg;
 } segap_port_driver_t;
-// Again with the same name: another device (model, MAC) behind the same port. Returns the port's number, -1 = unknown name. [any]
+// Again with the same name: another device (model, MAC) behind the same port. Returns the port's number, -1 = unknown name. add and gone wait
+// for lwIP's task for a moment: not from a callback that lwIP waits for. [any]
 int segap_net_port_add(const segap_port_driver_t *d);
 void segap_net_port_link(int port, bool up, uint16_t mbit);             // [any]
 void segap_net_port_input(int port, void *frame, size_t n);             // takes the frame: from malloc, free()d by the network [any, not in an interrupt]
@@ -185,7 +186,8 @@ segap_radio_state_t segap_net_radio_info(segap_radio_t *out, segap_why_t *why); 
 // Channels the hotspot may use here: band5 false 1-13, true 36-165 by country. Returns how many. [any]
 size_t segap_net_channels(bool band5, uint8_t *out, size_t max);
 // The 2.4 GHz channel for a board's hotspot that is set to automatic ("wifi:u2"): spreads the radios of this device over 1, 6 and 11,
-// beside its own radio and the last scan. Stays the same until the configuration changes. [any]
+// beside its own radio and the last scan. Stays the same until the configuration changes. 0 = not decided yet: ask again after the next event
+// HOTSPOT. [any]
 uint8_t segap_net_auto_channel(const char *on);
 // Measures the channels (devices pause briefly): networks and the strongest one per channel, and the best choice. [waits: 25 s]
 typedef struct { uint8_t channel, networks; int8_t strongest; bool best; } segap_channel_t;

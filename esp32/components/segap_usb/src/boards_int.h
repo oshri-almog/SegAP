@@ -122,6 +122,8 @@ typedef struct {
     char user_text[120];
     bool loop;
     char loop_name[33];
+    uint32_t blocked[8];            // addresses that blocked devices have by its list, host byte order
+    uint8_t n_blocked;
 
     // only sg_board
     uint32_t ask_ms, link_ms, restart_ms, lease_ms, clash_ms;

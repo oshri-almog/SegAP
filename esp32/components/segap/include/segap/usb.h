@@ -45,7 +45,7 @@ typedef struct {
     int8_t halow_rssi;          // as a client
     segap_login_state_t login;
     char login_why[120];        // what the server said, for the user
-    bool pending;               // its settings differ from the configuration and will be changed
+    bool pending;               // its settings differ from the configuration: until it has them for good, also while it restarts or waits for the confirm
     char failed[120];           // its settings were refused or taken back: why. "" = no. They are not sent again by themselves
     bool factory_login;         // still on HaLowRouter's own password
     char owns[4][16];           // settings this device decides: "usb", "wan.ifs.usb", "wifi", "halow"; "" = end
@@ -54,6 +54,7 @@ typedef struct {
 // What is wrong on the USB port when it isn't a board's own state: a device that doesn't answer, one that is no board, a hub.
 // For segap_warnings() and the setup page. False: nothing. [any]
 bool segap_usb_problem(segap_why_t *out);
+void segap_usb_show(void);          // the driver's counters on the console [any]
 
 size_t segap_usb_boards(segap_usb_board_t *out, size_t max);                // attached ones only [any]
 esp_err_t segap_usb_board(const char *serial, segap_usb_board_t *out);      // any separators and case; ESP_ERR_NOT_FOUND [any]
@@ -123,7 +124,8 @@ esp_err_t segap_usb_login_ask(const char *serial);      // forget a refused logi
 esp_err_t segap_usb_login_read(const char *serial, segap_why_t *why);
 void segap_usb_server(bool connected, bool answers_logins);     // by the agent: whether asking makes sense [any]
 
-void segap_usb_try_again(const char *serial);           // settings that failed are sent once more; NULL = all boards [any]
+// Settings that failed are sent once more, and SegAP chooses the board's HaLow channel again; NULL = all boards [any]
+void segap_usb_try_again(const char *serial);
 // Passed on to the board's API, its answer as JSON: HaLow networks around (needs the board's HaLow client), the region's channels (arg:
 // region), a restart, its firmware: state, look for a new one, install (arg: version). [waits: up to 30 s]
 typedef enum { SEGAP_ASK_HALOW_SCAN, SEGAP_ASK_HALOW_CHANNELS, SEGAP_ASK_RESTART, SEGAP_ASK_FW, SEGAP_ASK_FW_CHECK, SEGAP_ASK_FW_INSTALL } segap_ask_t;

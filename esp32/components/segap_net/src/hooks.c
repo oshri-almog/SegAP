@@ -783,10 +783,3 @@ size_t segap_net_segments(segap_segment_t *out, size_t max) {
     net_unlock();
     return n;
 }
-
-// ---------------------------------------------------------------- for the way from 0.2 to 0.3 only
-// Called by 0.2's hotspot.c, usb_boards.c and usb_nif.c until the packages AP and BRD are in. They do nothing any more; INT removes them.
-#include "net_old.h"
-void net_filter_set(const net_filter_t *f, const uint8_t (*mac)[6], int n) { (void)f; (void)mac; (void)n; }
-void segap_net_halow_sides(const segap_halow_side_t *list, size_t n) { (void)list; (void)n; }
-esp_err_t segap_net_halow_nat(esp_netif_t *netif, bool on) { (void)netif; (void)on; return ESP_OK; }

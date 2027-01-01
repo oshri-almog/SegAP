@@ -2,7 +2,6 @@ idf_component_register(
     SRCS "src/net.c" "src/uplink.c" "src/wifi.c" "src/hotspot.c" "src/hotspot_dns.c" "src/ping.c" "src/clock.c" "src/hosted_fix.c" "src/load.c"
          "src/probe.c" "src/lan.c" "src/dhcp_fixed.c" "src/ports.c" "src/hooks.c" "src/fwd.c" "src/conn.c"
          "src/net_rules.c" "src/uplink_rules.c" "src/wifi_rules.c" "src/dns_rules.c"
-         "src/net_old.c"        # 0.2: this goes
     PRIV_INCLUDE_DIRS "src" "lwip"
     REQUIRES segap
     PRIV_REQUIRES segap_radio esp_wifi esp_wifi_remote esp_hosted esp_netif esp_event esp_timer lwip mdns json nvs_flash)

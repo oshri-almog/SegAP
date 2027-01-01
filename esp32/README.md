@@ -18,8 +18,8 @@ The setup page's API: [components/segap_web/API.md](components/segap_web/API.md)
 |---|---|
 | `segap` | what a project includes (`segap.h`); start, configuration, secrets, log, console, firmware update, board profiles |
 | `segap_net` | uplinks with failover, hotspot, address translation, DNS, clock |
-| `segap_radio` | version and update of the firmware on the ESP32-C6 radio |
-| `segap_usb` | USB host: network and console of a Heltec RC32 (HaLowRouter) |
+| `segap_radio` | the radio (ESP32-C6, C5 or C61): which chip it is, version and update of its firmware |
+| `segap_usb` | USB host: HaLow boards on a hub and on both ports (network, console), USB Ethernet adapters (RTL8152/8153/8156, AX88179A, AX88772D, other CDC-ECM and CDC-NCM ones) |
 | `segap_ts` | Tailscale, on top of `microlink` and `wireguard_lwip` (third party, patches in `microlink/README.segap.md`) |
 | `segap_agent` | enrollment, connection to the management server, its requests |
 | `segap_web` | web server and setup page |

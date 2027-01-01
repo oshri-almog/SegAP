@@ -279,6 +279,12 @@ static void test_loops(void) {
     cJSON_Delete(j);
     j = cJSON_Parse("{\"units\":[{\"name\":\"a\",\"self\":true,\"parent\":\"b\"},{\"name\":\"b\",\"parent\":\"a\"}]}");      // nonsense ends, too
     assert(!board_loop(j, own, 2, name));
+    cJSON *cl = cJSON_Parse("{\"devices\":[{\"mac\":\"0e:5e:a1:00:00:01\",\"ip\":\"10.48.1.7\"},{\"mac\":\"0e:5e:a1:00:00:02\",\"ip\":\"10.48.1.8\"},{\"mac\":\"x\",\"ip\":\"1.2.3.4\"},"
+                            "{\"mac\":\"0e:5e:a1:00:00:03\",\"ip\":\"\"},7,{\"mac\":\"0e:5e:a1:00:00:01\",\"ip\":\"10.48.1.9\"}]}");
+    static const uint8_t bad[2][6] = { { 0x0E, 0x5E, 0xA1, 0, 0, 3 }, { 0x0E, 0x5E, 0xA1, 0, 0, 1 } };
+    uint32_t ip[3] = { 0 };
+    assert(board_blocked(cl, bad, 2, ip, 3) == 2 && ip[0] == 0x0A300107 && ip[1] == 0x0A300109 && board_blocked(cl, bad, 2, ip, 1) == 1 && !board_blocked(NULL, bad, 2, ip, 3));
+    cJSON_Delete(cl);
     cJSON_Delete(j);
 }
 

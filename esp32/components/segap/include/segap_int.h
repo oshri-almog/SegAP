@@ -55,11 +55,11 @@
 // TASKS (stack KB, memory, priority). Internal memory is short: about 236 KB are free with Wi-Fi started.
 //   segap 8 int 5 | sg_flash 6 int 6 | sg_event 4 PSRAM 6 | sg_project 6 int 4 (the project's event callbacks)
 //   sg_net 8 int 8 | sg_check 6 PSRAM 5 (pings) | sg_dns 4 PSRAM 4 (only when the board started without a page password)
-//   sg_usb 6 int 10 (USB data) | sg_usbhost 4 PSRAM 11 (the USB library) | sg_board 10 PSRAM 5 (console, API)
+//   sg_usb 6 int 10 (USB data) | sg_usbhost 4 PSRAM 11 (the USB library) | sg_board 10 PSRAM 5 (the boards' links and turns; never waits for one)
 //   sg_console 6 PSRAM 3 | sg_fetch 10 PSRAM 4 (only while a firmware is loaded)
 //   sg_ts 8 int 5 | sg_agent 12 PSRAM 5 | sg_ops 8 int 4 (changes) | sg_relay, sg_relay2 12 PSRAM 4 (calls to boards, pings, releases)
 //   sg_upload 8 PSRAM 4 (images to units) | sg_arms 8 PSRAM 5 (delivers confirms when the server is silent)
-//   sg_poll0..3 6 PSRAM 4 (one per HaLow board, while that place has one) | sg_eth 4 PSRAM 4 (finds and watches the Ethernet module)
+//   sg_poll0..3 10 PSRAM 4 (one per HaLow board, from the first one in that place on: polls it, compares, writes and confirms its settings) | sg_eth 4 PSRAM 4 (finds and watches the Ethernet module)
 //   the SPI module's own (w5500_tsk ...) 4 int 15 | sg_port 4 int 10 (the main port as a network adapter)
 //   sg_gps 4 PSRAM 4 (while esp32.gps.mode isn't "off") | sg_store 6 int 2 (while esp32.storage.enabled)
 //   the supervisor is a callback of esp_timer: it only looks, notes, and restarts without handlers
@@ -69,7 +69,7 @@
 //   MicroLink's, while Tailscale runs: net_io 8 PSRAM 7, derp_tx 14 PSRAM 5 (core 0); coord 12 PSRAM 5, wg_mgr 8 int 7 (core 1).
 //
 // STORAGE. LittleFS /sg: config.a, config.b, config.new (config store only), log.prev. NVS namespaces: segap (secrets), segap_guard,
-// segap_radio, segap_usb, segap_ts, segap_agent, segap_web, segap_plan; the library's: microlink, ml_peers, ml_wg.
+// segap_radio, segap_net (addresses of devices, channels), segap_usb, segap_ts, segap_agent, segap_web, segap_plan; the library's: microlink, ml_peers, ml_wg.
 #pragma once
 #include "segap/agent.h"
 #include "segap/board.h"
@@ -86,4 +86,3 @@
 #include "segap/usb.h"
 #include "segap/usbport.h"
 #include "segap/web.h"
-#include "segap/old.h"

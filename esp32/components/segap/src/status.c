@@ -350,7 +350,8 @@ static void warn(cJSON *list, const char *format, ...) {
 static bool unused(const char *problem) {
     static const char *const texts[] = { "Nothing is plugged into the USB port", "No USB link is set as the internet source",
         "Its USB link is switched off", "No Wi-Fi network is saved", "No cable", "Not connected", "The board is not plugged in",
-        "No USB Ethernet adapter is plugged in" };
+        "No USB Ethernet adapter is plugged in",
+        "The board isn't plugged in", "No USB Ethernet adapter plugged in", "Nothing plugged into the main USB port" };
     for (size_t i = 0; i < sizeof texts / sizeof *texts; i++) if (!strcmp(problem, texts[i])) return true;
     return false;
 }

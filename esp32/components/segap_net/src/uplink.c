@@ -9,7 +9,6 @@
 #include "lwip/def.h"
 #include "lwip/tcpip.h"
 #include "mdns.h"
-#include "net_old.h"
 #include "up_int.h"
 #include "uplink_rules.h"
 
@@ -17,9 +16,6 @@
 #define CHANGED_MS 10000            // and for so long after the user changed something: a new one must be checked first
 #define FAULT_S 300
 #define NOWHERE 255
-#ifndef SEGAP_WATCH_S
-#define SEGAP_WATCH_S 180
-#endif
 static const uint32_t public_dns[] = { 0x01010101, 0x08080808 };
 
 typedef enum { REFUSED_NOT, REFUSED_SAFE_MODE, REFUSED_ADDRESSES } refused_t;
@@ -163,16 +159,6 @@ static void order_default(order_t *o) {
 static void order_add(order_t *o, const char *name) {
     strlcpy(o->up[o->n_up].name, name, sizeof o->up[0].name);
     strlcpy(o->up[o->n_up++].label, kind_label(name), sizeof o->up[0].label);
-}
-
-// 0.2's way, until wifi.c calls net_uplink_plan(): goes with net_old.h
-void net_uplink_config(const net_uplink_cfg_t *c) {
-    order_t *o = c->n_order ? heap_caps_calloc(1, sizeof *o, MALLOC_CAP_SPIRAM) : NULL;
-    if (!o) return;
-    order_default(o);
-    for (int i = 0; i < c->n_order; i++) order_add(o, net_uplink_name[c->order[i]]);
-    order_set(o);
-    free(o);
 }
 
 void net_plan_net_name(const char *id, char *out, size_t size) {
@@ -825,7 +811,8 @@ esp_err_t net_uplink_init(void) {
     st = heap_caps_calloc(1, sizeof *st, MALLOC_CAP_SPIRAM);
     if (!st) return ESP_ERR_NO_MEM;
     order_default(&st->order);
-    for (int i = 0; i < NET_UPLINKS; i++) order_add(&st->order, net_uplink_name[i]);       // until the configuration says something else
+    static const char *const first[] = { "usb", "wifi", "eth" };     // until the configuration says something else
+    for (size_t i = 0; i < sizeof first / sizeof *first; i++) order_add(&st->order, first[i]);
     offline_at = net_ms();
     st->settle_until = SETTLE_MS;
     return ESP_OK;

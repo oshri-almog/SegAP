@@ -579,6 +579,9 @@ bool segap_net_clash(esp_ip4_addr_t ip, esp_ip4_addr_t mask, const esp_netif_t *
     segap_fail(why, ESP_FAIL, "The addresses are also those of the Wi-Fi uplink");
     return true;
 }
+static uint32_t blocked_ip[32];
+static size_t n_blocked_ip;
+void segap_net_blocked(const esp_ip4_addr_t *l, size_t n) { n_blocked_ip = n; for (size_t i = 0; i < n; i++) blocked_ip[i] = l[i].addr; }
 void segap_net_sides(const segap_side_t *l, size_t n, uint32_t number) { memcpy(sides, l, n * sizeof *l); n_sides = n; sides_number = number; }
 static int ups_at(const esp_netif_t *i) { return (int)(i - netifs); }
 esp_err_t segap_net_uplink_add(const char *n, const char *label, esp_netif_t *i) {

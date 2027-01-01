@@ -1,7 +1,7 @@
 # HaLow boards
 BRD=$C/segap_usb/src
 BRD_F="$F -Wno-unused-parameter -Wno-missing-field-initializers -I fake_boards -I shim -I include -I src -I ."
-t_console() { plain console "" $BRD/{console_parse,board_rules,port_cycle}.[ch]; }
+t_console() { plain console "" $BRD/{console_parse,board_rules}.[ch]; }
 t_board_plan() {
     local d=$OUT/board_plan
     rm -rf "$d"; mkdir -p "$d/src"

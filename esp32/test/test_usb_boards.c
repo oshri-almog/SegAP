@@ -108,6 +108,17 @@ static void test_rig(void) {
     assert(writes(a) == 1 && writes(x) == 1 && !a->sets && !x->sets && !a->confirm_ms && !x->confirm_ms && a->restarts == 1 && x->restarts == 1);       // one request each
     assert(see(A).passwords == 1 && strcmp(text(a->runs, "sys.admin_pass"), "admin") && !strcmp(text(x->runs, "sys.admin_pass"), "admin") && !see(X).passwords && a->wrong_most <= 1);
     assert(a->channels_asked == 1 && at(a->runs, "halow.bw")->valueint == 8);
+    // a blocked device on the board: its address, but not one of the same device somewhere else
+    const int w = writes(a);
+    a->clients = "{\"devices\":[{\"mac\":\"0e:5e:a1:00:00:77\",\"ip\":\"10.192.15.200\"},{\"mac\":\"0e:5e:a1:00:00:77\",\"ip\":\"192.168.44.2\"},{\"mac\":\"0e:5e:a1:00:00:78\",\"ip\":\"10.192.15.201\"}]}";
+    memcpy(cur.blocked[0], (uint8_t[]){ 0x0E, 0x5E, 0xA1, 0, 0, 0x77 }, 6);
+    cur.n_blocked = 1;
+    changed(); run(40000);
+    assert(n_blocked_ip == 1 && blocked_ip[0] == ip4(10, 192, 15, 200).addr && writes(a) == w);
+    cur.n_blocked = 0;
+    changed(); run(40000);
+    assert(!n_blocked_ip);
+    a->clients = "{}";
     segap_login_t l;
     assert(segap_usb_login_get(A, &l) == ESP_OK && !strcmp(l.pass, text(a->runs, "sys.admin_pass")) && !a->exports);
     const int w = nvs_writes;

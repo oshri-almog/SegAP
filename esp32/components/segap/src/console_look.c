@@ -174,8 +174,6 @@ void core_cmd_survey(int n, char **w) {
 
 // ---------------------------------------------------------------- boards
 
-void segap_usb_show(void) __attribute__((weak));       // segap_usb: what its driver counts
-
 void core_cmd_usb(int n, char **w) {
     if ((n == 2 || n == 3) && is(n, w, 1, "again")) {
         segap_usb_try_again(n == 3 ? w[2] : NULL);
@@ -196,7 +194,7 @@ void core_cmd_usb(int n, char **w) {
     if (!k) printf("No board.\n");
     if (segap_usb_problem(&why)) printf("%s\n", why.text);
     free(b);
-    if (segap_usb_show) segap_usb_show();
+    segap_usb_show();
 }
 
 // ---------------------------------------------------------------- settings on trial

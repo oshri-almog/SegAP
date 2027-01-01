@@ -133,6 +133,7 @@ size_t segap_usb_boards(segap_usb_board_t *o, size_t max) {
     }
     return n;
 }
+void segap_usb_show(void) { }
 bool segap_usb_problem(segap_why_t *w) { strcpy(w->text, "Something on port 2 of the hub doesn't answer"); return what == RIG; }
 segap_usbport_state_t segap_usbport_state(segap_why_t *w) { if (what == FULL && w) FULLEST(w->text); return what == FULL ? SEGAP_USBPORT_HELD : SEGAP_USBPORT_CONSOLE; }
 segap_eth_state_t segap_eth_state(char m[16], segap_why_t *w) { m[0] = 0; return what == FULL ? SEGAP_ETH_NONE : SEGAP_ETH_OFF; }

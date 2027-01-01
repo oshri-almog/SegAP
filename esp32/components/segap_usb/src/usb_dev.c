@@ -1264,6 +1264,14 @@ void usb_dev_console(uint32_t id, bool open) {
 
 int usb_dev_free_channels(int root) { return root >= 0 && root < root_n ? usb_ext_free_channels((uint8_t)root) : 0; }
 
+void segap_usb_show(void) {
+    const usb_counters_t *c = &usb_count;
+    for (int r = 0; r < root_n; r++) printf("%s port: %d channels free\n", r ? "main" : "high-speed", usb_dev_free_channels(r));
+    printf("frames in %lu, out %lu; lost in %lu, out %lu; damaged %lu\n", (unsigned long)c->rx, (unsigned long)c->tx, (unsigned long)c->rx_lost, (unsigned long)c->tx_lost, (unsigned long)c->rx_bad);
+    printf("repairs %lu, replugs %lu, ports switched off and on %lu, no channel %lu, errors without a halt %lu\n", (unsigned long)c->repairs, (unsigned long)c->replugs,
+        (unsigned long)c->port_cycles, (unsigned long)c->no_channel, (unsigned long)c->split_errors);
+}
+
 bool usb_dev_problem(char *out, size_t size) {
     char t[sizeof problem];
     taskENTER_CRITICAL(&ask_lock);

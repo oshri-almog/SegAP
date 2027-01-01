@@ -205,6 +205,17 @@ static void look_for_loop(board_t *b, const board_t *c, const cJSON *clients) {
     if (loop && !c->loop) segap_log(ESP_LOG_ERROR, SEGAP_LOG_USB, "%s: %s gets its internet from this device: a loop, this board isn't used as an uplink", c->serial, name);
 }
 
+static void look_for_blocked(board_t *b, const board_t *c, const cJSON *clients) {
+    segap_plan_t *p = segap_plan_get();
+    if (!p) return;
+    uint32_t ip[8];
+    const int n = c->way.client && p->n_blocked ? board_blocked(clients, (const uint8_t (*)[6])p->blocked, p->n_blocked, ip, 8) : 0;
+    segap_plan_free(p);
+    boards_take();
+    if (b->id == c->id) { memcpy(b->blocked, ip, (size_t)n * sizeof *ip); b->n_blocked = (uint8_t)n; }
+    boards_give();
+}
+
 static void keep_answer(board_t *b, const board_t *c, int what, int code, char *body, size_t n) {
     board_status_t st;
     char error[sizeof b->api_error] = "";
@@ -214,7 +225,7 @@ static void keep_answer(board_t *b, const board_t *c, int what, int code, char *
         if (!cJSON_IsObject(j)) strcpy(error, "The board sent an answer SegAP doesn't understand");
         is_status = what == SEGAP_BOARD_STATUS && board_status_read(j, &st);
         if (is_status) tell_ability(b, &st, c->serial);
-        else if (what == SEGAP_BOARD_CLIENTS && j) look_for_loop(b, c, j);
+        else if (what == SEGAP_BOARD_CLIENTS && j) { look_for_loop(b, c, j); look_for_blocked(b, c, j); }
         cJSON_Delete(j);
     } else {
         board_http_error(code, body, error, sizeof error);
