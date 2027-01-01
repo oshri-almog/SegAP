@@ -125,6 +125,9 @@ typedef struct {
 // All of them at once: one that isn't named any more gets nothing through. number: of the plan they were made from; until they come
 // for the newest plan, segments of an older one get nothing through. [waits: lwIP]
 void segap_net_sides(const segap_side_t *list, size_t n, uint32_t number);
+// Devices on HaLow boards that are blocked (the plan's blocked[]), by the address they have now, all at once: nothing from them goes
+// further. Those on our own radio and ports are known here by their MAC. At most 32. [waits: lwIP]
+void segap_net_blocked(const esp_ip4_addr_t *list, size_t n);
 // What is offered to the tailnet now: the block, or the shared networks and boards one by one. At most max. [any]
 typedef struct { esp_ip4_addr_t ip, mask; } segap_cidr_t;
 size_t segap_net_shared(segap_cidr_t *out, size_t max);
