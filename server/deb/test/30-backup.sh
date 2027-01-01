@@ -6,6 +6,9 @@ F=$(ls /var/backups/segap-mgmt)
 is "  one file, for the server's user only" "$(stat -c '%a %U' /var/backups/segap-mgmt/*)" "600 $U"
 is "  without the key" "$(grep -c -F "$KEY1" /var/backups/segap-mgmt/"$F")" 0
 yes_ "the list" segap-mgmt backups; cat /tmp/out; says "  has it" "$F"
+as $U touch "/var/backups/segap-mgmt/$(printf 'x\033]0;made-up\007.dump')"
+yes_ "a name with control characters" segap-mgmt backups; is "  they don't reach the terminal" "$(LC_ALL=C grep -c "$(printf '\033')" /tmp/out) $(grep -c 'made-up' /tmp/out)" "0 1"
+rm -f /var/backups/segap-mgmt/x*
 is "over ctl" "$(ctl backup </dev/null | json ok) $(ctl backups </dev/null | json backups | grep -o '"name"' | wc -l)" "true 2"
 is "ctl takes no folder" "$(echo '{"dir":"/tmp"}' | ctl backup | json file | cut -d/ -f1-4)" /var/backups/segap-mgmt
 is "which ones stay: 60 days, three on the last day" "$(node --input-type=module -e '

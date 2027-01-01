@@ -46,6 +46,14 @@ yes_ "somebody has opened it: installed again" dpkg -i "$PKG"
 is "  it is closed again" "$(getent shadow $U | cut -d: -f8) $(getent passwd $U | cut -d: -f7)" "1 /usr/sbin/nologin"
 rm -rf /usr/lib/segap
 
+section "the only backups are at the second place"
+K=$(md5sum </etc/segap-mgmt/secret.env); rm -rf /var/backups/segap-mgmt/*
+printf 'USER=u\nHOST=h\nPORT=22\nDIR=d\n' >/etc/segap-mgmt/backup-target
+yes_ "purge" dpkg --purge segap-mgmt
+is "  their key is kept" "$(md5sum </var/backups/segap-mgmt/secret.env)" "$K"
+yes_ "  installed again" dpkg -i "$PKG"
+is "  it is used" "$(md5sum </etc/segap-mgmt/secret.env)" "$K"
+
 section "PostgreSQL goes first"
 systemctl stop segap-mgmt.target postgresql@17-segap.service
 dpkg -r segap-mgmt >/dev/null 2>&1

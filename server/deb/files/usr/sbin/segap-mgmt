@@ -250,7 +250,7 @@ cmd_backup() {
 }
 cmd_backups() {
 	say "In $BACKUPS, the newest first:"
-	as_user sh -c "cd $BACKUPS && ls -lt --time-style=long-iso -- *.dump 2>/dev/null" | awk '{ printf "  %-32s %s %s %8.1f MB\n", $8, $6, $7, $5 / 1048576; n++ } END { if (!n) print "  none" }'
+	as_user sh -c "cd $BACKUPS && ls -ltq --time-style=long-iso -- *.dump 2>/dev/null" | awk '{ printf "  %-32s %s %s %8.1f MB\n", $8, $6, $7, $5 / 1048576; n++ } END { if (!n) print "  none" }'
 }
 
 cmd_backup_target() {
@@ -296,10 +296,11 @@ cmd_backup_target() {
 		ask "If they are the same, it is the right computer."
 		printf '%s\n' "$keys" | put_file $ETC/backup_known_hosts 644 root
 		printf 'USER=%s\nHOST=%s\nPORT=%s\nDIR=%s\n' "$user" "$host" "$ssh_port" "$dir" | put_file $ETC/backup-target 644 root
-		say "On $host, as $user: make the folder $dir, and add this one line to the file .ssh/authorized_keys. It opens file transfer only:"
+		say "On $host, as $user: make the folder $dir, and add this one line to the file .ssh/authorized_keys:"
 		say ""
 		say "restrict,command=\"internal-sftp\" $(cat $ETC/backup_key.pub)"
 		say ""
+		say "Use an account there that is only for this: whoever breaks into this board can read, change and delete all files of it."
 		say "Then try it here: sudo segap-mgmt backup-target --test"
 		return
 	fi

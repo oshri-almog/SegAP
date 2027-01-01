@@ -58,6 +58,7 @@ x; sed -i "s#^MGMT_SECRET_KEY=.*#MGMT_SECRET_KEY=$(head -c 32 /dev/urandom | bas
 x; pack /root/x; head -c 200000 /root/x.tar >/root/y; mv /root/y /root/x.tar; bad_file "cut off" "damaged"
 x; pack /root/x; (cd /root/x && ln -sf /etc/shadow evil && tar -rf /root/x.tar evil); bad_file "a link in it" "something in it that export.sh doesn't make"
 x; pack /root/x; (cd /root/x && cp manifest m2 && tar -rf /root/x.tar --transform 's#m2#../../etc/evil#' -P m2); bad_file "a path in it" "something in it"
+x; echo "MGMT_SECRET_KEYS_OLD=NODE_OPTIONS=--version" >>/root/x/secret.env; sed -i 's/^MGMT_SECRET_KEYS_OLD=.*/&" X=1/' /root/x/secret.env; pack /root/x; bad_file "something else than keys" "no usable secret key"
 x; echo x >/root/x/tailscaled.state; pack /root/x; bad_file "a rehearsal with a Tailscale state" "must not have a Tailscale state"
 is "after all of them the server is as it was" "$(was) $(sites)" "$HERE_BEFORE 3"
 

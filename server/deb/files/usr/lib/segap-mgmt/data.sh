@@ -358,7 +358,7 @@ cmd_import() {
 		n=0
 		until as_user $LIB/old-server "${host%%:*}" 2>$WORK/err; do
 			n=$((n + 1))
-			[ $n -lt 4 ] || die "$(cat $WORK/err)"
+			[ $n -lt 4 ] || die "$(cat $WORK/err). If this board is that server already, and this is one more import: sudo segap-mgmt stop, then again"
 			sleep "${SEGAP_MGMT_PAUSE:-10}"
 		done
 	fi
@@ -373,10 +373,11 @@ cmd_import() {
 	say "  every table has as many rows as on the old server: $(wc -l <$WORK/there) tables, $(awk '{ n += $2 } END { print n }' $WORK/there) rows"
 
 	# The old server's keys, and behind them this one's: at no moment, also in a power cut, is there data without its key.
-	current=$(sed -n 's/^MGMT_SECRET_KEY=//p' $WORK/secret.env)
-	keys=$(sed -n 's/^MGMT_SECRET_KEYS_OLD=//p' $WORK/secret.env)
+	current=$(sed -n 's/^MGMT_SECRET_KEY=//p' $WORK/secret.env | head -n 1)
+	keys=$(sed -n 's/^MGMT_SECRET_KEYS_OLD=//p' $WORK/secret.env | head -n 1)
 	mine=$(sed -n 's/^MGMT_SECRET_KEY=//p' $ETC/secret.env),$(sed -n 's/^MGMT_SECRET_KEYS_OLD=//p' $ETC/secret.env)
-	printf '%s' "$current" | base64 -d 2>/dev/null | wc -c | grep -qx 32 || die "the file has no usable secret key. Nothing was changed"
+	# They become a part of the server's environment.
+	printf '%s' "$current,$keys" | grep -qxE '[A-Za-z0-9+/=:,]*' && printf '%s' "$current" | base64 -d 2>/dev/null | wc -c | grep -qx 32 || die "the file has no usable secret key. Nothing was changed"
 	for k in $(printf '%s' "$mine" | tr ',' ' '); do
 		case ",$current,$keys," in *",$k,"*) ;; *) keys=${keys:+$keys,}$k ;; esac
 	done
