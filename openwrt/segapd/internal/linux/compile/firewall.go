@@ -487,6 +487,10 @@ func (f *fw) text() string {
 		line("goto no")
 		end()
 		open("chain fw_%s", z.name)
+		if f.cutOff(z.group) {
+			// Before everything: a connection that is open, an allow of the access policy and a board's link lead out as well.
+			line("ip daddr != @home4 goto no")
+		}
 		line("ct state established,related goto ok")
 		// The kernel translates no address of a packet it can't place: it would leave with the sender's own (as in fw4).
 		for _, out := range leaving {

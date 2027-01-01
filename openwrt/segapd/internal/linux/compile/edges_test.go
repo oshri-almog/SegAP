@@ -133,3 +133,37 @@ func TestRedirectedGuiStaysClosed(t *testing.T) {
 		t.Errorf("the policy comes first:\n%s", chain)
 	}
 }
+
+// Where no Tailscale node can run, a network with an exit node has no internet, whatever else would let it out; the home
+// network and SegAP's other networks are as before.
+func TestNoNodesNoInternet(t *testing.T) {
+	for _, name := range goldenCases(t, goldenDir) {
+		c, si, o := golden(t, name)
+		before := plan(c, si, o)
+		if before.Os == nil {
+			continue
+		}
+		c, si, o = golden(t, name)
+		o.NoNodes = true
+		p, cut := plan(c, si, o), 0
+		for _, g := range p.Groups {
+			fw, was := chainOf(t, p, "fw_sg_"+g.ID), chainOf(t, before, "fw_sg_"+g.ID)
+			if c.Group(g.ID).UsesExitNode() {
+				cut++
+				was = "\t\tip daddr != @home4 goto no\n" + was
+				if !strings.Contains(strings.Join(p.Warnings, "\n"), g.Name+" has no internet") {
+					t.Errorf("%s: nothing says why %s has no internet: %q", name, g.Name, p.Warnings)
+				}
+			}
+			if fw != was {
+				t.Errorf("%s: %s has the rules\n%s\ninstead of\n%s", name, g.ID, fw, was)
+			}
+		}
+		if len(p.Warnings) != len(before.Warnings)+cut {
+			t.Errorf("%s: %q", name, p.Warnings)
+		}
+		if name == "tailscale" && cut == 0 {
+			t.Error("the case has no network with an exit node any more")
+		}
+	}
+}

@@ -350,6 +350,14 @@ describe("the pages", { timeout: 120_000 }, () => {
     expect(document.body.innerHTML).not.toContain("tskey-auth-mock");
   });
 
+  it("says that a network has no internet while its exit node isn't in use", async () => {
+    await h.open("normal", "tailscale");
+    const handle = h.pi.handle;
+    h.pi = { ...h.pi, handle: (...args) => JSON.parse(JSON.stringify(handle(...args)).replace(/"active":true/g, '"active":false')) as ReturnType<typeof handle> };
+    expect(await screen.findByText(/The network has no internet until it is in use/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("normal internet meanwhile");
+  });
+
   it("filters the log", async () => {
     await h.open("normal", "logs");
     expect(await screen.findByText("230 lines")).toBeTruthy();
