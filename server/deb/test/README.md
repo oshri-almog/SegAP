@@ -16,7 +16,8 @@ docker import deb/dist/test/base.tar segap-mgmt-deb-test
 docker run $RIGHTS -v "$PWD/..:/src" segap-mgmt-deb-test bash /src/server/deb/test/systemd.sh prepared
 ```
 
-`-e ONLY=60,70` runs only those parts, after 10 and 20, which the others build on. 70 also needs 60.
+`-e ONLY=60,70` runs only those parts, after 10 and 20, which the others build on. 70 also needs 60, and 90
+needs 80. 60 and 90 need the internet.
 
 | Part | What it shows |
 |---|---|
@@ -25,9 +26,10 @@ docker run $RIGHTS -v "$PWD/..:/src" segap-mgmt-deb-test bash /src/server/deb/te
 | `30-backup.sh` | Backups, which ones stay, a full card and a nearly full one, the second place over a real SSH server: wrong key, other computer, catching up |
 | `40-restore.sh` | A restore, damaged files, a newer server's data, data the server can't start with (it goes back), cut off while loading and while changing over; links and hostile dumps of a broken-in server user; a broken connection; a damaged database replaced by a new one and a backup |
 | `50-crash.sh` | `kill -9` of the server and its database while four clients write: every confirmed write is there. Cut off in a backup and in the installation |
-| `60-tailscale.sh` | A real `tailscaled` of the server's user up to the login link; who can't reach it; it doesn't start while the old server runs (made up), or while somebody else listens where the page is published |
-| `70-import.sh` | The move: ten kinds of bad files, a rehearsal behind the fence, the real one from a file and from standard input; cut off while it is tried |
+| `60-tailscale.sh` | A real `tailscaled` of the server's user up to the login link; who can't reach it; `setup` without `--name` keeps the name it has; it doesn't start while the old server runs (made up), or while somebody else listens where the page is published |
+| `70-import.sh` | The move: ten kinds of bad files, a rehearsal behind the fence, the real one from a file and from standard input; cut off while it is tried; the warning about a DNS server on 127.0.0.1 |
 | `80-remove.sh` | Remove, install again, purge, the backups and their key afterwards; removed while it is switched off; beside SegAP's own account script; purge when PostgreSQL is gone |
+| `90-new-card.sh` | A backup on another installation: its key missing, wrong, one of two, typed in a terminal and on standard input, and never shown; its TimescaleDB older or newer than the board's package, with the commands that `restore` names for that |
 
 `move.sh` shows the whole way on one PC, with the real `docker-compose.yml` under another project name: three simulated devices
 at the server in Docker, `export.sh --rehearsal`, the import behind the fence, `export.sh --final`, the import with the
