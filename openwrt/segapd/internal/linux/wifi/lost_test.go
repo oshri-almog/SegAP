@@ -230,6 +230,7 @@ func TestVisitsThatSayNothing(t *testing.T) {
 				}
 				where := "the status names it"
 				if fault && weak {
+					x.run(5) // the start itself
 					where = "it is started again"
 				}
 				switch {
@@ -289,11 +290,11 @@ func TestALoserThatIsBlocked(t *testing.T) {
 // Two devices lose it in turn. The status names one of them, always the same, and the log has it once.
 func TestTwoLosers(t *testing.T) {
 	x := newAir(t).start(halfBad(false))
-	x.run(8)
+	x.run(11) // so that each is ahead for a while
 	b := halfBad(false)
 	b.mac, b.vlan = devB, 2
 	x.devs = append(x.devs, b)
-	x.run(82)
+	x.run(79)
 	first := x.note()
 	if !strings.Contains(first, loses) {
 		t.Fatalf("note %q", first)
