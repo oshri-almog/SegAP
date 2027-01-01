@@ -84,8 +84,24 @@ export function RouterCard({ device, tel }: { device: DeviceSummary; tel: Device
 export function RadiosAndUplinks({ tel }: { tel: DeviceTelemetry }) {
   const radios = tel.router?.radios ?? [];
   const warnings = tel.router?.warnings ?? [];
+  const { safeMode = 0, crash = null } = tel.router ?? {};
   return (
     <Grid gap="md">
+      {(safeMode > 0 || crash) && (
+        <Grid.Col span={12}>
+          <Alert color="red" variant="light" icon={<IconAlertTriangle size={18} />} title={safeMode > 0 ? "SegAP runs in safe mode" : "SegAP crashed"}>
+            <Stack gap={4}>
+              {safeMode > 0 && (
+                <Text size="sm">
+                  It crashed several times in a row, so it started without its optional parts, such as the HaLow boards on USB.
+                  {safeMode > 1 && " It uses the configuration from before the last change."} Undo what you changed last or install another version, then restart it.
+                </Text>
+              )}
+              {crash && <Text size="sm">Last crash: {crash}. An admin finds more under Diagnostics, and erases it there.</Text>}
+            </Stack>
+          </Alert>
+        </Grid.Col>
+      )}
       {warnings.length > 0 && (
         <Grid.Col span={12}>
           <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />} title="The router warns">

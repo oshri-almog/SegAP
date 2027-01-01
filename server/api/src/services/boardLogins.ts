@@ -5,12 +5,16 @@
  * - at once to a device an admin approved for this unit, and to a device an admin marked ("gets the logins of HaLow
  *   boards") when the unit is paired and signs a challenge through it;
  * - else after an admin's click: the request is shown on the device's page and on the dashboard.
+ * Who gets a login is written down before it goes out, and counts from then on: a device that answers "failed", or goes
+ * away, may have it all the same.
  * A request stays open for 10 minutes and is looked at again with each report of its device: the event can overtake the
  * report it is checked against, and a board that moved is still in the last report of the device it was on.
  * Requests and sent logins are kept in memory (one server process): a restart only forgets that they were shown.
  */
 import { randomUUID } from "node:crypto";
-import { CAP_LOGIN_ASK, CAP_NODE_SIGN, rc32LoginWantedSchema, type LoginNoneCode, type LoginRequest, type Rc32Telemetry } from "@segap/shared";
+import {
+  CAP_ESP32, CAP_LOGIN_ASK, CAP_NODE_SIGN, rc32LoginWantedSchema, type LoginAnswerResult, type LoginNoneCode, type LoginRequest, type Rc32Telemetry,
+} from "@segap/shared";
 import { audit } from "../audit.js";
 import type { Ctx } from "../context.js";
 import { sha256 } from "../crypto.js";
@@ -26,8 +30,11 @@ import { getSettings } from "./settings.js";
 const OPEN_MS = 10 * 60_000;
 /** The same login again to the same device. */
 const RESEND_MS = 10 * 60_000;
-/** After so many refusals the login the server keeps is wrong: it is not sent again. */
+/** Sent so often and still refused: the login the server keeps is wrong, or the device can't keep it. It is not sent again. */
 const TRIES = 2;
+/** An ESP32 board stores a login after the change it is at, which can take a minute. */
+const SET_MS = 10_000;
+const SET_ESP32_MS = 60_000;
 const UNITS_PER_HOUR = 6;
 const UNITS_PER_DAY = 20;
 /** Requests one device can have open: it has a few USB ports. */
@@ -62,6 +69,11 @@ const sent = new Map<string, { login: string; at: number; times: number }>();
 const forged = new Set<string>();
 /** When a device over the limit was last written into the audit log. */
 const limitNoted = new Map<string, number>();
+
+/** An admin's click. */
+interface Click { userId: string; ip?: string }
+/** A look at a request. why: no login went out; else it did, and the device confirmed it or (message) not. */
+type Outcome = { why: string } | LoginAnswerResult;
 
 const hexOf = (serial: string) => serial.replace(/[^0-9A-Fa-f]/g, "").toUpperCase();
 const keyOf = (deviceId: string, hex: string) => `${deviceId} ${hex}`;
@@ -133,6 +145,9 @@ export async function onLoginWanted(ctx: Ctx, deviceId: string, data: unknown): 
   else if (!a.busy) await look(ctx, a);
 }
 
+const NOT_CONNECTED = "the device is not connected";
+/** What the limits count: not the logins set while the unit was there (prepared), nor those of the server's own calls (used). */
+const COUNTED = "('click', 'marked', 'approved')";
 const ELSE = "Type its password, or set a new one over USB.";
 const SAID_NO = `An admin of the management server said no to giving this board's login to this device. ${ELSE}`;
 const NONE: Record<LoginNoneCode, string> = {
@@ -151,12 +166,12 @@ async function tell(ctx: Ctx, a: Ask, code: LoginNoneCode, message = NONE[code])
     .catch((err: unknown) => ctx.log.warn({ err, deviceId: a.deviceId }, "could not tell a device why a login doesn't come"));
 }
 
-/** Looks at [a] when it is its device's turn. Resolves with null once the login went out, else why it didn't. */
-function look(ctx: Ctx, a: Ask, click = false): Promise<string | null> {
+/** Looks at [a] when it is its device's turn. */
+function look(ctx: Ctx, a: Ask, click?: Click): Promise<Outcome> {
   const run = async () => {
     const before = a.shown;
     try {
-      return a.state === "open" ? await decide(ctx, a, click) : "this request is over";
+      return a.state === "open" ? await decide(ctx, a, click) : { why: "this request is over" };
     } finally {
       if (!!before !== !!a.shown) void ctx.live.pushDevice(a.deviceId);
     }
@@ -172,19 +187,19 @@ function look(ctx: Ctx, a: Ask, click = false): Promise<string | null> {
   return mine;
 }
 
-async function decide(ctx: Ctx, a: Ask, click: boolean): Promise<string | null> {
+async function decide(ctx: Ctx, a: Ask, click?: Click): Promise<Outcome> {
   const wait = (why: string) => {
     a.shown = null;
-    return why;
+    return { why };
   };
   const end = async (code: LoginNoneCode, why: string) => {
     a.shown = null;
     a.state = "ended";
     await tell(ctx, a, code);
-    return why;
+    return { why };
   };
   const conn = ctx.agents.get(a.deviceId);
-  if (!conn) return wait("the device is not connected");
+  if (!conn) return wait(NOT_CONNECTED);
   if ((await getSettings(ctx.db)).boards?.giveLogins === false) return end("off", "giving logins to devices is switched off in the settings");
   const id = await one<{ id: string }>(ctx.db, "SELECT id FROM nodes WHERE factory_mac = $1", [normMac(a.hex)]);
   const n = id && (await getNodeRow(ctx.db, id.id));
@@ -202,9 +217,9 @@ async function decide(ctx: Ctx, a: Ask, click: boolean): Promise<string | null> 
             EXISTS (SELECT 1 FROM nodes m JOIN devices o ON o.id = m.via_device_id AND o.online AND o.deleted_at IS NULL
                      WHERE m.id = $2 AND m.via_serial IS NOT NULL AND o.id <> d.id AND m.via_seen_at > now() - ${REPORT_WINDOW_SQL}) AS elsewhere,
             (SELECT count(*)::int FROM node_login_holders h
-              WHERE h.device_id = d.id AND h.node_id <> $2 AND h.how <> 'prepared' AND h.given_at > now() - interval '1 hour') AS hour,
+              WHERE h.device_id = d.id AND h.node_id <> $2 AND h.how IN ${COUNTED} AND h.given_at > now() - interval '1 hour') AS hour,
             (SELECT count(*)::int FROM node_login_holders h
-              WHERE h.device_id = d.id AND h.node_id <> $2 AND h.how <> 'prepared' AND h.given_at > now() - interval '1 day') AS day
+              WHERE h.device_id = d.id AND h.node_id <> $2 AND h.how IN ${COUNTED} AND h.given_at > now() - interval '1 day') AS day
        FROM devices d WHERE d.id = $1 AND d.deleted_at IS NULL`, [a.deviceId, n.id, a.hex]));
   if (!f) return wait("the device was removed");
   if (!f.reported) return wait(`${f.name} doesn't report the unit on its USB`);
@@ -214,7 +229,7 @@ async function decide(ctx: Ctx, a: Ask, click: boolean): Promise<string | null> 
   const s = sent.get(key);
   const times = s?.login === hash ? s.times : 0;
   if (times && Date.now() - s!.at < RESEND_MS) return wait(`${f.name} got this login less than 10 minutes ago`);
-  if (times >= TRIES) return end("no-login", `${unit} refused the login the server has, twice: set its login on the unit's page`);
+  if (times >= TRIES) return end("no-login", `${unit} still refuses ${f.name} after its login went out twice: set its login on the unit's page`);
   if (f.hour >= UNITS_PER_HOUR || f.day >= UNITS_PER_DAY) {
     if (Date.now() - (limitNoted.get(a.deviceId) ?? 0) > 3600_000) {
       limitNoted.set(a.deviceId, Date.now());
@@ -229,29 +244,29 @@ async function decide(ctx: Ctx, a: Ask, click: boolean): Promise<string | null> 
     if (f.elsewhere) return wait(`another device reports ${unit} on its USB`);
     a.shown = { nodeId: n.id, unit, paired: !!n.mgmt_key_enc };
     await tell(ctx, a, "click");
-    return "an admin decides";
+    return { why: "an admin decides" };
   }
+  if (!ctx.agents.get(a.deviceId)) return wait(NOT_CONNECTED);
+  // the click is the admin's approval of the device for this unit, as on the unit's page
+  if (click) await approveDevice(ctx.db, n.id, a.deviceId, click.userId);
+  const log = (action: string, summary: string) => audit(ctx.db, { userId: click?.userId ?? null, action, targetType: "node", targetId: n.id, summary,
+    details: { deviceId: a.deviceId, how }, ip: click?.ip });
+  await loginGiven(ctx.db, n.id, a.deviceId, how);
+  await log("node.login.given", click ? `gave ${f.name} the login of ${unit}` : `${f.name} got the login of ${unit}, which is on its USB now`);
+  a.shown = null;
   sent.set(key, { login: hash, at: Date.now(), times: times + 1 });
   try {
-    await ctx.agents.request(a.deviceId, "rc32.login.set", { serial: a.serial, user: login.user, pass: login.pass }, 10_000);
+    await ctx.agents.request(a.deviceId, "rc32.login.set", { serial: a.serial, user: login.user, pass: login.pass }, conn.caps.includes(CAP_ESP32) ? SET_ESP32_MS : SET_MS);
   } catch (e) {
-    // it may have it all the same
-    if (!(e instanceof HttpError && e.code === "device_timeout")) {
-      if (s) sent.set(key, s);
-      else sent.delete(key);
-    } else await loginGiven(ctx.db, n.id, a.deviceId, how);
-    if (click) throw e;
-    ctx.log.warn({ err: e, nodeId: n.id, deviceId: a.deviceId }, "could not give the device the login of the unit on its USB");
-    return wait("the device didn't take the login");
+    const answered = e instanceof HttpError && e.code !== "device_timeout" && e.code !== "offline";
+    const what = answered ? `${f.name} got the login of ${unit} but couldn't keep it` : `${f.name} got the login of ${unit} but hasn't confirmed it`;
+    ctx.log.warn({ err: e, nodeId: n.id, deviceId: a.deviceId }, "a device didn't confirm the login of the unit on its USB");
+    // the device's own words stay out of the audit log: they could repeat the login
+    await log("node.login.unconfirmed", what);
+    return { confirmed: false, message: `${what}${answered ? ` (${e.message})` : ""}.${times + 1 < TRIES ? " The server sends it once more in 10 minutes if the board still refuses." : ""}` };
   }
   a.state = "given";
-  a.shown = null;
-  await loginGiven(ctx.db, n.id, a.deviceId, how);
-  if (!click) {
-    await audit(ctx.db, { userId: null, action: "node.login.given", targetType: "node", targetId: n.id,
-      summary: `${f.name} got the login of ${unit}, which is on its USB now`, details: { deviceId: a.deviceId, how } });
-  }
-  return null;
+  return { confirmed: true, message: null };
 }
 
 /** Whether the paired unit itself answers through the device now. A wrong signature ends the automatic way for the two. */
@@ -269,28 +284,25 @@ async function proves(ctx: Ctx, a: Ask, n: NodeRow, device: string): Promise<boo
 }
 
 /** An admin's answer to request [id]. */
-export async function answerLoginRequest(ctx: Ctx, id: string, answer: "give" | "always" | "no", userId: string, ip?: string): Promise<void> {
+export async function answerLoginRequest(ctx: Ctx, id: string, answer: "give" | "always" | "no", userId: string, ip?: string): Promise<LoginAnswerResult> {
   const a = [...asks.values()].find((x) => x.id === id);
   if (!a?.shown || a.state !== "open" || over(a)) throw notFound("this request is not open any more: the board was unplugged, or has its login");
   const { nodeId, unit } = a.shown;
   const d = await one<{ name: string }>(ctx.db, "SELECT name FROM devices WHERE id = $1 AND deleted_at IS NULL", [a.deviceId]);
   if (!d) throw notFound("no such device");
-  const log = (action: string, summary: string) =>
-    audit(ctx.db, { userId, action, targetType: "node", targetId: nodeId, summary, details: { deviceId: a.deviceId, answer }, ip });
   if (answer === "no") {
     a.state = "no";
-    await log("node.login.denied", `${d.name} doesn't get the login of ${unit}`);
+    await audit(ctx.db, { userId, action: "node.login.denied", targetType: "node", targetId: nodeId, summary: `${d.name} doesn't get the login of ${unit}`,
+      details: { deviceId: a.deviceId }, ip });
     void ctx.live.pushDevice(a.deviceId);
     void tell(ctx, a, "off", SAID_NO);
-    return;
+    return { confirmed: true, message: null };
   }
-  const why = await look(ctx, a, true);
-  if (why) throw conflict(`The login was not given: ${why}`);
-  // the click is the admin's approval of the device for this unit, as on the unit's page
-  await approveDevice(ctx.db, nodeId, a.deviceId, userId);
-  await log("node.login.given", `gave ${d.name} the login of ${unit}`);
+  const r = await look(ctx, a, { userId, ip });
+  if ("why" in r) throw conflict(`The login was not given: ${r.why}`);
   if (answer === "always") await setBoardLogins(ctx, a.deviceId, true, userId, ip);
   void ctx.live.pushNodes([nodeId]);
+  return r;
 }
 
 /** Marks device [deviceId] as one that gets the logins of HaLow boards, or takes the mark away. */

@@ -190,6 +190,11 @@ export const routerTelemetrySchema = z.object({
   radios: z.array(routerRadioSchema).max(8).default([]),
   /** The warnings of the router's own status page, e.g. a network whose devices it can't keep apart. */
   warnings: z.array(z.string().max(1000)).max(32).nullish(),
+  /* ESP32 boards, from 0.2.1: */
+  /** 1, 2: it runs without its optional parts after repeated crashes; 0 or absent: normally. */
+  safeMode: z.number().int().nullish(),
+  /** The last crash in one line, until it is erased. */
+  crash: z.string().max(200).nullish(),
 });
 export type RouterTelemetry = z.infer<typeof routerTelemetrySchema>;
 
@@ -572,7 +577,7 @@ export const consoleResultSchema = z.object({ output: z.string(), truncated: z.b
 
 /** The largest piece of a crash dump one `diag.coredump` returns (decoded). */
 export const COREDUMP_PIECE_BYTES = 196_608;
-/** `diag.coredump`: what crashed. `size` 0: no crash dump is stored. `data` (base64): only when a piece was asked for. */
+/** `diag.coredump`: what crashed. `size` 0: no dump is stored; `task`, `pc` and `reason` may still say what crashed. `data` (base64): only when a piece was asked for. */
 export const coredumpResultSchema = z.object({
   size: z.number().int().nonnegative(),
   version: z.string().max(40).nullish(),

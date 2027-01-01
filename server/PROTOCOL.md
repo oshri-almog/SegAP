@@ -165,7 +165,7 @@ The app answers every `req` exactly once. Error codes: `unknown_op`, `invalid`, 
 | op | args | data |
 |---|---|---|
 | `config.get` | – | `{ "config": {…}, "rev": "…" }` |
-| `config.put` | `config`, `baseRev` | `{ "rev": "…", "applied": bool, "config": {…} }`: `config` is what the phone saved (it may normalise the input; the server stores this one under `rev`); `applied` is true when the hotspot on the air matches it (false while a running hotspot still needs *Apply changes*: send `hotspot.start`). USB links apply at once. `conflict` (details: `{config, rev}`) when the app's rev ≠ `baseRev`; `invalid` (details: list of problem strings, `HotspotController.problems`) when the app refuses it; `unavailable` when it changes a USB link and the app has no root on the phone (link changes need root: nothing is saved). Applied like a save in the app (restarts the hotspot only when the app would). |
+| `config.put` | `config`, `baseRev` | `{ "rev": "…", "applied": bool, "config": {…} }`: `config` is what the phone saved (it may normalise the input; the server stores this one under `rev`); `applied` is true when the hotspot on the air matches it (false while a running hotspot still needs *Apply changes*: send `hotspot.start`). USB links apply at once. `conflict` (details: `{config, rev}`) when the app's rev ≠ `baseRev`; `invalid` (details: list of problem strings, `HotspotController.problems`) when the app refuses it; `unavailable` when it changes a USB link and the app has no root on the phone (link changes need root: nothing is saved). Applied like a save in the app (restarts the hotspot only when the app would).. `busy`: it takes no change now (an ESP32 board in safe mode 2, which runs the configuration from before the last change): a config set sends it again within 5 minutes, the address plan at the next `hello` |
 | `profile.select` | `id` | `{ "rev", "config" }`: the saved config after the change (or `invalid` with the message the app shows) |
 | `hotspot.start` / `hotspot.stop` | – | `{ "state": "RUNNING" }` (after the engine settled, at most `timeoutMs`) |
 | `network.enable` | `groupId`, `on` | `{ "rev", "config" }`: the saved config after the change |
@@ -368,7 +368,8 @@ A HaLow board is plugged into a device that has no login the board takes. The de
 `asked` or `locked`), and with the cap `rc32.login.ask` also at once, with the event `rc32.login.wanted`. Agents without
 the cap need no change: their reports are enough.
 
-The login comes as `rc32.login.set`, in a second or after an admin's click (API.md, "Logins of HaLow boards"). A request stays
+The login comes as `rc32.login.set`, in a second or after an admin's click (API.md, "Logins of HaLow boards"). Without an
+`ok` it comes once more after 10 minutes, if the board still refuses. An ESP32 board has a minute to answer. A request stays
 open for 10 minutes and is looked at again with each report: the server gives nothing before a live report has the serial
 with `up: true`. An agent with the cap is told why it has to wait or gets nothing, each reason once:
 
@@ -391,9 +392,9 @@ on at the board's own setup page; `diag.coredump` and `segapd.trial` always (wit
 | op | args | data |
 |---|---|---|
 | `diag.console` | `line`, `timeoutMs?` (1000-30000), `dangerous?` | `{ "output": "...", "truncated": false }`, at most 64 KB. The board has a list of what it runs for the server; `dangerous` adds what restarts or disturbs it. `forbidden`: not on the list, or only with `dangerous` |
-| `diag.coredump` | `offset?`, `length?` (at most 196608) | `{ size, version, elfSha, task, pc, reason, data? }`. `size` 0: no crash dump is stored. `elfSha`: SHA-256 of the image's .elf file, or its beginning; `pc`: a number or text; `data`: that piece in base64, only with `length` |
+| `diag.coredump` | `offset?`, `length?` (at most 196608) | `{ size, version, elfSha, task, pc, reason, data? }`. `size` 0: no dump is stored; when the board could note only what crashed, the other fields say it. `elfSha`: SHA-256 of the image's .elf file, or its beginning; `pc`: a number or text; `data`: that piece in base64, only with `length` |
 | `diag.coredump` | `erase: true` | `{}` |
-| `segapd.install` | `blobId`, `size`, `sha256`, `version`, `holdMin?` (0-60) | `{ version }`, then the board restarts onto the image, on trial. The image first with `node.blob.put` (cap `node.blob`). `holdMin` above 0: only `segapd.confirm` ends the trial well, within that time; else the board keeps the firmware after a minute with the server. Progress: `segapd.upgrade.status` |
+| `segapd.install` | `blobId`, `size`, `sha256`, `version`, `holdMin?` (0-60) | `{ version }`, then the board restarts onto the image, on trial. The image first with `node.blob.put` (cap `node.blob`). `holdMin` above 0: only `segapd.confirm` ends the trial well, within that time; else the board keeps the firmware after a minute with the server. Progress: `segapd.upgrade.status`. The image says which board it is for, as the text `SEGAP-BOARD:<id>-rev<n>` anywhere in it (`SEGAP-BOARD:firebeetle2-p4-rev1`, named as in a release's file names): the server sends no other board's image, and goes by the file's name when the text is missing |
 | `segapd.confirm` | | `{}`: keep the firmware on trial |
 | `segapd.back` | | `{}`: restart with the other slot's firmware, also after the trial |
 
@@ -624,6 +625,8 @@ New optional top-level fields (all may be left out or `null`):
 - `router.warnings` (optional, from 0.9.4): the warnings of the router's status page in plain words (≤ 16, 600
   characters each), e.g. a network whose devices the router can't keep apart, with the package to install. The device
   page shows them; older servers ignore the key.
+- `router.safeMode` (ESP32 boards, from 0.2.1): 1 = started without its optional parts after repeated crashes, 2 = with the
+  configuration from before the last change too, 0 = normally. `router.crash`: the last crash in one line (≤ 200), until it is erased.
 - `uplinks[]` (≤ 16): netifd uplinks (wan, wwan, tethering, modem_*). `name` (≤ 32) and `up` are required; `name`
   is what a network's `uplink` config field names. `internet`: segapd's check, when known.
 - `ts[]` (≤ 16): one entry per network that has its own Tailscale node (an exit node or a shared subnet), plus the

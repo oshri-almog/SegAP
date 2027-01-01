@@ -223,6 +223,8 @@ export interface LoginRequest {
 }
 /** POST /login-requests/:id. give: this unit; always: this unit, and the device is marked; no: nothing, until the board is plugged in again. */
 export const loginAnswerSchema = z.object({ answer: z.enum(["give", "always", "no"]) }).strict();
+/** The answer to it. Not confirmed: the login went out, but the device didn't say that it has it; `message` says what now. */
+export interface LoginAnswerResult { confirmed: boolean; message: string | null }
 export const boardLoginsSchema = z.object({ on: z.boolean() }).strict();
 
 /** POST /devices/:id/console: one line of the board's own console. `dangerous`: also commands that restart or disturb it. */
@@ -232,7 +234,7 @@ export const consoleSchema = z.object({
   dangerous: z.boolean().optional(),
 }).strict();
 export interface ConsoleResult { output: string; truncated: boolean }
-/** GET /devices/:id/crash. size 0: no crash dump is stored. elfSha: the start of the hash that names the image's .elf file. */
+/** GET /devices/:id/crash. size 0: no dump is stored; with `task` or `reason` it crashed all the same, and only that was noted. elfSha: the start of the hash that names the image's .elf file. */
 export interface CrashInfo { size: number; version: string | null; elfSha: string | null; task: string | null; pc: string | null; reason: string | null }
 
 /** POST /devices/:id/software/image: the image is the body (`application/octet-stream`). */
@@ -241,7 +243,7 @@ export const softwareImageQuerySchema = z.object({
   /** Minutes after the start during which only "Keep this firmware" ends the trial; 0: the server's connection does, after a minute. */
   holdMin: z.coerce.number().int().min(0).max(60).default(0),
 });
-export interface SoftwareImageResult { version: string; sha256: string; elfSha: string }
+export interface SoftwareImageResult { version: string; sha256: string; elfSha: string; warnings: string[] }
 
 /** DELETE /devices/:id: what the removed device still knows, so that an admin can replace it. */
 export interface DeviceRemoval {

@@ -104,7 +104,7 @@ policy skips devices that don't enforce shares), so the Default set never pushes
 
 ### 1.4 Sync (linked)
 
-A device's state (`device_set_state`): `in-sync`, `pending` (offline: it gets the change when it comes back),
+A device's state (`device_set_state`): `in-sync`, `pending` (offline, or an ESP32 board in safe mode: it gets the change when it comes back or takes changes again),
 `syncing`, `drift` (its configuration differs from the set: put back at the next round), `failed` (the device
 refused the configuration, or a problem in 1.3; the message says why) or `none` (it follows no set).
 

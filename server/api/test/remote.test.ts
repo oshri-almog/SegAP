@@ -7,6 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { inspectSegapImage, type DeviceSummary } from "@segap/shared";
 import { SimAgent } from "../../tools/agent-sim/src/sim.js";
+import { HttpError } from "../src/http.js";
 import { auditedLine } from "../src/routes/remote.js";
 import { startServer, waitFor, type TestServer } from "./harness.js";
 
@@ -14,7 +15,7 @@ type J = Record<string, any>;
 const ELF = "ab".repeat(32);
 
 /** The head of an ESP-IDF application image, and [size] bytes in all. */
-function image(o: { version?: string; chip?: number; size?: number; project?: string } = {}): Buffer {
+function image(o: { version?: string; chip?: number; size?: number; project?: string; board?: string } = {}): Buffer {
   const b = randomBytes(o.size ?? 300_000);
   b.fill(0, 0, 288);
   b[0] = 0xe9;
@@ -23,6 +24,9 @@ function image(o: { version?: string; chip?: number; size?: number; project?: st
   b.write(o.version ?? "0.2.1-2", 48, "latin1");
   b.write(o.project ?? "segap", 80, "latin1");
   Buffer.from(ELF, "hex").copy(b, 176);
+  // as the board's own search for the text has it, then the text itself
+  b.write("SEGAP-BOARD:%s", 1000, "latin1");
+  if (o.board) b.write(`SEGAP-BOARD:${o.board}\0`, 200_000, "latin1");
   return b;
 }
 
@@ -36,6 +40,10 @@ let ip = 0;
 const asked: { op: string; args: J }[] = [];
 let crash: Buffer | null = null;
 let refuse: { code: string; message: string } | null = null;
+/** What it answers to segapd.upgrade.status. */
+let updating = false;
+/** Only what crashed is known: no dump could be stored. */
+let noted: J | null = null;
 
 const call = (method: string, path: string, body?: unknown, who = "admin") =>
   t.api(method, `/api/v1/devices/${path}`, body, who, { "x-forwarded-for": `198.18.0.${++ip}` });
@@ -46,14 +54,15 @@ const upload = async (data: Buffer, query = "", who = "admin") => {
 };
 const audits = async () => (await t.ctx.db.query("SELECT action, summary, details FROM audit_log WHERE target_id = $1 ORDER BY id", [id])).rows as J[];
 
-function answers(op: string, args: J) {
+function answers(op: string, args: J): any {
+  if (op === "segapd.upgrade.status") return { ok: { running: updating, current: "0.2.1-1" } };
   if (!/^(diag\.console|diag\.coredump|segapd\.(install|confirm|back))$/.test(op)) return null;
   asked.push({ op, args });
   if (refuse) return { err: refuse };
   if (op === "diag.console") return { ok: { output: `> ${args["line"]}\nok\n`, truncated: false } };
   if (op === "diag.coredump") {
     if (args["erase"]) { crash = null; return { ok: {} }; }
-    if (!crash) return { ok: { size: 0 } };
+    if (!crash) return { ok: { size: 0, ...noted } };
     const head = { size: crash.length, version: "0.2.1-1", elfSha: ELF, task: "sg_usb", pc: 0x4ff01234, reason: "Load access fault" };
     return { ok: args["length"] ? { ...head, data: crash.subarray(args["offset"], args["offset"] + args["length"]).toString("base64") } : head };
   }
@@ -71,8 +80,8 @@ beforeAll(async () => {
     return sim.opts.deviceId!;
   };
   board = new SimAgent({ server: t.base, name: "P4", platform: "openwrt", intervalS: 3600, fw: "1.10.0", blob: true });
-  board.helloHook = (h) => ({ ...h, device: { ...(h["device"] as J), arch: "esp32p4" },
-    caps: [...(h["caps"] as string[]), "esp32", "diag.console", "diag.coredump", "segapd.install", "segapd.trial"] });
+  board.helloHook = (h) => ({ ...h, device: { ...(h["device"] as J), arch: "esp32p4", model: "DFRobot FireBeetle 2 ESP32-P4" },
+    caps: [...(h["caps"] as string[]), "esp32", "segapd.upgrade", "diag.console", "diag.coredump", "segapd.install", "segapd.trial"] });
   board.opHook = answers;
   plain = new SimAgent({ server: t.base, name: "Router", platform: "openwrt", intervalS: 3600 });
   [id, plainId] = [await join(board), await join(plain)];
@@ -103,22 +112,60 @@ describe("remote access", () => {
     expect(asked).toEqual([]);
   });
 
-  it("runs a console line and audits it without what follows a secret's name", async () => {
+  it("runs a console line; a line that isn't on the board's list is audited by its first word", async () => {
     const r = await call("POST", `${id}/console`, { line: " log 20 " });
     expect(r.json).toEqual({ output: "> log 20\nok\n", truncated: false });
     expect(asked.at(-1)).toEqual({ op: "diag.console", args: { line: "log 20", timeoutMs: 10_000 } });
-    await call("POST", `${id}/console`, { line: "wifi add Home password hunter2-x", dangerous: true });
+    await call("POST", `${id}/console`, { line: 'wifi "Home" hunter2-x', dangerous: true });
     expect(asked.at(-1)!.args["dangerous"]).toBe(true);
     const a = (await audits()).filter((x) => x["action"] === "device.console");
-    expect(a.map((x) => x["summary"])).toEqual(["P4: console: log 20", "P4: console: wifi add Home pass…"]);
+    expect(a.map((x) => x["summary"])).toEqual(["P4: console: log 20", "P4: console: wifi …"]);
     expect(JSON.stringify(a)).not.toContain("hunter2");
-    expect(auditedLine("x password=abc")).toBe("x pass…");
+    for (const [line, shown] of [
+      ["enroll https://srv.example ABCD-EFGH", "enroll …"], ["enroll segap://enroll?u=https://x&c=ABCDEF", "enroll …"], ["hotspot on", "hotspot …"],
+      ['rc32 0E5EA100DD60 config set {"halow":{"psk":"abc"}}', "rc32 …"], ["rc32 0E5EA100DD60 config export", "rc32 …"], ["rc32 0E5EA100DD60 mgmt pair x", "rc32 …"],
+      ["Tr0ub4dor&3", "…"], ['log "level" usb none', "log …"], ["log 20 hunter2", "log …"],
+      ["log 50 usb", "log 50 usb"], ["log  level usb debug", "log level usb debug"], ["crash hang-agent", "crash hang-agent"], ["rc32 0E5EA100DD60 halow base scan", "rc32 0E5EA100DD60 halow base scan"],
+      ["rc32 0E5EA100DD60 mesh key=abc", "rc32 0E5EA100DD60 mesh key…"], ["safe off", "safe off"], ["restart", "restart"],
+    ]) expect(auditedLine(line!)).toBe(shown);
     expect((await call("POST", `${id}/console`, { line: "a\nb" })).status).toBe(400);
     refuse = { code: "forbidden", message: "Only at the board itself" };
     const no = await call("POST", `${id}/console`, { line: "reset" });
     refuse = null;
     expect([no.status, no.json.error.message]).toEqual([502, "Only at the board itself"]);
     expect((await audits()).at(-1)).toMatchObject({ summary: "P4: console: reset: failed (Only at the board itself)", details: { ok: false } });
+  });
+
+  it("one command at a time, with the time it needs; no answer is not a failure", async () => {
+    await call("POST", `${id}/console`, { line: "rc32 0E5EA100DD60 ping 192.168.1.1", dangerous: true });
+    expect(asked.at(-1)!.args["timeoutMs"]).toBe(30_000);
+    const real = t.ctx.agents.request.bind(t.ctx.agents);
+    let end = () => {};
+    t.ctx.agents.request = ((d: string, op: any, args: any, ms: number) => (op === "diag.console"
+      ? new Promise((_r, no) => { end = () => no(new HttpError(504, "device_timeout", "no answer in 15 s")); }) : real(d, op, args, ms))) as typeof real;
+    try {
+      const first = call("POST", `${id}/console`, { line: "restart", dangerous: true });
+      const second = await waitFor(async () => {
+        const r = await call("POST", `${id}/console`, { line: "status", timeoutMs: 1000 });
+        return r.status === 409 ? r : null;
+      }, "the refusal");
+      expect(second.json.error.message).toBe("a command is still running on P4: wait for its answer");
+      end();
+      const r = await first;
+      expect([r.status, r.json.error.code]).toEqual([504, "device_timeout"]);
+      expect(r.json.error.message).toMatch(/may have run all the same/);
+    } finally {
+      t.ctx.agents.request = real;
+    }
+    expect((await audits()).at(-1)!["summary"]).toBe("P4: console: restart: no answer (no answer in 15 s)");
+    expect((await call("POST", `${id}/console`, { line: "status" })).status).toBe(200);
+  });
+
+  it("shows a crash that left no dump", async () => {
+    noted = { version: "0.2.1-1", task: "sg_usb", pc: "0x4ff01234", reason: "Load access fault" };
+    expect((await call("GET", `${id}/crash`)).json).toMatchObject({ size: 0, task: "sg_usb", reason: "Load access fault", pc: "0x4ff01234" });
+    expect((await call("GET", `${id}/crash?data=1`)).status).toBe(404);
+    noted = null;
   });
 
   it("shows, downloads and erases a crash dump, in pieces", async () => {
@@ -141,7 +188,7 @@ describe("remote access", () => {
     const img = image();
     const r = await upload(img, "?filename=segap-0.2.1-2.bin&holdMin=30");
     const sha256 = createHash("sha256").update(img).digest("hex");
-    expect(r).toEqual({ status: 200, json: { version: "0.2.1-2", sha256, elfSha: ELF } });
+    expect(r).toEqual({ status: 200, json: { version: "0.2.1-2", sha256, elfSha: ELF, warnings: [expect.stringContaining("firebeetle2-p4")] } });
     const a = asked.at(-1)!;
     expect(a).toEqual({ op: "segapd.install", args: { blobId: expect.stringMatching(/^segap-/), size: img.length, sha256, version: "0.2.1-2", holdMin: 30 } });
     expect(board.blobs.get(a.args["blobId"])).toMatchObject({ complete: true, sha256 });
@@ -157,7 +204,22 @@ describe("remote access", () => {
     }
     expect((await upload(image(), "?holdMin=61")).status).toBe(400);
     expect(board.blobOps.length).toBe(before);
-    expect(inspectSegapImage(image({ project: "my-app" }), "esp32p4")).toMatchObject({ version: "0.2.1-2", project: "my-app", problems: [] });
+    const p4 = { arch: "esp32p4", model: "DFRobot FireBeetle 2 ESP32-P4" };
+    expect(inspectSegapImage(image({ project: "my-app" }), { arch: "esp32p4", model: "My board" })).toMatchObject({ version: "0.2.1-2", project: "my-app", problems: [], warnings: [] });
+    // another board's image: by what it says itself, else by its name
+    const mine = "segap_0.2.1-2_firebeetle2-p4-rev1.bin", other = "segap_0.2.1-2_waveshare-p4-nano-rev1.bin";
+    expect(inspectSegapImage(image({ board: "firebeetle2-p4-rev1" }), p4, other)).toMatchObject({ board: "firebeetle2-p4", problems: [], warnings: [] });
+    expect(inspectSegapImage(image({ board: "waveshare-p4-nano-rev1" }), p4, mine).problems).toEqual([expect.stringMatching(/^the image says it is for Waveshare ESP32-P4-NANO, and this one is a DFRobot/)]);
+    expect(inspectSegapImage(image(), p4, mine)).toMatchObject({ board: "firebeetle2-p4", problems: [], warnings: [] });
+    expect(inspectSegapImage(image(), p4, other.replace(".bin", " (1).bin")).problems).toEqual([expect.stringMatching(/^the file's name says/)]);
+    const no = await upload(image(), `?filename=${other}`);
+    expect([no.status, no.json["error"].message]).toEqual([400, expect.stringContaining("choose the image for firebeetle2-p4")]);
+    // an update or a trial under way
+    updating = true;
+    const busy = await upload(image());
+    updating = false;
+    expect([busy.status, busy.json["error"].message]).toEqual([409, expect.stringContaining("still on trial")]);
+    expect(board.blobOps.length).toBe(before);
   });
 
   it("drops the image when the board refuses it", async () => {
@@ -166,6 +228,15 @@ describe("remote access", () => {
     refuse = null;
     expect([r.status, r.json["error"].message]).toEqual([400, "This firmware is for another revision of the chip"]);
     await waitFor(() => board.blobOps.at(-1)?.op === "drop", "the drop");
+  });
+
+  it("says when the board didn't answer whether it installs the image", async () => {
+    const real = t.ctx.agents.request.bind(t.ctx.agents);
+    t.ctx.agents.request = ((d: string, op: any, args: any, ms: number) => (op === "segapd.install"
+      ? Promise.reject(new HttpError(423, "offline", "the phone disconnected")) : real(d, op, args, ms))) as typeof real;
+    const r = await upload(image()).finally(() => { t.ctx.agents.request = real; });
+    expect([r.status, r.json["error"].message]).toEqual([423, expect.stringContaining("may be restarting with it")]);
+    expect((await audits()).at(-1)!["summary"]).toMatch(/: no answer \(P4 got the image/);
   });
 
   it("keeps a firmware on trial, or goes back", async () => {

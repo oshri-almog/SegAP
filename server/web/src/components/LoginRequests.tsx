@@ -4,7 +4,8 @@
  */
 import { Alert, Button, Group, Stack, Text } from "@mantine/core";
 import { IconKey } from "@tabler/icons-react";
-import type { DeviceSummary, LoginRequest } from "@segap/shared";
+import { notifications } from "@mantine/notifications";
+import type { DeviceSummary, LoginAnswerResult, LoginRequest } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, seg } from "../api/client";
 import { notifySuccess } from "../api/errors";
@@ -15,9 +16,11 @@ type Answer = "give" | "always" | "no";
 function Request({ device, r }: { device: DeviceSummary; r: LoginRequest }) {
   const qc = useQueryClient();
   const send = useMutation({
-    mutationFn: (answer: Answer) => api.post(`/login-requests/${seg(r.id)}`, { answer }),
-    onSuccess: (_r, answer) => {
-      if (answer !== "no") notifySuccess(`${device.name} has the login of ${r.unit} now.${answer === "always" ? " It gets those of other paired units by itself." : ""}`);
+    mutationFn: (answer: Answer) => api.post<LoginAnswerResult>(`/login-requests/${seg(r.id)}`, { answer }),
+    onSuccess: (sent, answer) => {
+      if (answer === "no") return;
+      if (sent.message) notifications.show({ color: "yellow", message: sent.message, autoClose: 15_000 });
+      else notifySuccess(`${device.name} has the login of ${r.unit} now.${answer === "always" ? " It gets those of other paired units by itself." : ""}`);
     },
     onSettled: () => void qc.invalidateQueries({ queryKey: ["devices"] }),
   });

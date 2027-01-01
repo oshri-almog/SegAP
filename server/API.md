@@ -155,19 +155,22 @@ can give it the login it keeps (`services/boardLogins.ts`, PROTOCOL.md "Logins o
 | never | `boards.giveLogins` is off in the settings; the server has no login of the unit; a change, job or confirm is open on it |
 
 Always: the device is connected and its latest report has the unit's serial with `up`; at most 6 units an hour and 20 a day
-per device; the same login at most every 10 minutes, and not again after 2 refusals. A serial proves nothing, because any agent
+per device; the same login at most every 10 minutes, and no third time when the board still refuses. Who gets a login is
+written down and audited before it goes out, and counts whatever the device answers: it may have it all the same. A serial proves nothing, because any agent
 can claim one; a signature proves that the device reaches the unit, not that the unit hangs on its USB. So a marked device can
 get the login of every paired unit it can reach. An answer with a wrong signature is audited (`node.login.forged`) and leaves
 only the click for that unit and device. The automatic way approves nothing: the server doesn't manage the unit through that
-device. Who was given which login is kept (`node_login_holders`), also when the device is removed.
+device. Who was given which login is kept (`node_login_holders`), also when the device is removed, and also which devices the
+server's own calls with the login went through (a unit that isn't paired).
 
 | Method, path | Role | Body → response |
 |---|---|---|
 | GET `/login-requests` | A | → `{ requests: [{ id, deviceId, nodeId, serial, unit, paired, at }] }` |
-| POST `/login-requests/:id` | A | `{ answer: "give" \| "always" \| "no" }` → `{}`. `give`: the login goes out, and the device is approved for this unit, as with `approveVia` on the unit's page. `always`: also marks the device. `no`: nothing, and no new request until the board is plugged in again. 404: the request is over (unplugged, answered, 10 minutes old); 409: not possible now, with the reason |
+| POST `/login-requests/:id` | A | `{ answer: "give" \| "always" \| "no" }` → `{ confirmed, message }`. `confirmed` false: the login went out, but the device didn't say that it has it (an ESP32 board gets a minute); `message` says what now. `give`: the login goes out, and the device is approved for this unit, as with `approveVia` on the unit's page. `always`: also marks the device. `no`: nothing, and no new request until the board is plugged in again. 404: the request is over (unplugged, answered, 10 minutes old); 409: not possible now, with the reason |
 | PUT `/devices/:id/board-logins` | A | `{ on }` → `{ device }` |
 
-Audit: `node.login.given` (`details.how`: `marked`, `approved`; a click has its user), `node.login.denied`, `node.login.limit`,
+Audit: `node.login.given` (`details.how`: `marked`, `approved`, `click` with its user), `node.login.unconfirmed` (after it, when the
+device didn't confirm it), `node.login.denied`, `node.login.limit`,
 `node.login.forged`, `device.boardlogins`. Never the login.
 
 ### Remote access to a board
@@ -177,11 +180,11 @@ minute each, audited, failures too. 409 when the device doesn't announce the cap
 
 | Method, path | `remote` | Body → response |
 |---|---|---|
-| POST `/devices/:id/console` | `console` | `{ line, timeoutMs?: 1000-30000, dangerous? }` → `{ output, truncated }`. One line of the board's console. The board decides what it runs: 502 `device_error` with its reason. The audit log has the line, cut after a word like `pass`, `key` or `token`; never the answer |
-| GET `/devices/:id/crash` | `crash` | → `{ size, version, elfSha, task, pc, reason }`; `size` 0: no crash dump is stored. With `?data=1`: the dump as a file, as it lies in the board's flash. **It holds the board's memory, passwords included**; the server keeps no copy. To read it: `esp-coredump info_corefile -t raw -c <file> <the image's .elf>` |
+| POST `/devices/:id/console` | `console` | `{ line, timeoutMs?: 1000-30000, dangerous? }` → `{ output, truncated }`. One line of the board's console. The board decides what it runs: 502 `device_error` with its reason. Without `timeoutMs`: 10 s, or 30 s for what takes a HaLow board longer (ping, update check, HaLow search). One at a time per board: 409. 423 and 504: no answer, the command may have run all the same. The audit log has the line when it is one a board runs for the server, else only its first word (it can hold a password); never the answer |
+| GET `/devices/:id/crash` | `crash` | → `{ size, version, elfSha, task, pc, reason }`; `size` 0: no dump is stored; with `task` or `reason` the board crashed all the same and could note only that. With `?data=1`: the dump as a file, as it lies in the board's flash. **It holds the board's memory, passwords included**; the server keeps no copy. To read it: `esp-coredump info_corefile -t raw -c <file> <the image's .elf>` |
 | DELETE `/devices/:id/crash` | `crash` | → `{}` |
-| POST `/devices/:id/software/image` | `install` | the image (.bin, at most 8 MiB) as the body, `application/octet-stream`; query `filename?`, `holdMin?` (0-60) → `{ version, sha256, elfSha }` once the board took it and restarts. Refused here: no application image, another chip, a version unlike `0.2.1-1`. The board checks the hash, chip revision, project and version again. It runs the image on trial: with `holdMin` 0 it keeps it after a minute with this server, else only after `confirm` within that time; otherwise it goes back by itself. How it goes: GET `/devices/:id/software/status`. Keep the .elf file of every image you install, by `elfSha` |
-| POST `/devices/:id/software/confirm` | `trial` | → `{}`: keep the firmware on trial |
+| POST `/devices/:id/software/image` | `install` | the image (.bin, at most 8 MiB) as the body, `application/octet-stream`; query `filename?`, `holdMin?` (0-60) → `{ version, sha256, elfSha, warnings }` once the board took it and restarts. Refused here: no application image, another chip, a version unlike `0.2.1-1`, an image for another board (as the image says, else `filename`, when it is named as in a release; neither: a warning), and 409 while an update or a trial runs. 423 and 504: no answer, the board may be installing it. The board checks the hash, chip revision, project and version again. It runs the image on trial: with `holdMin` 0 it keeps it after a minute with this server, else only after `confirm` within that time; otherwise it goes back by itself. How it goes: GET `/devices/:id/software/status`. Keep the .elf file of every image you install, by `elfSha` |
+| POST `/devices/:id/software/confirm` | `trial` | → `{}`: keep the firmware on trial (also `{}` when none is) |
 | POST `/devices/:id/software/back` | `trial` | → `{}`: the firmware before this one again, also after the trial |
 
 ### Per-network Tailscale nodes (routers)

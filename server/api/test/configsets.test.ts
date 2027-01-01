@@ -238,6 +238,21 @@ describe("config sets", () => {
     expect((await state(ids.van1)).status).toBe("in-sync");
   });
 
+  it("waits while a device takes no change now (an ESP32 board in safe mode), and sends it again by itself", async () => {
+    let asked = 0;
+    van1.opHook = (op) => (op === "config.put" ? (asked++, { err: { code: "busy", message: "Safe mode: the configuration before the last change runs" } }) : null);
+    const doc = await docOf(ids.kit);
+    doc.networks[0].leaseHours = 9;
+    const s = await save(ids.kit, doc);
+    expect((s.json.sync.devices as any[]).find((d) => d.name === "Van 1")).toMatchObject({ result: "pending", message: "waits: Safe mode: the configuration before the last change runs" });
+    expect([asked, (await state(ids.van1)).status]).toEqual([1, "pending"]);
+    expect(groupNamed(van1, "Crew")!["leaseHours"]).toBe(8);
+    van1.opHook = null;
+    await setRound(t.ctx);
+    expect(groupNamed(van1, "Crew")!["leaseHours"]).toBe(9);
+    expect((await state(ids.van1)).status).toBe("in-sync");
+  });
+
   it("keeps the set's items when the device page saves a configuration", async () => {
     const cur = await t.api("GET", `/api/v1/devices/${ids.van1}/config`);
     const edited = structuredClone(cur.json.config);
