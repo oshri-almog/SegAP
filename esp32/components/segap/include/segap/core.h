@@ -113,7 +113,9 @@ typedef enum { SEGAP_MAC_ETH, SEGAP_MAC_USB, SEGAP_MAC_PORT, SEGAP_MAC_PORT_HOST
 void segap_mac(segap_mac_t kind, int n, uint8_t out[6]);                    // n: the USB slot [any]
 
 // ---------------------------------------------------------------- console and main port
-// The console's other ends (the main port as a network device has a serial port of its own). NULL = back to the board's own.
+// The console's other ends (the main port as a network device has a serial port of its own). NULL = back to the board's own. *io stays valid
+// for good. read: up to n bytes, waits at most ms; 0 = nothing came, -1 = an error. write: from any task, for each line of the log too: it
+// keeps what fits, and neither waits nor logs.
 typedef struct { int (*read)(void *buf, size_t n, uint32_t ms); void (*write)(const void *data, size_t n); } segap_console_io_t;
 void segap_console_io(const segap_console_io_t *io);        // [any]
 // Who owns the main port's wires (GPIO24/25). Switching to the console is safe at any time, also in a shutdown handler.
