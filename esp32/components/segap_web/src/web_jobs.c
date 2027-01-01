@@ -16,10 +16,11 @@ static struct { job_state_t state; segap_why_t why; size_t n; int64_t at_ms; } s
 static segap_ap_t *networks;                // [NETWORKS], in PSRAM
 static struct { job_state_t state; segap_why_t why; char serial[13]; web_role_t role; char password[64]; } board;   // password: "" = the role
 static struct { job_state_t state; segap_why_t why; char target[101], uplink[8]; segap_ping_t result; } ping;
+static struct { char *line; bool dangerous; } command;      // line: one is waiting or running
 static bool uploading;
 static SemaphoreHandle_t lock;              // for all of the above
 
-typedef enum { DO_SCAN, DO_BOARD, DO_PING, DO_UPLOAD } what_t;
+typedef enum { DO_SCAN, DO_BOARD, DO_PING, DO_UPLOAD, DO_COMMAND } what_t;
 typedef struct { what_t what; httpd_req_t *req; } job_t;
 static QueueHandle_t queue;
 
@@ -204,6 +205,46 @@ cJSON *web_job_ping_json(void) {
     return NULL;
 }
 
+// ---------------------------------------------------------------- the console
+
+esp_err_t web_job_console(httpd_req_t *r, char *line, bool dangerous) {
+    take();
+    bool busy = command.line || uploading;
+    if (!busy) { command.line = line; command.dangerous = dangerous; }
+    give();
+    if (busy) { free(line); return web_error(r, 409, "busy", "Something else is under way. Try again in a moment.", NULL); }
+    httpd_req_t *later = NULL;
+    if (httpd_req_async_handler_begin(r, &later) == ESP_OK) {
+        job_t job = { DO_COMMAND, later };
+        if (xQueueSend(queue, &job, 0)) return ESP_OK;
+        httpd_req_async_handler_complete(later);
+    }
+    take();
+    command.line = NULL;
+    give();
+    free(line);
+    return web_error(r, 503, "unavailable", "Not enough memory", NULL);
+}
+
+static void do_command(httpd_req_t *r) {
+    char *out = NULL;
+    segap_why_t why = { 0 };
+    esp_err_t e = segap_console_run(command.line, command.dangerous, 10000, &out, &why);     // command.line is ours until it is NULL again
+    if (e != ESP_OK) web_error_from(r, e, why.text[0] ? why.text : "The command failed", NULL);
+    else {
+        cJSON *j = cJSON_CreateObject();
+        cJSON_AddStringToObject(j, "output", out);
+        web_head(r, 200);
+        web_json(r, j);
+    }
+    free(out);
+    free(command.line);
+    take();
+    command.line = NULL;
+    give();
+    httpd_req_async_handler_complete(r);
+}
+
 // ---------------------------------------------------------------- firmware
 
 #define PIECE 16384
@@ -309,12 +350,13 @@ static void web_task(void *arg) {
         if (j.what == DO_BOARD) do_board();
         if (j.what == DO_PING) do_ping();
         if (j.what == DO_UPLOAD) do_upload(j.req);
+        if (j.what == DO_COMMAND) do_command(j.req);
     }
 }
 
 esp_err_t web_jobs_start(void) {
     lock = xSemaphoreCreateMutex();
-    queue = xQueueCreate(4, sizeof(job_t));
+    queue = xQueueCreate(5, sizeof(job_t));
     networks = heap_caps_calloc(NETWORKS, sizeof *networks, MALLOC_CAP_SPIRAM);
     if (!lock || !queue || !networks) return ESP_ERR_NO_MEM;
     return xTaskCreateWithCaps(web_task, "sg_web", 8192, NULL, 4, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;

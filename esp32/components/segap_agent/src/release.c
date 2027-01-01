@@ -3,7 +3,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "blob.h"
 #include "get.h"
+#include "proto.h"
 #include "segap_int.h"
 #include "text.h"
 
@@ -230,8 +232,64 @@ static cJSON *upgrade(const char *version, uint32_t left_ms, esp_err_t *e, segap
     return fetch("fetching", current, version, "");
 }
 
+#define VERSION_AT 48           // in an image: after its headers and the magic number, 32 bytes
+
+static esp_err_t install(const blob_t *b, int size, const char *sha256, const char *version, int hold_min, segap_why_t *why) {
+    const char *current = segap_ident()->version, *held_sha;
+    char inside[33] = "";
+    size_t n;
+    const uint8_t *image = blob_data(b, &n, &held_sha);
+    if (n != (size_t)size || strcmp(held_sha, sha256)) return segap_fail(why, ESP_ERR_INVALID_ARG, "The image is held with another size or SHA-256");
+    if (n > VERSION_AT + 32) memcpy(inside, image + VERSION_AT, 32);
+    if (strcmp(inside, version)) return segap_fail(why, ESP_ERR_INVALID_ARG, "The image holds version '%.20s', not %s", release_version_ok(inside) ? inside : "unknown", version);
+    record(current, version, false);        // before the start: the restart may come at any time
+    loading = true;
+    segap_log(ESP_LOG_WARN, SEGAP_LOG_AGENT, "The server installs the firmware %s, SHA-256 %.16s..., instead of %s", version, sha256, current);
+    esp_err_t e = segap_update_image(image, n, sha256, (uint32_t)hold_min * 60, why);
+    if (e != ESP_OK) record("", "", false);
+    return e;
+}
+
+static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
+
+cJSON *release_install(const cJSON *args, esp_err_t *e, segap_why_t *why) {
+    const char *id, *version = ag_json_str(args, "version"), *sha256 = ag_json_str(args, "sha256");
+    int size, hold;
+    segap_update_status_t u;
+    segap_update_status(&u);
+    *e = ESP_ERR_INVALID_ARG;
+    if (!ag_arg_text(args, "blobId", 64, &id, why) || !ag_arg_int(args, "size", 1, BLOB_SIZE_MAX, 0, &size, why) || !ag_arg_int(args, "holdMin", 0, 60, 0, &hold, why)) return NULL;
+    if (!ag_hex_ok(sha256, 64)) { segap_fail(why, *e, "sha256 must be 64 lowercase hex digits"); return NULL; }
+    if (!release_version_ok(version)) { segap_fail(why, *e, "version must look like 0.2.1-1"); return NULL; }
+    if (!strcmp(version, segap_ident()->version)) { segap_fail(why, *e, "SegAP %s is installed already", version); return NULL; }
+    if (u.trial || pthread_mutex_trylock(&one)) {
+        *e = segap_fail(why, ESP_ERR_INVALID_STATE, u.trial ? "The running firmware is new and still on trial: confirm it first" : "An update is under way already");
+        return NULL;
+    }
+    blob_t *b = blob_take(id, why);
+    if (b) *e = install(b, size, sha256, version, hold, why);
+    blob_release(b);
+    pthread_mutex_unlock(&one);
+    if (*e != ESP_OK) return NULL;
+    cJSON_Delete(blob_drop(args, e, why));  // 2 MB less until the restart
+    *e = ESP_OK;
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "version", version);
+    return o;
+}
+
+esp_err_t release_back(segap_why_t *why) {
+    char a[21], b[21];
+    esp_err_t e = segap_update_back(why);
+    pthread_mutex_lock(&lock);
+    strcpy(a, from);
+    strcpy(b, to);
+    pthread_mutex_unlock(&lock);
+    if (e == ESP_OK && !strcmp(b, segap_ident()->version)) record(a, b, true);      // else the one before isn't known
+    return e;
+}
+
 cJSON *release_upgrade(const char *version, uint32_t left_ms, esp_err_t *e, segap_why_t *why) {
-    static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
     if (pthread_mutex_trylock(&one)) {
         *e = segap_fail(why, ESP_ERR_INVALID_STATE, "An update is under way already");
         return NULL;

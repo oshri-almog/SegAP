@@ -31,6 +31,7 @@ esp_err_t httpd_resp_set_status(httpd_req_t *r, const char *s);
 esp_err_t httpd_resp_set_type(httpd_req_t *r, const char *t);
 esp_err_t httpd_resp_set_hdr(httpd_req_t *r, const char *k, const char *v);
 esp_err_t httpd_resp_send(httpd_req_t *r, const char *buf, ssize_t len);
+esp_err_t httpd_resp_send_chunk(httpd_req_t *r, const char *buf, ssize_t len);
 static inline esp_err_t httpd_resp_sendstr(httpd_req_t *r, const char *s) { return httpd_resp_send(r, s, (ssize_t)strlen(s)); }
 esp_err_t httpd_req_async_handler_begin(httpd_req_t *r, httpd_req_t **out);
 esp_err_t httpd_req_async_handler_complete(httpd_req_t *r);

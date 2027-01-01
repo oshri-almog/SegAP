@@ -9,6 +9,7 @@ const hash = (html, tag) => "'sha256-" + crypto.createHash("sha256").update(html
 
 const fresh = scenario === "new" || scenario === "away";
 let password = fresh ? null : "password1", session = null, rev = 1, enrolled = scenario === "ready", scanAt = 0, jobAt = 0, pingAt = 0, target = "", wrong = 0;
+let remoteOn = true, crashed = scenario === "trouble";
 let wifi = fresh ? [] : [{ ssid: "Office", open: false }], hotspot = "SegAP-0001", gateway = "192.168.4.1", console_ = scenario === "trouble", role = scenario !== "trouble" ? "gives" : "idle", refused = scenario === "locked";
 const board = { serial: "0E5EA1000002", name: "RC32 0002" };
 const used = () => role === "gives";
@@ -25,6 +26,8 @@ const state = () => {
     tailscale: enrolled ? { state: "Running", ip: "100.64.0.7", name: "segap-p4-0001.example.ts.net", hostname: "segap-p4-0001", error: null } : { state: "NoState", ip: null, name: "", hostname: "", error: null },
     server: enrolled ? { state: "CONNECTED", message: "", name: "Test server", url: "https://server.example.ts.net", enrolled } : { state: "OFF", message: "", name: "", url: "", enrolled },
     config: { rev: String(rev).padStart(64, "0"), trialS: 0 }, update: { state: "NONE", version: "", done: 0, size: 0, message: "", trial: scenario === "trouble" },
+    safeMode: scenario === "trouble" ? 1 : 0, lastStart: "restart", remote: remoteOn,
+    crash: crashed ? { task: "sg_usb", version: "0.2.1-901", elfSha: "0123456789abcdef", pc: "0x4ff01234", reason: "assert failed: x (RA 0x4ff05678)", size: 41000 } : null,
     memory: { internalFree: 183000, internalMin: 141000, psramFree: 27500000 },
     warnings: scenario === "trouble" ? ["The hotspot's addresses 192.168.4.0/24 are also used by the Wi-Fi network Office. Change the hotspot's addresses."] : [] };
 };
@@ -68,6 +71,11 @@ function api(call, b, cookie) {
       return { body: { memory: { internal: m(90112, 71000, 31744), dma: m(54000, 41000, 31744), extra: m(27500000, 27100000, 26000000) }, sockets: { used: 14, most: 32 }, lastStart: "restart", radioFirmware: "2.13.1",
         stacks: ["segap", "sg_net", "sg_usb", "sg_web", "httpd"].map((task, i) => ({ task, neverUsed: 5000 - i * 830 })) } }; }
     case "GET log": return { text: Array.from({ length: 40 }, (_, i) => `2026-12-29 18:00:${String(i).padStart(2, "0")} ${i % 9 ? "I" : "W"} net: line ${i} about something that happened on this board, long enough to wrap on a phone`).join("\n") + "\n" };
+    case "POST console": return !b.line ? fail(400, "invalid", "Type a command") : /^(restart|safe|crash (panic|hang))/.test(b.line) && !b.dangerous ? fail(403, "forbidden", "This command can interrupt the device: send it with \"dangerous\"")
+      : { body: { output: "> " + b.line + "\n" + Array.from({ length: 30 }, (_, i) => `sg_task${i}   ${(30 - i) / 10} %  prio 5  stack ${i * 100}`).join("\n") + "\n" } };
+    case "GET crash": return { text: "a pretended dump" };
+    case "POST crash/erase": crashed = false; return { body: {} };
+    case "POST remote": remoteOn = !!b.on; return { body: {} };
     case "POST firmware": return { body: { version: "0.2.0-1", restarting: true } };
     case "POST board/login": case "POST firmware/keep": case "POST restart": case "POST reset": return { body: {} };
   }

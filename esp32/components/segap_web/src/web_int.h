@@ -40,6 +40,8 @@ cJSON *web_job_board_json(void);
 esp_err_t web_job_ping(const char *target, const char *uplink, segap_why_t *why);   // uplink "" = as the board routes
 cJSON *web_job_ping_json(void);
 esp_err_t web_job_upload(httpd_req_t *r);                       // the handler for POST firmware: the answer comes later
+// A command of the board's console; the answer { output } comes later. Takes line (malloc). Returns what the handler returns.
+esp_err_t web_job_console(httpd_req_t *r, char *line, bool dangerous);
 
 // ---- web_diag.c
 cJSON *web_diag_json(void);     // measures only when asked: costs nothing in between
