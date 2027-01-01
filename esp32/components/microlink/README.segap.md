@@ -23,6 +23,7 @@ Each one is marked with `SegAP:` in the source.
 | 6 | `src/ml_filter.c` `flow_match_locked` | the age of a flow is compared signed | `now` is read before the lock: a flow refreshed a moment later looked 49 days old, and a UDP answer was dropped |
 | 7 | `CMakeLists.txt` | `-fmacro-prefix-map` for the WireGuard sources | the image named the folder it was built in |
 | 8 | `src/ml_nat66.c` | its table lies in PSRAM | 11 KB of internal memory for an IPv6 exit node, which SegAP doesn't offer |
+| 9 | `src/ml_stun.c` `ml_stun_pick_nearest_region` | every relay region is asked from a socket of its own, six at a time | a router with ESP-IDF's NAT (HaLowRouter before 1.11) remembers only the last destination of a port: only the last region was ever heard, always Dallas |
 
 ## Subnet routes
 
