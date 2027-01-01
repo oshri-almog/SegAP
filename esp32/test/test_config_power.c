@@ -1,7 +1,7 @@
 // The configuration store on the real LittleFS in memory, with the power cut at every single write to the flash.
 // S=components/segap/src; J=<esp-idf>/components/json/cJSON; L=<an app>/managed_components/joltwallet__littlefs/src/littlefs
 // gcc -g -std=gnu11 -fsanitize=address,undefined -Wall -Wextra -DLFS_NO_DEBUG -DLFS_NO_WARN -DLFS_NO_ERROR -I $S -I $J -I $L
-//     test/test_config_power.c $S/config_rules.c $S/config_store.c $S/text.c $L/lfs.c $L/lfs_util.c $J/cJSON.c -lm
+//     test/test_config_power.c $S/config_rules.c $S/config_store.c $S/channels.c $S/text.c $L/lfs.c $L/lfs_util.c $J/cJSON.c -lm
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,13 +54,13 @@ static void guard(bool x) { (void)x; }
 static void no_hash(const void *d, size_t n, char out[65]) { (void)d; (void)n; memset(out, '0', 64); out[64] = 0; }
 static const cfg_io_t io = { load, save, guard, no_hash };
 
-static void close_store(cfg_store_t *s) { cfg_rules_wipe(s->doc); cfg_rules_wipe(s->pw); cfg_rules_wipe(s->back); cfg_rules_wipe(s->back_pw); memset(s, 0, sizeof *s); }
+static void close_store(cfg_store_t *s) { cfg_rules_wipe(s->doc); cfg_rules_wipe(s->pw); cfg_rules_wipe(s->back); cfg_rules_wipe(s->back_pw); cJSON_Delete(s->later); memset(s, 0, sizeof *s); }
 static const char *ssid(const cfg_store_t *s) { return cJSON_GetObjectItem(s->doc, "ssid")->valuestring; }
 static cfg_result_t name(cfg_store_t *s, const char *v, bool server) {
     cJSON *d = cJSON_Duplicate(s->doc, true), *p = cJSON_CreateArray();
     uint32_t bits;
     cJSON_ReplaceItemInObject(d, "ssid", cJSON_CreateString(v));
-    cfg_result_t r = cfg_store_put(s, d, server, p, &bits);
+    cfg_result_t r = cfg_store_put(s, d, server ? CFG_BY_SERVER : CFG_BY_CONSOLE, p, &bits);
     cJSON_Delete(d); cJSON_Delete(p);
     return r;
 }
@@ -74,7 +74,7 @@ int main(void) {
         left = -1;
         memset(flash, 0xFF, sizeof flash);
         assert(!lfs_format(&fs, &conf) && !lfs_mount(&fs, &conf));
-        assert(cfg_store_load(&s, &io) == CFG_EMPTY && cfg_store_first(&s, cfg_rules_default("START", "test-pass-1")) == CFG_OK);
+        assert(cfg_store_load(&s, &io, NULL) == CFG_EMPTY && cfg_store_first(&s, cfg_rules_default("START", "test-pass-1")) == CFG_OK);
         for (int i = 0; i <= round; i++) assert(name(&s, "OTHER", false) == CFG_OK && name(&s, "OLD", false) == CFG_OK);    // both files, both ways round
         if (round == 1) assert(name(&s, "X", false) == CFG_OK && name(&s, "Y", false) == CFG_OK && name(&s, "OLD", false) == CFG_OK);
         if (op >= TRIAL_AGAIN) assert(name(&s, "T1", true) == CFG_OK && s.trial);
@@ -86,7 +86,7 @@ int main(void) {
             memcpy(flash, before, sizeof flash);
             left = -1;
             assert(!lfs_mount(&fs, &conf));
-            cfg_store_load(&s, &io);                // ends a trial: opened again below, before the cut is armed
+            cfg_store_load(&s, &io, NULL);                // ends a trial: opened again below, before the cut is armed
             if (op >= TRIAL_AGAIN) assert(name(&s, "T1", true) == CFG_OK && s.trial);
             left = k;
             uint32_t bits;
@@ -98,7 +98,7 @@ int main(void) {
             lfs_unmount(&fs);
             left = -1;
             assert(!lfs_mount(&fs, &conf));
-            cfg_loaded_t got = cfg_store_load(&s, &io);
+            cfg_loaded_t got = cfg_store_load(&s, &io, NULL);
             assert(got != CFG_EMPTY);
             const char *v = ssid(&s);
             bool ok = op == LOCAL ? !strcmp(v, "OLD") || !strcmp(v, "NEW") : op == CONFIRM ? !strcmp(v, "OLD") || !strcmp(v, "T1") : !strcmp(v, "OLD");
