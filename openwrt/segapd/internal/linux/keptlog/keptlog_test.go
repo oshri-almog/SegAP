@@ -196,6 +196,14 @@ func TestOnlyWithoutAJournalOnDisk(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(p.root, "run/log")); err != nil {
 		t.Fatal(err)
 	}
+	// segapd's user can't look into the folder in /run. (Here, where root tests, something else is in the way.)
+	p.put("/run/log/journal/0123456789abcdef0123456789abcdef", "")
+	if got := before(t, p.start(), ""); len(got) != 1 {
+		t.Errorf("the journal in /run can't be looked at, but it is there: %q", got)
+	}
+	if err := os.RemoveAll(filepath.Join(p.root, "run/log")); err != nil {
+		t.Fatal(err)
+	}
 	l = p.start()
 	p.say("something failed")
 	l.look(time.Now().Add(time.Hour))
