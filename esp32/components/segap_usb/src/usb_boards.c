@@ -25,6 +25,8 @@ _Static_assert((int)CON_JSON == SEGAP_ANSWER_JSON && (int)CON_OK == SEGAP_ANSWER
 #define OP_MS        120000         // a board is back about 15 s after a change; the longest wait
 #define SET_LAN      "config set {\"usb\":{\"mode\":\"lan\"}}"
 #define ANSWERED_MS  60000
+#define OWED_MS      30000          // a command that gave no answer in its time may still give it for that long
+#define TURN_MS      5000           // longest wait for the console itself
 #define HOLD_MS      90000          // segap_usb_hold(): the longest
 #define LEAVE_MS     20000          // a board that said it restarts is gone within a second or two
 #define UNPLUG_FIRST "The board is in flashing or safe mode: unplug it and plug it in again, then try again"
@@ -78,6 +80,7 @@ typedef struct {
     SemaphoreHandle_t talk;
     StreamBufferHandle_t ring;
     atomic_bool listening;
+    uint32_t owed_ms, owed_id;      // since then this device still owes an answer to a command (0 = none), and is listened to. Under `talk`
 } board_t;
 
 static board_t boards[BOARDS];
@@ -195,18 +198,19 @@ void board_printed(uint32_t id, const uint8_t *data, size_t n) {
 static void listen_begin(board_t *b) {
     char old[256];
     atomic_store(&b->listening, true);
-    // what is still coming in belongs to something older
-    for (int i = 0; i < 20 && xStreamBufferReceive(b->ring, old, sizeof old, pdMS_TO_TICKS(i ? 25 : 50)); i++) { }
+    // what is still coming in belongs to something older; at most a full ring
+    for (int i = 0; i < RING / (int)sizeof old && xStreamBufferReceive(b->ring, old, sizeof old, pdMS_TO_TICKS(i ? 25 : 50)); i++) { }
 }
 
 static con_result_t hear(board_t *b, uint32_t id, con_parser_t *p, uint32_t timeout_ms) {
     char *part = heap_caps_malloc(1024, MALLOC_CAP_SPIRAM);
     if (!part) return CON_NO_MEMORY;
     con_result_t r = CON_WAIT;
+    int quiet = 0;
     for (uint32_t t0 = usb_ms(); r == CON_WAIT && usb_ms() - t0 < timeout_ms;) {
         size_t n = xStreamBufferReceive(b->ring, part, 1024, pdMS_TO_TICKS(100));
-        if (n) r = con_feed(p, part, n);
-        else if (b->id != id) break;        // unplugged, or it restarts after its answer
+        if (n) { r = con_feed(p, part, n); quiet = 0; }
+        else if (b->id != id || (p->answered && ++quiet == 3)) break;       // unplugged, or it restarts after its answer; a text that is over
     }
     if (r == CON_WAIT) r = con_end(p);
     usb_wipe(part, 1024);
@@ -234,6 +238,21 @@ static esp_err_t outcome(con_result_t r, con_parser_t *p, bool gone, char **answ
     return segap_fail(why, ESP_ERR_TIMEOUT, "The board didn't answer on its USB console");
 }
 
+// The board runs one command after the other: what an older one still prints would be taken for this one's answer. False: not over yet.
+static bool owes_nothing(board_t *b, uint32_t id, uint32_t timeout_ms) {
+    uint32_t gone = b->owed_ms && b->owed_id == id ? usb_ms() - b->owed_ms : OWED_MS;
+    if (gone < OWED_MS) {
+        con_parser_t p;
+        con_begin(&p, CON_TEXT, "");
+        hear(b, id, &p, timeout_ms < OWED_MS - gone ? timeout_ms : OWED_MS - gone);
+        bool over = p.answered || usb_ms() - b->owed_ms >= OWED_MS;
+        con_free(&p);
+        if (!over) return false;
+    }
+    b->owed_ms = 0;
+    return true;
+}
+
 static esp_err_t talk(const char *serial, const char *line, con_kind_t kind, uint32_t timeout_ms, char **answer, segap_why_t *why) {
     *answer = NULL;
     if (!con_line_ok(line)) return segap_fail(why, ESP_ERR_INVALID_ARG, "A console command is one line of 1 to %d characters", CON_SEND_MAX);
@@ -244,7 +263,13 @@ static esp_err_t talk(const char *serial, const char *line, con_kind_t kind, uin
     give();
     if (!id) return segap_fail(why, ESP_ERR_NOT_FOUND, "This board isn't plugged in");
     if (!console || !b->ring) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "This device has no console");
-    if (xSemaphoreTake(b->talk, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) return segap_fail(why, ESP_ERR_INVALID_STATE, "The board's console is in use, try again");
+    uint32_t t0 = usb_ms(), turn = timeout_ms < TURN_MS ? timeout_ms : TURN_MS;
+    if (xSemaphoreTake(b->talk, pdMS_TO_TICKS(turn)) != pdTRUE) return segap_fail(why, ESP_ERR_INVALID_STATE, "The board's console is in use, try again");
+    t0 = usb_ms() - t0;
+    if (!owes_nothing(b, id, t0 < turn ? turn - t0 : 0)) {
+        xSemaphoreGive(b->talk);
+        return segap_fail(why, ESP_ERR_INVALID_STATE, "The board still works on the command before this one: try again in half a minute");
+    }
     con_parser_t p;
     con_begin(&p, kind, line);
     listen_begin(b);
@@ -252,7 +277,8 @@ static esp_err_t talk(const char *serial, const char *line, con_kind_t kind, uin
     if (e == ESP_OK) e = outcome(hear(b, id, &p, timeout_ms), &p, b->id != id, answer, why);
     else if (e == ESP_ERR_INVALID_STATE) segap_fail(why, e, "The board doesn't take input on its console");
     else segap_fail(why, e, e == ESP_ERR_NO_MEM ? "Not enough memory" : "The board was unplugged or restarted");
-    atomic_store(&b->listening, false);
+    if (kind == CON_TEXT && e == ESP_OK && !p.answered && strcmp(line, "log")) { b->owed_ms = stamp(); b->owed_id = id; }     // the log has no such line
+    atomic_store(&b->listening, b->owed_ms != 0);
     con_free(&p);
     xSemaphoreGive(b->talk);
     return e;

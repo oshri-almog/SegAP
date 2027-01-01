@@ -60,7 +60,7 @@ static struct {
     uint32_t wrong_at;
     int wrong, wrong_most, polls, sets;
 } rc;
-static uint32_t ids;
+static uint32_t ids, think = 60;        // ms until its console answers
 static struct { usb_fixed_t fixed; bool up; uint32_t up_ms; } nif[USB_NIFS];
 static esp_netif_t netifs[USB_NIFS];
 
@@ -106,6 +106,8 @@ static void answer(const char *line, char *out) {
         sprintf(out, "{\"sys\":{\"admin_user\":\"boss\"},\"usb\":{\"mode\":\"%s\",\"wan_admin\":true},\"wan\":{\"ifs\":{\"usb\":{\"dhcp\":false,\"ip\":\"%s\",\"gw\":\"%s\",\"mask\":\"255.255.255.0\",\"dns1\":\"1.1.1.1\",\"dns2\":\"8.8.8.8\"}}}}\r\n", rc.mode, a, g);
         return;
     }
+    if (!strncmp(line, "ping ", 5)) { strcpy(out, "[13] usb: something\r\nOK {\"sent\":4,\"received\":4}\r\n"); return; }
+    if (!strcmp(line, "log")) { strcpy(out, "[1] one\r\n[2] two\r\n"); return; }
     assert(!strncmp(line, "config set ", 11));
     if (rc.refuses) { strcpy(out, "ERR a change awaits its confirmation\r\n"); return; }
     cJSON *j = cJSON_Parse(line + 11);
@@ -127,7 +129,7 @@ esp_err_t usb_dev_say(uint32_t id, char *t, size_t n) {
         assert(t[0] == '\n' && t[n - 1] == '\n' && !rc.say_at);
         t[n - 1] = 0;
         answer(t + 1, rc.say);
-        rc.say_at = now_ms + 60;
+        rc.say_at = now_ms + think;
     }
     free(t);
     return e;
@@ -474,6 +476,49 @@ static void test_newer(void) {
     assert(uplink.up && look().state == SEGAP_BOARD_READY);
 }
 
+// Commands that take longer than somebody waits: their answer is never taken for that of the next one
+static esp_err_t say(const char *line, segap_answer_t kind, uint32_t ms, char **a) { segap_why_t why = { "" }; return segap_usb_console(SERIAL, line, kind, ms, a, &why); }
+static void test_late_answer(void) {
+    static const char set[] = "config set {\"sys\":{\"admin_pass\":\"test-pass-9\"}}";
+    char *a;
+    fresh();
+    run(20000);
+    uint32_t t0 = now_ms;
+    assert(say("ping 1.1.1.1 4", SEGAP_ANSWER_TEXT, 20000, &a) == ESP_OK && strstr(a, "OK {\"sent\":4") && now_ms - t0 < 1000);      // over when it is over
+    free(a);
+    think = 5000;
+    assert(say("ping 1.1.1.1 4", SEGAP_ANSWER_TEXT, 3000, &a) == ESP_OK && !a[0]);
+    free(a);
+    think = 60;
+    assert(say(set, SEGAP_ANSWER_OK, 4000, &a) == ESP_OK && !strcmp(a, "saved, rebooting") && !strcmp(rc.new_pass, "test-pass-9"));
+    free(a);
+    run(30000);
+    // it never comes: half a minute, then the console is free again
+    rc.mute = true;
+    assert(say("ping 1.1.1.1 4", SEGAP_ANSWER_TEXT, 1000, &a) == ESP_OK);
+    free(a);
+    rc.mute = false;
+    t0 = now_ms;
+    assert(say("status", SEGAP_ANSWER_JSON, 4000, &a) == ESP_ERR_INVALID_STATE && !a && now_ms - t0 <= 5000);
+    for (int i = 0; i < 2700; i++) world(10);
+    assert(say("status", SEGAP_ANSWER_JSON, 4000, &a) == ESP_OK);
+    free(a);
+    // the log has no last line: nothing is owed
+    assert(say("log", SEGAP_ANSWER_TEXT, 3000, &a) == ESP_OK && !strcmp(a, "[1] one\n[2] two\n"));
+    free(a);
+    t0 = now_ms;
+    assert(say("status", SEGAP_ANSWER_JSON, 4000, &a) == ESP_OK && now_ms - t0 < 500);
+    free(a);
+    // the board restarts: what it owed is gone with it
+    rc.mute = true;
+    assert(say("ping 1.1.1.1 4", SEGAP_ANSWER_TEXT, 1000, &a) == ESP_OK);
+    free(a);
+    rc.mute = false;
+    detach(); attach(true);
+    assert(say("status", SEGAP_ANSWER_JSON, 4000, &a) == ESP_OK);
+    free(a);
+}
+
 static void test_safe_mode(void) {
     fresh();                                    // its network works, its settings stay
     safe_mode = SEGAP_SAFE_1;
@@ -504,6 +549,7 @@ int main(void) {
     test_clash();
     test_passwords();
     test_newer();
+    test_late_answer();
     test_safe_mode();
     printf("longest silence of the task: %u s\n", (unsigned)(silent_most / 1000));
     assert(silent_most < 120000);               // it is restarted after 180
