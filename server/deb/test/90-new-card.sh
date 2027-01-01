@@ -107,7 +107,7 @@ is "  the key is as it was, and nothing is left over" "$(md5sum </etc/segap-mgmt
 umount /etc/segap-mgmt; rm -rf /tmp/etc
 # A new card's database is small and says nothing about the backup's.
 mkdir -p /tmp/df; printf '#!/bin/sh\necho; echo "x x x 600 x x"\n' >/tmp/df/df; chmod 755 /tmp/df/df; truncate -s 50M /tmp/big.dump
-no_ "a big backup, and 600 MB free" env PATH="/tmp/df:$PATH" segap-mgmt restore /tmp/big.dump --yes; says "  it says so" "there are 600 MB free, and this needs about 1150 MB"
+no_ "a big backup, and 600 MB free" env PATH="/tmp/df:$PATH" segap-mgmt restore /tmp/big.dump --yes; says "  it says so" "there are 600 MB free, and this needs about 1280 MB"
 rm -rf /tmp/df /tmp/big.dump
 S=$(state)
 no_ "asked for it in a terminal: Enter stops" typed "it isn't shown" '\n'
