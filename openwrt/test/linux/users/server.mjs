@@ -205,6 +205,7 @@ async function locked(seconds) {
   return { free };
 }
 const chpasswdRuns = () => waitFor("chpasswd", 5, () => sh("grep -qs chpasswd /proc/[0-9]*/comm", { may: true }).code === 0);
+const chpasswdGaveUp = () => waitFor("chpasswd's wait for the lock", 20, () => sh("grep -qs chpasswd /proc/[0-9]*/comm", { may: true }).code === 1);
 
 /** One request to the root helper, as segapd's web page and the USB console make it. */
 const helper = (action, params) => JSON.parse(sh(`perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => "/run/segap-root/helper.sock") or die $!;
@@ -321,9 +322,12 @@ async function test() {
   n = setsBy("server", "segapduser");
   files = await locked(25);
   const patient = (await ask({ segapduser: { mode: "generate" } })).segapduser.password;
-  await files.free;
+  await chpasswdRuns();
+  await chpasswdGaveUp(); // after 15 s. The server asks again every minute, which can be at once when the lock is free
   v = await view();
   check("the password still waits", v.users.segapduser.request?.state === "waiting", v.users.segapduser);
+  check("and the files are still locked", sh("test -e /tmp/held", { may: true }).code === 0);
+  await files.free;
   await until("it arrives when the server asks again", (x) => ours(x, "segapduser"), 120);
   check("Debian accepts it", right("segapduser", patient));
   check("set once", setsBy("server", "segapduser") === n + 1);

@@ -74,7 +74,7 @@ A test prints `PASS` and `FAIL` lines, and the last line of each says how it wen
 | `61-guard` | Changes that nobody confirms or that cost the Pi its connection; a cable that is pulled out |
 | `62-cut-applies` | The power goes at five moments of an apply |
 | `63-country` | A country without the channel of the Pi's own Wi-Fi is refused; another one is taken, and taken back |
-| `70-package` | `install.sh`, an upgrade, one that doesn't work, the power cut in two phases of an upgrade, removed, installed again, purged |
+| `70-package` | `install.sh`, an upgrade, one that doesn't work, the power cut in two phases of an upgrade, removed after a restart, installed again, purged |
 | `71-rescue` | Installed with apt from a file, with settings of the user's own around it; a timer that removes SegAP and restarts the Pi when nobody winds it up |
 | `80-page` | The web page in Chromium, from the setup code to the first network; every page, with pictures |
 | `81-page-changes` | Changes in the page: kept, taken back, cut off, made by two at once; passwords; logging out and in |

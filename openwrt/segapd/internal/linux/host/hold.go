@@ -2,6 +2,7 @@ package host
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -25,14 +26,18 @@ const (
 	// blockedNote names the radios that were switched off (rfkill) when SegAP got them. The file is in /etc, so this is
 	// still known after a reboot.
 	blockedNote = "# was switched off: "
+	// ipv6Note has accept_ra and addr_gen_mode of each radio from before ("<MAC>=0,1"). NetworkManager sets both when it first
+	// sees a radio, but not on one that it gets later, as after a start of the system with the file there.
+	ipv6Note = "# IPv6 before: "
 
+	procIPv6  = "/proc/sys/net/ipv6/conf/"
 	sysPhys   = "/sys/class/ieee80211"
 	sysRfkill = "/sys/class/rfkill"
 )
 
-// held is what one of the two files holds: MACs or serials, those that needed the command, and those that were
-// switched off.
-type held struct{ ids, forced, blocked []string }
+// held is what one of the two files holds: MACs or serials, those that needed the command, those that were switched off,
+// and the radios' IPv6 settings from before.
+type held struct{ ids, forced, blocked, ipv6 []string }
 
 func readHeld(s system.System, path string) (held, error) {
 	var h held
@@ -50,6 +55,9 @@ func readHeld(s system.System, path string) (held, error) {
 		if v, ok := strings.CutPrefix(line, blockedNote); ok {
 			h.blocked = strings.Fields(v)
 		}
+		if v, ok := strings.CutPrefix(line, ipv6Note); ok {
+			h.ipv6 = strings.Fields(v)
+		}
 	}
 	return h, nil
 }
@@ -62,6 +70,9 @@ func (h held) header(what string) string {
 	}
 	if len(h.blocked) > 0 {
 		out += blockedNote + strings.Join(h.blocked, " ") + "\n"
+	}
+	if len(h.ipv6) > 0 {
+		out += ipv6Note + strings.Join(h.ipv6, " ") + "\n"
 	}
 	return out
 }
@@ -112,9 +123,13 @@ func HoldRadio(s system.System, permMAC string, hold bool) error {
 	if err != nil {
 		return err
 	}
-	next := held{ids: with(old.ids, mac, hold), forced: old.forced, blocked: old.blocked}
+	next := held{ids: with(old.ids, mac, hold), forced: old.forced, blocked: old.blocked, ipv6: old.ipv6}
 	k := radioKind(s)
 	if hold {
+		if !contains(old.ids, mac) {
+			next.ipv6 = append(without(old.ipv6, mac), ipv6Of(s, mac)...)
+			sort.Strings(next.ipv6)
+		}
 		if len(switches["1"]) > 0 {
 			next.blocked = with(old.blocked, mac, true)
 		}
@@ -122,8 +137,13 @@ func HoldRadio(s system.System, permMAC string, hold bool) error {
 		k.after = func(u *undo) error { return flip(s, u, switches["1"], "1", "0") }
 	} else {
 		next.forced, next.blocked = with(old.forced, mac, false), with(old.blocked, mac, false)
-		if contains(old.blocked, mac) {
-			k.before = func(u *undo) error { return flip(s, u, switches["0"], "0", "1") }
+		next.ipv6 = without(old.ipv6, mac)
+		k.before = func(u *undo) error {
+			ipv6Back(s, u, old.ipv6, mac) // first: once NetworkManager has the radio these are its own
+			if contains(old.blocked, mac) {
+				return flip(s, u, switches["0"], "0", "1")
+			}
+			return nil
 		}
 	}
 	return networkdRadio(s, next.ids, func() error { return switchHeld(s, k, old, next) })
@@ -173,6 +193,57 @@ func flip(s system.System, u *undo, files []string, from, to string) error {
 		}
 	}
 	return nil
+}
+
+var (
+	ipv6Names = [2]string{"accept_ra", "addr_gen_mode"}
+	ipv6RE    = regexp.MustCompile(`^([0-9a-f:]{17})=(\d),(\d)$`)
+)
+
+// ipv6Of is the note about the radio with the permanent MAC mac: none when it isn't there, or has no IPv6.
+func ipv6Of(s system.System, mac string) []string {
+	devs, _ := radioDevs(s, mac)
+	for _, dev := range devs {
+		a, _ := readTrim(s, procIPv6+dev+"/"+ipv6Names[0])
+		b, _ := readTrim(s, procIPv6+dev+"/"+ipv6Names[1])
+		if note := mac + "=" + a + "," + b; ipv6RE.MatchString(note) {
+			return []string{note}
+		}
+	}
+	return nil
+}
+
+func without(notes []string, mac string) []string {
+	var out []string
+	for _, n := range notes {
+		if !strings.HasPrefix(n, mac+"=") {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// ipv6Back puts a radio's two settings back as the note says. A radio is given back also when that doesn't work: without a
+// connection they do nothing, and NetworkManager sets both for each connection it makes.
+func ipv6Back(s system.System, u *undo, notes []string, mac string) {
+	for _, n := range notes {
+		m := ipv6RE.FindStringSubmatch(n)
+		if m == nil || m[1] != mac {
+			continue
+		}
+		devs, _ := radioDevs(s, mac)
+		for _, dev := range devs {
+			for i, name := range ipv6Names {
+				file := procIPv6 + dev + "/" + name
+				is, err := readTrim(s, file)
+				if err != nil || is == m[2+i] {
+					continue
+				}
+				u.add(func() error { return s.WriteFile(file, []byte(is)) })
+				_ = s.WriteFile(file, []byte(m[2+i]))
+			}
+		}
+	}
 }
 
 func radioKind(s system.System) heldKind {
