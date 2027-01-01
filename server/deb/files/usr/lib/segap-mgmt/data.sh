@@ -71,6 +71,15 @@ check_dump() {
 	die "the data needs TimescaleDB $1, and this board's package, $here, doesn't contain that old one any more. Nothing was changed. Get the older package, then try again (in between the server here can't run): sudo apt update && sudo apt install --allow-downgrades 'timescaledb-2-postgresql-17=$1~*' 'timescaledb-2-loader-postgresql-17=$1~*'"
 }
 
+# not_full: ends the loading when the card is almost full. PostgreSQL would stop, and not start again without space.
+not_full() {
+	while sleep 1 && kill -0 $$ 2>/dev/null; do
+		[ "$(df -Pm /var/lib/postgresql | awk 'NR == 2 { print $4 }')" -ge 150 ] && continue
+		echo "The card is almost full: the loading ends here."
+		sql postgres postgres "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'segap_new'" >/dev/null
+	done
+}
+
 # load <timescaledb version>: $WORK/segap.dump into the new database segap_new, after check_dump
 load() {
 	# The extensions are made here, in this board's versions. The Docker image has one more, which the server doesn't use.
@@ -98,7 +107,12 @@ load() {
 		"grant usage, select, update on sequence $sequences to segap" \
 		"select public.timescaledb_pre_restore()" >/dev/null || return 1
 	swap segap_setup segap_new || return 1
-	pg $ACCOUNT pg_restore --no-owner --no-privileges --exit-on-error -d segap_new -L /dev/fd/3 <$WORK/segap.dump 3<$WORK/list || return 1
+	not_full >&2 9>&- & # without the lock of only_one: it may live a moment longer
+	watch=$!
+	pg $ACCOUNT pg_restore --no-owner --no-privileges --exit-on-error -d segap_new -L /dev/fd/3 <$WORK/segap.dump 3<$WORK/list
+	loaded=$?
+	kill $watch
+	[ $loaded = 0 ] || return 1
 	sql postgres segap_new "revoke create on schema _timescaledb_internal from segap" \
 		"revoke insert, update on $tables, public.spatial_ref_sys from segap" \
 		"revoke usage, select, update on sequence $sequences from segap" \
