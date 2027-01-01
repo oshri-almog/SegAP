@@ -20,6 +20,25 @@ into `dist/pi`.
 
 A release has the tag `linux-v<version>` and the files of `dist/pi`. The upgrade and `install.sh` need these names.
 
+## CI and a release
+
+`.github/workflows/linux.yml` runs the steps of `../../test/linux/ci.sh` on every push and pull request that touches the Linux
+edition; each also runs on any computer with Docker. A release:
+
+1. In `master`: the version in `../VERSION` (the routers' packages have the same), the notes in `RELEASE-NOTES.md`, and in `linux.yml` the newest images: the
+   package contains the library of the Go version that builds it.
+2. `git tag linux-v<version>` on a commit of `master`, and push the tag.
+3. The workflow makes a **draft** of a pre-release with the package, `install.sh` and `SHA256SUMS`. Nobody else sees it, and neither do `install.sh` and the
+   upgrade, until the repository's owner publishes it. An existing release or draft of that tag is never changed.
+
+## Licences
+
+The package has `/usr/share/doc/segap/copyright` (`debian/copyright`) and `licences.txt`, which the build makes from what is really in it
+(`../../segapd/cmd/pi-licences`): SegAP's own licence, once the repository has one; Go's library; the npm packages of which the page contains something
+(`server/pi-web/bundle/licences.ts`); the Linux kernel's files. The build fails for a part whose licence it doesn't know, for a file that
+says something else than `debian/copyright`, and when the repository gets a licence file that `debian/copyright` doesn't name yet. `licences/` has the
+texts that the parts only name.
+
 ## What is where
 
 | Here | What |
@@ -28,6 +47,8 @@ A release has the tag `linux-v<version>` and the files of `dist/pi`. The upgrade
 | `root/files/` | The same for the Linux account and the root helper. Any folder `<part>/files` here is taken along; two parts can't have the same file |
 | `heat/`, `rtw88-sdio/`, `rtw88-usb/`, `usbport/` | More such parts, each with its README: heat protection, the repaired drivers for a built-in Wi-Fi chip and for USB adapters, the board's own USB port |
 | `debian/` | `control.in`, `copyright` and the scripts that dpkg runs |
+| `licences/` | The texts of the GPL 2 and the Apache licence, for `licences.txt` |
+| `RELEASE-NOTES.md` | The text of a release; `@VERSION@` is filled in |
 | `install.sh` | The installer for `sudo sh` |
 | `../../segapd/build-pi.sh` | Builds it |
 | `../../segapd/internal/linux/debup` | The upgrade: `debup.go` in segapd, `run.sh` in a unit of its own |
