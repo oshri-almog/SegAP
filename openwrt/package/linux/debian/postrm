@@ -47,8 +47,12 @@ give_back() {
 	fi
 }
 
-# lock_back: iptables' lock file, which segapduser could read (tmpfiles.d/segap.conf).
-lock_back() { [ ! -f /run/xtables.lock ] || { chown root:root /run/xtables.lock && chmod 600 /run/xtables.lock; } || :; }
+# lock_back: iptables' lock file, which segapduser could read (tmpfiles.d/segap.conf). Any iptables makes it anew. While one holds
+# it, it stays, but for root only.
+lock_back() {
+	[ -f /run/xtables.lock ] || return 0
+	flock -n /run/xtables.lock rm -f /run/xtables.lock || { chown root:root /run/xtables.lock && chmod 600 /run/xtables.lock; } || :
+}
 
 case "$1" in
 remove)

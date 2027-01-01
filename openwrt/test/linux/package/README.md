@@ -6,7 +6,7 @@ packages in `segapd/dist/pi-test`:
 ```sh
 cd openwrt
 sh test/linux/package/packages.sh       # needs git, too: one of the packages is an older one
-docker run --rm --cap-add NET_ADMIN -v "$PWD:/src" debian:trixie bash /src/test/linux/package/package.sh
+docker run --rm --cap-add NET_ADMIN --cap-add SYS_PTRACE -v "$PWD:/src" debian:trixie bash /src/test/linux/package/package.sh
 ```
 
 | Script | What it shows | systemd |
@@ -20,7 +20,7 @@ docker run --rm --cap-add NET_ADMIN -v "$PWD:/src" debian:trixie bash /src/test/
 `systemd.sh` makes systemd the container's first process and writes to `segapd/dist/pi-test/systemd.log`:
 
 ```sh
-docker run --rm --cgroupns=private --cap-add SYS_ADMIN --cap-add NET_ADMIN --security-opt apparmor=unconfined \
+docker run --rm --cgroupns=private --cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_PTRACE --security-opt apparmor=unconfined \
   --security-opt writable-cgroups=true --tmpfs /run -v "$PWD:/src" debian:trixie bash /src/test/linux/package/systemd.sh
 ```
 
@@ -28,5 +28,8 @@ docker run --rm --cgroupns=private --cap-add SYS_ADMIN --cap-add NET_ADMIN --sec
 
 Not shown by any of them: a real restart of a device, files lost in a real power cut, a radio, a real USB device port (its
 `/sys` is made up).
+
+(`SYS_PTRACE`: root on a real device may look at the processes of other users, such as `segapduser`'s segapd. In a container it may
+not without that, and the scripts would take it for dead.)
 
 On Git Bash put `MSYS_NO_PATHCONV=1` before `docker`.
