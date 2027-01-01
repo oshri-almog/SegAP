@@ -20,6 +20,10 @@ ExecStart=/usr/sbin/tailscaled --tun=userspace-networking --port=0 --no-logs-no-
 	--statedir=/var/lib/segap-mgmt/tailscale --socket=/run/segap-mgmt-tailscale/tailscaled.sock
 StateDirectory=segap-mgmt/tailscale
 StateDirectoryMode=0700
+# Without a network interface tailscaled passes every connection to this machine's Tailscale address on to the same port of
+# 127.0.0.1. So nothing of the server is there (it has 127.0.0.77, where only the page's port 443 leads), and with this
+# the other programs on the board's 127.0.0.1 are out of reach, too.
+IPAddressDeny=127.0.0.1 ::1
 # tailscaled gives every user of the board access to its socket: this folder doesn't.
 RuntimeDirectory=segap-mgmt-tailscale
 RuntimeDirectoryMode=0700

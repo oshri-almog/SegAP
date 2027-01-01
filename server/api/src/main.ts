@@ -20,7 +20,7 @@ import { buildLocalConsole, localConsoleAddress, writeConsoleCode } from "./loca
 import { migrate } from "./migrate.js";
 import { onAudit } from "./audit.js";
 import { buildPublicEnroll } from "./publicEnroll.js";
-import { FUNNEL_BACKEND_PORT } from "./tailscale/funnel.js";
+import { FUNNEL_BACKEND_PORT, LOOPBACK } from "./tailscale/funnel.js";
 import { secureStoredConfigs } from "./services/configs.js";
 import { applyRetention, getSettings } from "./services/settings.js";
 import { tidyMachines } from "./services/machines.js";
@@ -172,21 +172,22 @@ async function main() {
 
 /**
  * The public enrollment listener (publicEnroll.ts) on 127.0.0.1:8082 (FUNNEL_BACKEND_PORT, fixed: tshelper points the
- * Funnel there): what Tailscale Funnel reaches while public enrollment is on (it answers 404 while it is off). A
- * failure is logged, never fatal.
+ * Funnel there; with the package on MGMT_HOST, see tailscale/funnel.ts backendHost): what Tailscale Funnel reaches while
+ * public enrollment is on (it answers 404 while it is off). A failure is logged, never fatal.
  */
 async function startPublicEnroll(ctx: Ctx): Promise<FastifyInstance | null> {
   const port = FUNNEL_BACKEND_PORT;
+  const host = ctx.cfg.install === "deb" ? ctx.cfg.host : LOOPBACK;
   let app: FastifyInstance | null = null;
   try {
     app = await buildPublicEnroll(ctx);
-    await app.listen({ host: "127.0.0.1", port });
+    await app.listen({ host, port });
   } catch (err) {
-    ctx.log.error({ err }, `Public enrollment off: it could not listen on 127.0.0.1:${port}`);
+    ctx.log.error({ err }, `Public enrollment off: it could not listen on ${host}:${port}`);
     await app?.close().catch(() => {});
     return null;
   }
-  ctx.log.info(`Public enrollment listener on 127.0.0.1:${port} (published through Tailscale Funnel only when turned on in Admin -> Tailscale)`);
+  ctx.log.info(`Public enrollment listener on ${host}:${port} (published through Tailscale Funnel only when turned on in Admin -> Tailscale)`);
   return app;
 }
 

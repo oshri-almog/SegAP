@@ -13,6 +13,7 @@ yes_ "both units run" until_ 20 sh -c "systemctl is-active segap-mgmt-tailscaled
 yes_ "it answers the server's user" until_ 20 as $U tailscale $TS status --json
 p=$(prop MainPID segap-mgmt-tailscaled.service)
 is "user, rights, none to be had" "$(ps -o user:20= -p "$p" | tr -d ' ') $(sed -n 's/^CapEff:\t//p; s/^CapBnd:\t//p; s/^NoNewPrivs:\t//p' "/proc/$p/status" | tr '\n' ' ')" "$U 0000000000000000 0000000000000000 1 "
+is "it can't reach the other programs on 127.0.0.1" "$(prop IPAddressDeny segap-mgmt-tailscaled.service | xargs -n 1 | sort | xargs)" "127.0.0.1/32 ::1/128"
 is "no network interface of its own" "$(ip -br link | grep -c tailscale)" 0
 for who in segapduser nobody; do
 	no_ "$who can't reach its socket" as $who tailscale $TS status --json
@@ -22,6 +23,9 @@ done
 yes_ "the server's user may change it" as $U tailscale $TS set --hostname=made-up-name
 is "the server sees it" "$(until_ 30 sh -c "/usr/lib/segap-mgmt/ctl status </dev/null | grep -q NeedsLogin"; ctl status </dev/null | json details.tailscale.state)" NeedsLogin
 segap-mgmt status | sed 's/^/     /'
+cp /etc/resolv.conf /tmp/resolv; echo "nameserver 127.0.0.1" >/etc/resolv.conf
+no_ "setup on a board with a DNS server on 127.0.0.1" segap-mgmt setup </dev/null; says "  it says what to do" "sudo systemctl edit segap-mgmt-tailscaled.service"
+cat /tmp/resolv >/etc/resolv.conf
 (timeout -s INT 25 segap-mgmt setup --name made-up-name </dev/null >/tmp/setup 2>&1); sed -E 's#(login\.tailscale\.com/a/).*#\1...#; s/^/     /' /tmp/setup
 has "setup shows a login link" "$(cat /tmp/setup)" "https://login.tailscale.com/a/"
 pkill -f 'bin/tailscale --socket'; sleep 1

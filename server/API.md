@@ -54,7 +54,7 @@ and accepted as ISO strings or epoch ms in queries. The zod schemas in `server/s
 ## Setup and session
 | Method, path | Role | Body → response |
 |---|---|---|
-| GET `/setup/status` | – | → `{ needsSetup }`; on the local console `{ needsSetup, console: "local" }` |
+| GET `/setup/status` | – | → `{ needsSetup }`; on the local console `{ needsSetup, console: "local" }`. A server from the Debian package adds `install: "deb"` to both (the commands in the page's texts follow it); in Docker there is no such field |
 | POST `/setup` | – | `{ token, username, password, displayName }` → `{ user }` (only while no user exists; logs in) |
 | POST `/auth/login` | – | `{ username, password }` → `{ user }` |
 | POST `/auth/logout` | V | → `{}` |
