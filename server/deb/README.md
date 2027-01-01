@@ -42,7 +42,7 @@ made when less than the size of the last one and 100 MB are free: the database o
 
 A restore loads the backup beside the present data, tries every stored password with the key, and changes over. If the
 server doesn't answer then, it goes back. If the power fails in between, `status` says so, and `restore --keep` or
-`restore --back` decides. What comes out of a dump never runs as PostgreSQL's superuser.
+`restore --back` decides. An import that was cut off goes back with `restore --back`, and is then run again. What comes out of a dump never runs as PostgreSQL's superuser.
 
 ## Upgrade, remove
 

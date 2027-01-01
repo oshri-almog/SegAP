@@ -92,13 +92,25 @@ is "  it is: keys, settings, databases" "$(was)" "$R"
 yes_ "  the rehearsal is back behind its fence" test -e /etc/systemd/system/segap-mgmt.service.d/rehearsal.conf
 no_ "  and has no Tailscale" pgrep tailscaled
 yes_ "  the file is still there" test -e $M.tar
+segap-mgmt import $M.tar --yes >/tmp/cut 2>&1 &
+until_ 300 eval 'databases | grep -q segap_old'; pkill -9 -f 'sbin/segap-mgmt import'; sleep 4
+has "cut off while the imported server is tried: status says so" "$(segap-mgmt status)" "one isn't finished, or an import"
+no_ "  another import waits" segap-mgmt import $M.tar --yes; says "  it says what to do" "sudo segap-mgmt restore --back"
+no_ "  keeping it isn't a way: the Tailscale login is missing" segap-mgmt restore --keep --yes
+yes_ "  back" segap-mgmt restore --back --yes
+is "  keys, settings, databases" "$(was)" "$R"
+yes_ "  the rehearsal is behind its fence" test -e /etc/systemd/system/segap-mgmt.service.d/rehearsal.conf
+no_ "  and has no Tailscale" pgrep tailscaled
+is "  nothing is left over" "$(ls -d /etc/segap-mgmt/*.before /etc/segap-mgmt/*.import /etc/segap-mgmt/importing /etc/segap-mgmt/moved 2>/dev/null)" ""
+echo again >/etc/segap-mgmt/importing
+no_ "cut off after that: there is no way back" segap-mgmt restore --back --yes; says "  it says what to do" "sudo segap-mgmt import FILE"
 yes_ "from standard input" sh -c "segap-mgmt import - --yes <$M.tar"; sed 's/^/     /' /tmp/out
 is "  address, name, cookies" "$(sed -n 's/^MGMT_PUBLIC_URL=//p; s/^MGMT_SERVER_NAME=//p; s/^MGMT_SECURE_COOKIES=//p' /etc/segap-mgmt/server.env | tr '\n' ' ')" "https://old-server.example.ts.net Old server true "
 no_ "  the fence is gone" ls /etc/systemd/system/segap-mgmt.service.d/rehearsal.conf
 is "  the Tailscale state is there, for its user only" "$(stat -c '%a %U' /var/lib/segap-mgmt/tailscale/tailscaled.state) $(grep -c made-up /var/lib/segap-mgmt/tailscale/tailscaled.state /var/lib/segap-mgmt/tailscale/tailscaled.state.before-import 2>/dev/null | head -n 1 | cut -d: -f2)" "600 $U 1"
 yes_ "  its Tailscale runs" until_ 30 pgrep tailscaled
 is "  data" "$(db 'select count(*) from sites') $(databases)" "$OLDSITES postgres segap"
-is "  nothing is left over" "$(ls -d /var/lib/segap-mgmt/work /etc/segap-mgmt/*.before /etc/segap-mgmt/*.import 2>/dev/null)" ""
+is "  nothing is left over" "$(ls -d /var/lib/segap-mgmt/work /etc/segap-mgmt/*.before /etc/segap-mgmt/*.import /etc/segap-mgmt/importing 2>/dev/null)" ""
 yes_ "  a backup of it" segap-mgmt backup
 segap-mgmt stop >/dev/null
 sleep 1

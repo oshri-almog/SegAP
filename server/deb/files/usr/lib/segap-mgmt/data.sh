@@ -123,7 +123,21 @@ as_it_was() {
 	fi
 }
 
+# An import that runs has a note, which a power cut leaves: "undo" and what was there before as long as it can be taken back,
+# then "again": the data stays, and only the same import once more brings what is still missing (the Tailscale login).
+IMPORTING=$ETC/importing
+again() { grep -qsx again $IMPORTING; }
 unfinished() {
+	if again; then
+		say "An import was cut off near its end: the data is here, but maybe not the server's Tailscale login."
+		say "  Import the same file once more:  sudo segap-mgmt import FILE"
+		say "  Or leave it as it is:            sudo segap-mgmt restore --keep"
+		return
+	elif [ -e $IMPORTING ]; then
+		say "An import was cut off. Go back to what was here before, then import the file once more:"
+		say "  sudo segap-mgmt restore --back"
+		return
+	fi
 	say "A restore was cut off. The server has the restored data now, and the data from before is still there, too."
 	say "  Keep the restored data and delete the other:  sudo segap-mgmt restore --keep"
 	say "  Go back to the data from before:              sudo segap-mgmt restore --back"
@@ -143,15 +157,28 @@ cmd_restore() {
 	begin_change
 	case "$file" in
 	--keep | --back)
-		has_database segap_old || die "there is no earlier database: nothing is left to decide"
+		swapped=''
+		! has_database segap_old || swapped=1
+		if [ -e $IMPORTING ]; then
+			[ "$file" = "$(again && echo --keep || echo --back)" ] || { unfinished; exit 1; }
+		else
+			[ -n "$swapped" ] || die "there is no earlier database: nothing is left to decide"
+		fi
 		ask "$([ "$file" = --keep ] && echo "This deletes the data from before the restore." || echo "This deletes the restored data.")"
-		if [ "$file" = --keep ]; then drop segap_old; else back; fi
+		if [ "$file" = --keep ]; then
+			drop segap_old
+			rm -f /etc/segap-mgmt/*.before /etc/segap-mgmt/importing
+		elif [ -e $IMPORTING ]; then
+			import_back
+		else
+			back
+		fi
 		as_it_was
 		say "Done."
 		return
 		;;
 	esac
-	if has_database segap_old; then
+	if has_database segap_old || [ -e $IMPORTING ]; then
 		unfinished
 		exit 1
 	fi
@@ -270,6 +297,18 @@ fence_works() {
 		/usr/bin/node $LIB/tool.mjs fence </dev/null >/dev/null 2>&1
 }
 
+# import_back: the board as it was before the import. The keys in between fit both servers' data.
+import_back() {
+	before=$(cat $IMPORTING)
+	server_off
+	case "$before" in *fence*) fence_on ;; esac
+	[ -z "$swapped" ] || back # without asking the database, which may be what fails
+	for f in secret.env server.env; do [ ! -e $ETC/$f.before ] || mv $ETC/$f.before $ETC/$f; done
+	case "$before" in *moved*) ;; *) rm -f /etc/segap-mgmt/moved ;; esac
+	case "$before" in *fence*) ;; *) fence_off ;; esac
+	case "$before" in *again*) echo again | put_file $IMPORTING 644 root ;; *) rm -f /etc/segap-mgmt/importing ;; esac
+}
+
 cmd_import() {
 	file=''
 	while [ $# -gt 0 ]; do
@@ -283,7 +322,9 @@ cmd_import() {
 	done
 	[ -n "$file" ] || die "which file? sudo segap-mgmt import FILE (export.sh on the old server's computer makes it)"
 	begin_change
-	if has_database segap_old; then
+	if again; then
+		drop segap_old
+	elif has_database segap_old || [ -e $IMPORTING ]; then
 		unfinished
 		exit 1
 	fi
@@ -338,28 +379,26 @@ cmd_import() {
 	say "  every stored password can be read: $secrets"
 
 	say "Changing over ..."
-	had_fence='' had_moved='' swapped=''
-	! rehearsal || had_fence=1
-	[ ! -e $ETC/moved ] || had_moved=1
+	swapped='' note=undo
+	! rehearsal || note="$note fence"
+	[ ! -e $ETC/moved ] || note="$note moved"
+	! again || note="$note again"
 	trap '' INT TERM HUP
 	server_off
 	cp -p $ETC/secret.env $ETC/secret.env.before
 	cp -p $ETC/server.env $ETC/server.env.before
+	echo "$note" | put_file $IMPORTING 644 root
 	mv $ETC/secret.env.import $ETC/secret.env
 	[ "$KIND" = final ] || fence_on
 	if changeover && swapped=1 && { [ "$KIND" = rehearsal ] || take_over_settings; } && try_server; then
 		:
 	else
 		say "The server doesn't answer with that data. Going back ..."
-		[ -z "$had_fence" ] || fence_on
-		[ -z "$swapped" ] || back # without asking the database, which may be what fails
-		mv $ETC/secret.env.before $ETC/secret.env
-		mv $ETC/server.env.before $ETC/server.env
-		[ -n "$had_moved" ] || rm -f /etc/segap-mgmt/moved
-		[ -n "$had_fence" ] || fence_off
+		import_back
 		as_it_was
 		die "the import failed, and the board is as it was. Why: sudo journalctl -u segap-mgmt"
 	fi
+	echo again | put_file $IMPORTING 644 root
 	drop segap_old
 	rm -f /etc/segap-mgmt/secret.env.before /etc/segap-mgmt/server.env.before
 	if [ "$KIND" = final ]; then
@@ -371,6 +410,7 @@ cmd_import() {
 	fi
 	WAS=active
 	systemctl enable --quiet $TARGET
+	rm -f /etc/segap-mgmt/importing
 	as_it_was
 	if [ "$file" != - ]; then
 		rm -f "$file" && say "The file with the keys is deleted: $file"

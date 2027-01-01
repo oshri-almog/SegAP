@@ -81,6 +81,7 @@ facts() {
 	kept=false
 	database=$(on $PGUNIT)
 	[ "$database" != active ] || ! has_database segap_old 2>/dev/null || kept=true
+	[ ! -e $IMPORTING ] || kept=true
 	tool facts "version=$(dpkg-query -W -f '${Version}' segap-mgmt 2>/dev/null)" "server=$(on segap-mgmt.service)" \
 		"database=$database" "tailscale=$(on segap-mgmt-tailscaled.service)" \
 		"enabled=$(systemctl is-enabled --quiet $TARGET && echo true || echo false)" \
