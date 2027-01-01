@@ -109,6 +109,12 @@ interface SimArm {
   delivered: number;
 }
 
+/** What a simulated device answers a request with. */
+export interface OpAnswer {
+  ok?: J;
+  err?: { code: string; message: string; details?: unknown };
+}
+
 /** Paths a relaying agent refuses unless the server marks the call dangerous (MGMT.md §11). */
 const DANGEROUS = ["/api/factory", "/api/usb/flashmode", "/api/mgmt/unpair"];
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -225,7 +231,7 @@ export class SimAgent {
   private timer: NodeJS.Timeout | null = null;
   private t0 = Date.now();
   private seed = 42;
-  private boardConfigs: Record<string, J> = {
+  protected boardConfigs: Record<string, J> = {
     "0E5EA100DD60": { sys: { hostname: "halow-router-dd60", admin_user: "admin", admin_pass: "", remote_admin: false },
       halow: { mode: "ap", ssid: "halow-lab", pass: "halow-secret", channel: 28, bases: [] }, wifi: { mode: "off", ap_pass: "wifi-ap-pass" } },
     "remote": { sys: { hostname: "halow-router-ddc4", admin_user: "admin", admin_pass: "", remote_admin: true },
@@ -251,7 +257,7 @@ export class SimAgent {
   /** The hostnames ts.authkey asked for. */
   tsHostnames: { group: string; hostname: string }[] = [];
   /** Answers an op before the built-in handlers (tests): {ok: data} or {err: {code, message}}; null: not handled. */
-  opHook: ((op: string, args: J) => { ok?: J; err?: { code: string; message: string } } | null) | null = null;
+  opHook: ((op: string, args: J) => OpAnswer | null) | null = null;
 
   /** 1.9 boards (`fw` 1.9+): their signed management, by board key ("0E5EA100DD60" on USB, "remote", "sta2"…). */
   units: Record<string, MgmtUnit> = {};
@@ -635,6 +641,11 @@ export class SimAgent {
       }
       if (this.meshMode(key)) h["mesh"] = this.meshStatusOf(key);
     }
+    return this.with19(key, st, now);
+  }
+
+  /** [st] with what board [key]'s signed management (HaLowRouter 1.9) adds. */
+  protected with19(key: string, st: J, now: number): J {
     const u = this.units[key];
     if (!u) return st;
     // HaLowRouter 1.9: its firmware, uptime since its own boot, signed management and what waits for a confirm
@@ -886,12 +897,22 @@ export class SimAgent {
     this.send({ t: "res", id, ok: false, error: { code, message, details } });
   }
 
+  /** What a special kind of device answers itself (esp32.ts); null: as below. */
+  protected answer(_op: string, _args: J): OpAnswer | null {
+    return null;
+  }
+
+  /** GET /api/clients of board [key]. */
+  protected clientsOf(_key: string): J {
+    return this.boardClients();
+  }
+
   private async onReq(m: J) {
     const id = m["id"];
     const args = (m["args"] ?? {}) as J;
     try {
-      const hooked = this.opHook?.(String(m["op"]), args);
-      if (hooked?.err) return this.err(id, hooked.err.code, hooked.err.message);
+      const hooked = this.opHook?.(String(m["op"]), args) ?? this.answer(String(m["op"]), args);
+      if (hooked?.err) return this.err(id, hooked.err.code, hooked.err.message, hooked.err.details);
       if (hooked) return this.ok(id, hooked.ok ?? {});
       switch (m["op"]) {
         case "config.get":
@@ -1034,7 +1055,7 @@ export class SimAgent {
   }
 
   /** Which simulated board a node.http call is for: "0E5EA100DD60" (the USB board), "remote", or null. */
-  private boardKey(a: J): string | null {
+  protected boardKey(a: J): string | null {
     const target = (a["target"] ?? {}) as { serial?: string; ip?: string };
     if (target.serial === "0E5EA100DD60") return "0E5EA100DD60";
     if (!target.ip) return null;
@@ -1081,7 +1102,7 @@ export class SimAgent {
     const key = this.boardKey(args);
     if (key && this.unreachable.has(key)) return { err: { code: "unavailable", message: "the board does not answer" } };
     if (key && this.units[key]?.down) return { err: { code: "unavailable", message: "the board does not answer (restarting)" } };
-    if (key && key !== "0E5EA100DD60" && !this.associated(key)) return { err: { code: "timeout", message: "no answer (not on the AP's network)" } };
+    if (key && !this.units[key]?.opts.usb && key !== "0E5EA100DD60" && !this.associated(key)) return { err: { code: "timeout", message: "no answer (not on the AP's network)" } };
     return { ok: this.nodeHttp(args) };
   }
 
@@ -1453,7 +1474,7 @@ export class SimAgent {
     const path = String(a["path"]);
     const json = (o: unknown, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(o) });
     if (path === "/api/status") return json(this.boardStatus(which));
-    if (path === "/api/clients") return json(this.boardClients());
+    if (path === "/api/clients") return json(this.clientsOf(key));
     if (path === "/api/config" && a["method"] === "GET") {
       const c = structuredClone(this.boardConfigs[key]!) as J;
       (c["sys"] as J)["admin_pass"] = "";

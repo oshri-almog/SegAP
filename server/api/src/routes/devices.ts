@@ -139,7 +139,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     const q = (req.query ?? {}) as Record<string, unknown>;
     const removeTailnet = q["removeTailnet"] === "1" || q["removeTailnet"] === "true";
     const d = await mustExist(id);
-    const knows = { logins: await loginsHeldBy(ctx.db, id), networks: await networksOf(id) };
+    const knows = { logins: await loginsHeldBy(ctx.db, id), ...(await passwordsIn(id)) };
     await exec(ctx.db, "UPDATE devices SET deleted_at = now(), token_hash = NULL, online = false WHERE id = $1", [id]);
     await exec(ctx.db, "UPDATE nodes SET via_device_id = NULL, via_serial = NULL WHERE via_device_id = $1", [id]);
     ctx.agents.kick(id);
@@ -171,12 +171,17 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     return { ...knows, tailnet };
   });
 
-  /** The names of the Wi-Fi networks whose password stands in the device's configuration: its own and those it joins. */
-  const networksOf = async (id: string): Promise<string[]> => {
+  /**
+   * What has its password in the device's configuration: Wi-Fi networks, its own and those it joins, and the USB links with a
+   * HaLow network of their own.
+   */
+  const passwordsIn = async (id: string): Promise<{ networks: string[]; halowLinks?: string[] }> => {
     const c = (await latestRevision(ctx.db, ctx.ring, "device", id, false))?.config ?? {};
     const names = (list: unknown, key: string) => (Array.isArray(list) ? list : []).map((x) => (x as Record<string, unknown> | null)?.[key]);
     const all = [...names(c["groups"], "name"), ...names((c["esp32"] as Record<string, unknown> | undefined)?.["wifi"], "ssid")];
-    return [...new Set(all.filter((x): x is string => typeof x === "string" && x !== ""))];
+    const halow = (Array.isArray(c["usbLinks"]) ? (c["usbLinks"] as Record<string, unknown>[]) : [])
+      .filter((l) => !!(l["halow"] as Record<string, unknown> | null | undefined)?.["password"]).map((l) => String(l["name"] || l["id"]));
+    return { networks: [...new Set(all.filter((x): x is string => typeof x === "string" && x !== ""))], ...(halow.length ? { halowLinks: halow } : {}) };
   };
 
   /* ---------------------------------------------------------------- config */

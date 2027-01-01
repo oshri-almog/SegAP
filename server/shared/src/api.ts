@@ -306,8 +306,11 @@ export const radioSurveyBodySchema = z.object({ band: z.enum(["2g", "5g"]) });
 /** POST /devices/:id/usb/apply: "Try again"; without `serial` for every board. */
 export const usbApplyBodySchema = z.object({ serial: z.string().regex(/^[0-9A-Fa-f]{12}$/).optional() });
 
-/** A place on the SD card: no "..", no empty step. */
-const cardPath = z.string().max(200).refine((v) => !v.split("/").some((s, i, a) => s === ".." || (s === "" && i > 0 && i < a.length - 1)), "a path on the card");
+/** A place on the SD card: steps between "/", none of them empty, "." or "..", none that FAT would read as another one. */
+const cardPath = z.string().max(200).refine((v) => !/[\\\x00-\x1f:*?"<>|]/.test(v)
+  && !v.split("/").some((s, i, a) => /[. ]$/.test(s) || (s === "" && i > 0 && i < a.length - 1)), "a path on the card");
+/** Whether [path] is the track's folder or in it: where the device was. */
+export const isTrackPath = (path: string): boolean => /^\/*track(\/|$)/i.test(path);
 /** GET /devices/:id/storage → StorageList; /storage/file → the file; DELETE /storage/file. Files under track/: admins. */
 export const storageListQuerySchema = z.object({
   dir: cardPath.default("/"), from: z.coerce.number().int().min(0).optional(), max: z.coerce.number().int().min(1).max(200).optional(),
@@ -315,6 +318,9 @@ export const storageListQuerySchema = z.object({
 export const storageFileQuerySchema = z.object({ path: cardPath.min(1) });
 /** POST /devices/:id/storage/format (admins); /storage/eject and /storage/mount take no body. */
 export const storageFormatBodySchema = z.object({ confirm: z.literal("format") });
+
+/** GET /devices/:id/boards/:serial/halow-channels?region=: without `region` that of the link, else of the device. */
+export const boardChannelsQuerySchema = z.object({ region: z.string().regex(/^[A-Z]{2}$/, "a region such as US").optional() });
 
 /** GET /devices/:id/track?from=&to=: where the device was (its reports' positions). */
 export interface DeviceTrackPoint {
@@ -965,8 +971,8 @@ export type { Location, Platform };
 export interface GeoMap {
   nodes: { id: string; name: string; lat: number; lon: number; source: string; parentId: string | null; link: NodeLink | null;
     halowMode: string | null; online: boolean; fixed: boolean }[];
-  /** Enrolled devices with a position: phones (their fix) and routers (their fixed position). */
-  phones: { id: string; name: string; lat: number; lon: number; online: boolean; at: string | null; platform: Platform }[];
+  /** Enrolled devices with a position: phones (their fix) and routers (`source` "fixed": typed there; "gps", "board": a receiver's). */
+  phones: { id: string; name: string; lat: number; lon: number; online: boolean; at: string | null; platform: Platform; source?: string | null }[];
 }
 
 export interface CoverageCell {

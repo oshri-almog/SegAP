@@ -32,6 +32,8 @@ export interface AddressPlanNetwork {
   name: string;
   cidr: string | null;
   enabled: boolean;
+  /** ESP32 devices: its subnets on further radios and ports, which the device picked and reported. */
+  segments?: { on: string; cidr: string }[];
   issues: string[];
 }
 

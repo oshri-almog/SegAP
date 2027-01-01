@@ -19,6 +19,8 @@ export interface Claim {
   name: string;
   /** The network's id (network nodes). */
   group?: string;
+  /** Device nodes: addresses (/32) of HaLow boards its configuration offers to the tailnet (`shareBoard`). */
+  boards?: string[];
   /** The device logs its networks' nodes in with SegAP's tagged keys (cap tailscale-nodes). */
   joinsTagged?: boolean;
 }
@@ -50,7 +52,7 @@ export interface MachineRow {
   owner: string | null;
   tagged: boolean;
   status: MachineStatus;
-  /** Routes it advertises inside the pool that aren't approved yet. */
+  /** Routes it advertises inside the pool, or of its HaLow boards, that aren't approved yet. */
   unapproved: string[];
 }
 
@@ -68,7 +70,7 @@ export const shortName = (n: string) => n.split(".")[0] ?? n;
 
 /**
  * [machines] against [claims]: claimed SegAP-tagged machines get their expected name and their routes inside [pool]
- * approved; a SegAP-tagged machine no device claims is removed once offline for [staleMs]; an untagged "segap-"
+ * (and those of the HaLow boards they may offer) approved; a SegAP-tagged machine no device claims is removed once offline for [staleMs]; an untagged "segap-"
  * machine no device claims is an old one of a person's account (shown, never removed here). Machines that aren't
  * SegAP's (the server, people's own devices) are left out.
  */
@@ -109,9 +111,10 @@ export function planMachines(claims: readonly Claim[], machines: readonly Machin
           plan.renames.push({ nodeId: m.nodeId, from: m.name, to: c.name });
         }
       }
-      if (tagged && poolC) {
+      if (tagged && (poolC || c.boards?.length)) {
         const enabled = new Set(m.enabledRoutes.map((r) => normCidr(r) ?? r));
-        row.unapproved = m.advertisedRoutes.map((r) => normCidr(r) ?? r).filter((r) => cidrContains(poolC, r) && !enabled.has(r));
+        row.unapproved = m.advertisedRoutes.map((r) => normCidr(r) ?? r)
+          .filter((r) => ((poolC && cidrContains(poolC, r)) || c.boards?.includes(r)) && !enabled.has(r));
         if (row.unapproved.length) plan.approvals.push({ nodeId: m.nodeId, name: m.name, routes: [...new Set([...m.enabledRoutes, ...row.unapproved])] });
       }
     } else if (retired.has(m.nodeId)) {

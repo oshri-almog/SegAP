@@ -100,6 +100,9 @@ null and `location` is its fixed position. `tsAutoLogin` and `tsLoginPaused`: se
 [Per-network Tailscale nodes](#per-network-tailscale-nodes-routers). `remote`: what an admin can do on the device from a
 distance (`console`, `crash`, `install`, `trial`; [Remote access](#remote-access-to-a-board)). `boardLogins` and
 `loginRequests` (always `[]` for viewers and operators): [Logins of HaLow boards](#logins-of-halow-boards).
+`location` also has `source` (`fixed`: a typed place; `gps`, `board`: a receiver's; null on phones) and `from` (the serial of the
+board it is from). `board`: null, or what an ESP32 device can do: `{ kind: "esp32", carriers, multinet, routes, bands, chip, gps,
+storage, remote }` ([ESP32 devices](#esp32-devices)).
 
 `configRev` (here, in `telemetry.phone` and in every revision below) is an opaque revision id, the same for the
 same configuration: an HMAC under the server's key, never the phone's own hash (a plain hash of a config with its
@@ -112,7 +115,7 @@ repeats when a configuration comes back, e.g. after a rollback).
 | GET `/devices` | V | query `siteId?`, `platform?` (`android` \| `openwrt`) → `{ devices: [deviceSummary] }` |
 | GET `/devices/:id` | V | → `{ device: deviceSummary, telemetry: <latest tel, normalized: see below>, telemetryAt }` |
 | PATCH `/devices/:id` | O | `{ name?, siteId?, notes?, tsAutoLogin? }` → `{ device }`; a changed `siteId` needs A (a device's site approves it for units, see Nodes; the unchanged value may be sent); so does a changed `tsAutoLogin`, which only a router may have on (400 for a phone) |
-| DELETE `/devices/:id` | A | query `removeTailnet=1` → `{ logins: [{ nodeId, name, paired, givenAt }], networks: [name] }`: the HaLow units whose login the device still knows (given to it and not renewed since, or on its USB), and the Wi-Fi networks whose password is in its configuration. New passwords for the paired units: POST `/jobs/rotate`. With `removeTailnet=1` also `{ tailnet: { removed: [{ group, nodeId, name }], failed: [{ group, message }], skipped } }` (revokes the token, closes its socket, hides it; samples are kept until retention). Also revokes the device's enrollment key to the tailnet, if one is out. `removeTailnet=1` also removes its Tailscale machines through the Tailscale API: the router-level node and its networks' nodes as its last telemetry `ts[]` named them (by `nodeId`, else by `ip`); never this server's own machine, nor one shared in; `skipped` says why none was (no API access that can change machines, none reported). Audit `device.tailnet.remove` |
+| DELETE `/devices/:id` | A | query `removeTailnet=1` → `{ logins: [{ nodeId, name, paired, givenAt }], networks: [name], halowLinks?: [name] }`: the HaLow units whose login the device still knows (given to it and not renewed since, or on its USB), and the Wi-Fi networks and USB links (HaLow) whose password is in its configuration. New passwords for the paired units: POST `/jobs/rotate`. With `removeTailnet=1` also `{ tailnet: { removed: [{ group, nodeId, name }], failed: [{ group, message }], skipped } }` (revokes the token, closes its socket, hides it; samples are kept until retention). Also revokes the device's enrollment key to the tailnet, if one is out. `removeTailnet=1` also removes its Tailscale machines through the Tailscale API: the router-level node and its networks' nodes as its last telemetry `ts[]` named them (by `nodeId`, else by `ip`); never this server's own machine, nor one shared in; `skipped` says why none was (no API access that can change machines, none reported). Audit `device.tailnet.remove` |
 | GET `/devices/:id/config` | V | query `secrets=1` (A only, audited) → `{ id, rev, config, source, createdAt, user, comment }` (secrets masked as `"••••••"` unless asked) |
 | PUT `/devices/:id/config` | O | `{ config, baseRev, comment? }` → `{ rev, applied }`. `baseRev`: the `rev` the edit started from (the phone's own hash is also taken). Masked secrets in `config` mean "unchanged". 409 when `baseRev` is not the device's current rev (details `{ rev }`; the device's current config is then stored, so a reload shows it), unless the device's config has exactly the content of `baseRev` (the same content under another rev: sent once more on top of the device's rev), 400 `invalid` with the app's problems, 502 `device_error` with `details.agentCode: "unavailable"` when it changes a USB link and the phone has no root (nothing saved; the message is the app's). |
 | GET `/devices/:id/config/history` | V | → `{ revisions: [{ id, rev, source: "device"\|"server", createdAt, user, comment, summary }] }` (newest first). `summary`: what changed from the row before, by name and count only (`"networks +1 ~1; hotspot settings (ssid)"`, for units the changed sections, `"no change"`); a changed password counts as a change of its network or section |
@@ -184,6 +187,32 @@ minute each, audited, failures too. 409 when the device doesn't announce the cap
 | POST `/devices/:id/software/confirm` | `trial` | → `{}`: keep the firmware on trial |
 | POST `/devices/:id/software/back` | `trial` | → `{}`: the firmware before this one again, also after the trial |
 
+### ESP32 devices
+
+From SegAP 0.3 (`routes/esp32.ts`, PROTOCOL.md "ESP32 devices"). 409 when the device doesn't announce the capability, 423
+when it isn't connected; what the device refuses comes back in its words (400 `invalid`, 502 `device_error`). Audited, except
+for what only looks.
+
+| Method, path | Role | Body → response |
+|---|---|---|
+| POST `/devices/:id/uplink` | O | `{ name }` (`usb:<linkId>`, `usb.<linkId>`, `wifi`, `eth`, `usbeth`, `usbport`; `auto`: by itself again) → `{}` |
+| POST `/devices/:id/uplink/fault` | A | `{ name, fault: "none"\|"link"\|"gateway"\|"internet", seconds }` → `{}`: a test |
+| POST `/devices/:id/port/look` | O | → `{ state, model, error }`: looks for the Ethernet module |
+| POST `/devices/:id/radio/survey` | O | `{ band: "2g"\|"5g" }` → `{ channels: [{ channel, networks, strongest, best }] }` |
+| POST `/devices/:id/gps/look` | O | → `{ state, sats, hdop, fixAgeS, error }` |
+| POST `/devices/:id/usb/apply` | O | `{ serial? }` → `{}`: *Try again* for settings a board refused or went back from |
+| POST `/devices/:id/boards/:serial/halow-scan` | O | → the board's answer (HaLowRouter `GET /api/scan/halow`, up to 45 s): `{ results: [{ bssid, ssid, rssi, channel }] }` |
+| GET `/devices/:id/boards/:serial/halow-channels` | V | query `region?` (else the link's, else the device's) → as GET `/nodes/:id/halow-channels` |
+| GET `/devices/:id/storage` | O | query `dir?` (`/`), `from?`, `max?` (200) → `{ files: [{ name, size, time }], more }`: the SD card; a folder's name ends with `/` |
+| GET `/devices/:id/storage/file` | O | query `path` → the file (at most 64 MB). Files under `track/`, where the device was: A |
+| DELETE `/devices/:id/storage/file` | A | query `path` → `{}` |
+| POST `/devices/:id/storage/eject`, `.../mount` | A | → `{}` |
+| POST `/devices/:id/storage/format` | A | `{ confirm: "format" }` → `{}` |
+| GET `/devices/:id/track` | V | query `from?`, `to?` (default the last day, at most 31 days) → `{ points: [{ t, lat, lon, accM }] }`, at most about 2000. Every kind of device |
+
+Its configuration goes through the same routes as any device's. The passwords of Wi-Fi networks it joins and of its boards' HaLow
+it keeps to itself: also `secrets=1` shows the mask for them.
+
 ### Per-network Tailscale nodes (routers)
 A router runs its own Tailscale node for each network with an exit node or a shared subnet (telemetry `ts`). Admins
 log a node in with a one-off auth key, pasted or created by the server, and log it out. Only for a router (platform
@@ -223,7 +252,19 @@ logged it out; logging it in again clears that), nor while the server's API acce
 `nodeSummary`: `{ id, name, factoryMac, halowMac, board, backend, fw, halowMode, siteId, online, lastSeenAt,
 via: { deviceId, deviceName, serial, approved, adminApproved, signs, usbPair } | null, usbAttached, manageable, parentId, ip,
 link: { kind, upRssi, apRssi, rttMs, loss, at } | null, battery: { pct, voltage } | null,
-temperatureC, position: { lat, lon, source: "gps"\|"phone"\|"fixed", at } | null, fixedPosition, details, manage, mgmt, relay, job }`
+temperatureC, position: { lat, lon, source: "gps"\|"phone"\|"fixed"\|"host-fixed"\|"shared", at, from } | null, fixedPosition, details,
+owns, manage, mgmt, relay, job }`
+
+`position.source`: `gps` its own receiver, `phone` the live position of the device it is plugged into, `host-fixed` that device's
+typed place, `shared` its own receiver's as another unit's clients list passes it on (up to 2 minutes old), `fixed` set here.
+`from`: the name of the device or unit it is from, else null.
+
+`owns`: null, or `{ deviceId, deviceName, parts: ["usb", "wifi", …] }`: the ESP32 device it is plugged into sets these parts of its
+configuration. A change of them is refused with `409 node_owned` ("set by <device>: change the network there"); in a template,
+rotation or config set job they are left out, a network or mesh job names them as a problem.
+
+GET `/nodes/:id` has `loginHolders` for admins: `[{ deviceId, deviceName, removed, how: "click"\|"marked"\|"approved"\|"prepared",
+since, renewedAt }]`, who was given the unit's login (`renewedAt`: it has a new one since).
 
 `relay`: `{ nodeId, name }` when the server reached the unit last through that unit's tunnel (HaLowRouter
 `caps.mgmt.tunnel`, see [Routing through a tunnel](#routing-through-a-tunnel)): the UI says "through <name>"; null when
@@ -698,7 +739,7 @@ Unique subnets for every SegAP network (ADDRESS-PLAN.md): a pool, a block per de
 
 | Method, path | Role | Body → response |
 |---|---|---|
-| GET `/addressing` | V | → `{ settings: { enabled, pool, blockPrefix }, devices: [{ deviceId, name, platform, online, block, managesItself, networks: [{ id, name, cidr, enabled, issues }] }], issues }` (`issues`: networks outside their block or overlapping another SegAP network) |
+| GET `/addressing` | V | → `{ settings: { enabled, pool, blockPrefix }, devices: [{ deviceId, name, platform, online, block, managesItself, networks: [{ id, name, cidr, enabled, segments?: [{ on, cidr }], issues }] }], issues }` (`issues`: networks outside their block or overlapping another SegAP network; `segments`: an ESP32 device's subnets of the network on further radios and ports, as it reported them) |
 | PUT `/addressing` | A | `{ enabled, pool }` → `{ result, view }`: turning it on (or a new pool: every block given out again) renumbers every SegAP device |
 | POST `/addressing/renumber` | A | `{ deviceId? }` → `{ result, view }` |
 
@@ -773,7 +814,7 @@ section 5.
 ## Topology, overview, settings
 | Method, path | Role | Body → response |
 |---|---|---|
-| GET `/topology` | V | query `deviceId?` or `siteId?` → `{ nodes: [{ id, kind: "phone"\|"unit"\|"device"\|"internet", label, sub, refId, online, ip, mac, siteId, lastSeenAt, viaPhone, unit, phone, device }], edges: [{ from, to, kind, upRssi, apRssi, rttMs, loss, at }] }` (below) |
+| GET `/topology` | V | query `deviceId?` or `siteId?` → `{ nodes: [{ id, kind: "phone"\|"unit"\|"device"\|"internet", label, sub, refId, online, ip, mac, siteId, lastSeenAt, viaPhone, unit, phone, device }], edges: [{ from, to, kind, upRssi, apRssi, rttMs, loss, at, extra?, role? }] }` (below) |
 | GET `/overview` | V | → `{ devices: { total, online }, nodes: { total, online }, clients, weakLinks: [ … ], recentEvents: [ … ] }` |
 | GET `/settings` | A | → `{ retention: { rawDays, fiveMinDays, hourDays }, telemetry: { intervalS, watchIntervalS, location }, boards?: { giveLogins } }`. `boards.giveLogins` (absent: true): [Logins of HaLow boards](#logins-of-halow-boards) |
 | PUT `/settings` | A | same shape → same. `telemetry.intervalS` (10-3600): seconds between a phone's reports; the report window (a unit online, a phone reaching it, see Nodes) is 3 of them, at least 3 minutes. Connected phones are asked to reconnect for the new values. Retention: `rawDays` ≥ 2, `fiveMinDays` ≥ 4, `hourDays` ≥ 30 (the averages are refreshed from the table below over its last 1 and 3 days), and raw ≤ 5-minute ≤ hourly (`RETENTION_MIN`, `retentionProblem` in shared). `boards` left out: it stays as it is. |
@@ -785,7 +826,8 @@ it, their devices; node ids `internet`, `phone:<id>`, `node:<id>`, `client:<phon
   name a unit or device is reached through; null for phones). `unit`, `phone` and `device` are null except on
   their own kind.
 - Phone (an enrolled device: a phone or a router): `ip` its tailnet address (null when not known), `phone: { batteryPct,
-  charging, appVersion, model, platform }`; `platform` `"openwrt"`: a router (the UI draws a router).
+  charging, appVersion, model, platform }`; `platform` `"openwrt"`: a router (the UI draws a router). An ESP32 device's also
+  has `uplinks`, `segments` and `ports`, as in its telemetry; a device on its port has `iface` `eth` or `usb`.
 - Unit: `mac` its HaLow MAC, else its factory MAC; `unit: { halowMode, fw, board, usbAttached, details,
   batteryPct, hasPosition }`. `halowMode` and `details` as in `nodeSummary`; `batteryPct` from its own status,
   else `details.batteryPct`; `hasPosition`: it is on the map (GET `/geo/map`).
@@ -800,7 +842,9 @@ it, their devices; node ids `internet`, `phone:<id>`, `node:<id>`, `client:<phon
   device), `unknown` (a unit whose parent is not known). `at`: when the values were reported (a unit link's
   `link.at`, the report of a device's list), null when there are none (`uplink`, `unknown`). A `usb` edge carries
   the board's own reading of its uplink (`rttMs`, `loss`) when that uplink is the USB (its `ifs` list `usb` as
-  `wan`, or its status's `wan.iface` is `usb`).
+  `wan`, or its status's `wan.iface` is `usb`), and `role`: `wan` the board gives the device internet, `lan` it gets it there
+  (left out when the device doesn't say). `extra: true`: a second way to a unit that has its place already, a board on USB that
+  is also in a HaLow network; draw it, but don't lay out by it. A unit's parent may be reached through another device.
 
 ## Tailscale
 *Admin → Tailscale*: this server's own Tailscale, the tailnet's machines, Tailscale API access and the stored auth
@@ -1019,7 +1063,7 @@ the user disabled or deleted) the socket closes with code 4401; a changed role a
 ## Phase 2: maps and signal by location
 Positions: a unit's own GPS (the RC32 on a phone's USB through telemetry; other units through the server's
 status poll when they allow admin calls), else a fixed position set on the node (`PATCH /nodes/:id`
-`fixedPosition`), else the phone's position for the RC32 on its USB. A node's `position` is the last one known
+`fixedPosition`), else the position of the device it is plugged into (`nodeSummary.position.source`). A node's `position` is the last one known
 and `at` says when it was taken (show one older than 30 minutes as stale). Samples (links, scans, unit status)
 are placed where the unit was at the sample's time: its GPS or phone position only when taken within 10 minutes
 of it, else its fixed position, else no location. Telemetry buffered while offline (`tel.batch`) never takes
@@ -1030,7 +1074,7 @@ phone's location of then; other units their fixed position, else none. Windows: 
 
 | Method, path | Role | Query/body → response |
 |---|---|---|
-| GET `/geo/map` | V | → `{ nodes: [{ id, name, lat, lon, source, parentId, link, halowMode, online, fixed }], phones: [{ id, name, lat, lon, online, at, platform }] }` (`phones`: enrolled devices with a position; a router's is its fixed position) |
+| GET `/geo/map` | V | → `{ nodes: [{ id, name, lat, lon, source, parentId, link, halowMode, online, fixed }], phones: [{ id, name, lat, lon, online, at, platform, source }] }` (`phones`: enrolled devices with a position; `source` `fixed`: a typed place) |
 | GET `/geo/coverage` | V | `from?`, `to?`, `cellM` (hexagon side, 5-2000, default 25), `ap?` (node id or BSSID), `minSamples?` (default 1) → `{ cells: [{ geometry (GeoJSON Polygon), ap, apName, n, rssiMed, rssiP10, rssiP90, rttMed, lossAvg }], truncated }` (one per hexagon and AP) |
 | GET `/geo/best-ap` | V | `from?`, `to?`, `cellM` (default 25), `minSamples?` (default 3) → `{ cells: [{ geometry, ap, apName, rssiMed, n, runnerUp: { ap, apName, rssiMed, n } \| null }], truncated }` |
 | GET `/geo/recommendations` | V | `from?`, `to?`, `radiusM?` (75), `marginDb?` (6), `minSamples?` (5) → `{ recommendations: [{ nodeId, name, position, current: { ap, apName, rssiMed }, candidates: [{ ap, apName, bssid, rssiMed, n, lossAvg }], best: { ap, apName, bssid, rssiMed, gainDb } \| null, proposedBases: [BSSID], currentBases: [BSSID] \| null, reason, manageable, online }], truncated }`; `manageable` and `online` as in `nodeSummary` (offer to apply an order only when both are true; applying still needs an approved phone) |

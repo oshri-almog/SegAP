@@ -69,6 +69,10 @@ the server keeps, in a SegAP-marked entry of the tailnet policy file's `autoAppr
 and approves the routes SegAP machines already advertise inside the pool (the Tailscale API's device routes), since an
 auto-approver only acts on routes advertised after it. It needs the credential's Policy File and Devices write scopes.
 
+An ESP32 device offers its shared networks through its own machine: its whole block, or one by one. A HaLow board it offers
+(`usbLinks[].shareBoard`) is a route of its own, the board's `/32` on the USB link; those lie outside the pool, in `10.48.0.0/16`. The
+server approves one when the device's stored configuration offers that board.
+
 ## Protocol
 
 - `hello.device.mac`: the device's MAC (`aa:bb:cc:dd:ee:ff`), optional.

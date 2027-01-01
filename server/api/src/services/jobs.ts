@@ -30,7 +30,7 @@
 import { randomBytes } from "node:crypto";
 import {
   applyNetworkChange, canonText, CONFIRM_S_DEFAULT, diffConfig, getPath, GUARD_REASONS, guardHits, JOB_UNIT_FINAL, JOB_UNIT_OK, networkChangeProblems,
-  networkPaths, networkTimers, NETWORK_TIMER_GAP_S, sendablePath, stationsFirst, subnetOf, unacknowledged, wavesApart, withMeshTarget,
+  networkPaths, networkTimers, NETWORK_TIMER_GAP_S, ownsPath, sendablePath, setPath, stationsFirst, subnetOf, unacknowledged, wavesApart, withMeshTarget,
   type FirmwarePlan, type FirmwarePlanUnit, type GuardRule, type JobCounts, type JobDetail, type JobKind, type JobLogEntry,
   type JobPhase, type JobState, type JobSummary, type JobUnit, type JobUnitRole, type JobUnitState, type NetworkChange,
   type NetworkJobPlan, type NetworkJobRequest, type NetworkPlanUnit,
@@ -49,7 +49,7 @@ import { blobIdFor, dropBlob, imageMeta, imageProblems, uploadImage, uploadRefus
 import { mgmtCapsOf, type PendingRow } from "./manage.js";
 import { recordMgmt, signedCall, verifyCandidate } from "./mgmt.js";
 import { notOpened } from "./routing.js";
-import { getNodeRow, NODE_SELECT, type NodeRow } from "./nodes.js";
+import { getNodeRow, NODE_SELECT, ownedProblem, ownerOf, type NodeRow } from "./nodes.js";
 import { setPartial, setRevisionHalow } from "./setconfig.js";
 import { templateClear } from "./templates.js";
 
@@ -429,6 +429,8 @@ export async function planNetwork(c: JC, req: NetworkJobRequest): Promise<Networ
       }
     }
   }
+  const apOwned = ownedProblem(ap, paths.ap);
+  if (apOwned) apProblems.push(apOwned);
   const planUnit = (n: NodeRow, role: "ap" | "station", ps: string[]): NetworkPlanUnit => ({
     nodeId: n.id, name: nodeName(n), role, online: n.online, ok: ps.length === 0, problems: ps,
     paths: role === "ap" ? paths.ap : paths.station, confirmS: role === "ap" ? timers.ap : paths.station.length ? timers.station : null,
@@ -436,6 +438,8 @@ export async function planNetwork(c: JC, req: NetworkJobRequest): Promise<Networ
   });
   const stationUnits = stations.map((s) => {
     const ps = unitProblems(c.agents, s, { confirm: paths.station.length > 0, enc: sendsPass });
+    const owned = ownedProblem(s, paths.station);
+    if (owned) ps.push(owned);
     if (s.halow_mode && !["sta", "station"].includes(s.halow_mode)) ps.push(`its HaLow mode is ${s.halow_mode}, not a station`);
     return planUnit(s, "station", ps);
   });
@@ -1494,9 +1498,15 @@ async function applyWaveUnit(c: JC, job: JobRow, u: UnitRow): Promise<void> {
     }
     if (secrets.includes("wifi.ap_pass") && hasWifi(n, base)) target["wifi"] = { ...((target["wifi"] as J) ?? {}), ap_pass: newApPass() };
   }
+  // what the ESP32 device it is plugged into sets stays as that one has it
+  const owner = ownerOf(n);
+  const left = owner ? diffConfig(base, target).changed.filter((p) => ownsPath(owner.parts, p)) : [];
+  for (const p of left) setPath(target, p, getPath(base, p));
+  if (left.length) await jobLog(c.db, job.id, n.id, "warn", `${nodeName(n)}: left out ${left.join(", ")}: set by ${owner!.deviceName}`);
   const changed = diffConfig(base, target).changed.filter(sendablePath);
   if (!changed.length) {
-    await setUnit(c.db, job.id, u.node_id, { state: "skipped", message: "nothing to change: it has these settings" });
+    await setUnit(c.db, job.id, u.node_id, { state: "skipped",
+      message: left.length ? `nothing to change here: ${left.join(", ")} is set by ${owner!.deviceName}` : "nothing to change: it has these settings" });
     return;
   }
   try {

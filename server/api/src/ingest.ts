@@ -2,7 +2,7 @@
  * Telemetry ingestion: a `tel` becomes the device's latest snapshot (live ones only), sample rows in the
  * hypertables, and nodes/links derived from the boards' raw /api/status and /api/clients.
  */
-import type { PhoneTelemetry, Rc32Telemetry, Tel } from "@segap/shared";
+import type { PhoneTelemetry, Rc32Telemetry, SegmentTelemetry, Tel } from "@segap/shared";
 import { exec, many, one, POINT_SQL, type Db, type Queryable } from "./db.js";
 import { endDevices, gpsPosition, halowRole, normMac, parseClients, parseStatus, unitDetails, unitLinks, type BoardStatus,
   type ClientsUnit } from "./halow.js";
@@ -12,6 +12,8 @@ import { statusMgmtParams, statusMgmtSet } from "./services/manage.js";
 
 export interface IngestResult {
   nodeIds: Set<string>;
+  /** An ESP32 device's networks have other subnets on its further radios than in the report before (the access policy names them). */
+  segmentsMoved?: boolean;
 }
 
 /** Telemetry times are the phone's clock: accept ±10 min of skew for live ones, else use the server's. */
@@ -22,6 +24,8 @@ function sampleTime(t: number, live: boolean): Date {
   return new Date(t);
 }
 
+/** A unit's own position, passed on by another's clients list, is used up to this age. */
+const SHARED_FIX_MAX_S = 120;
 /** Positions from the phone that are older than this are not used for a node on its USB. */
 const PHONE_FIX_MAX_AGE_MS = 5 * 60_000;
 /** One link sample per link per this window when several boards or phones report the same network. */
@@ -54,6 +58,10 @@ const boardIdentitySet = (fm: number, hm: number, dev: number) => {
  */
 const itemPositionSql = (node: number, gps: number, phone: number) =>
   `coalesce(${optPoint(gps, gps + 1)}, (SELECT fixed_position FROM nodes WHERE id = $${node}), ${optPoint(phone, phone + 1)})`;
+
+/** Which network has which subnet where: what else a report says of its segments (devices, channels) doesn't count. */
+const subnetsKey = (s: SegmentTelemetry[] | null | undefined) =>
+  (Array.isArray(s) ? s : []).map((x) => `${x.group} ${x.on} ${x.cidr}`).sort().join("\n");
 
 export class Ingestor {
   /** Last link sample time per link key (in memory: duplicates across reports of the same tick). */
@@ -97,17 +105,23 @@ export class Ingestor {
     }
 
     if (live) {
+      if (tel.router?.segments) {
+        const before = await one<{ s: SegmentTelemetry[] | null }>(db, "SELECT last_tel->'router'->'segments' AS s FROM devices WHERE id = $1", [deviceId]);
+        out.segmentsMoved = subnetsKey(before?.s) !== subnetsKey(tel.router.segments);
+      }
       await exec(db,
         `UPDATE devices SET last_tel = $2, last_tel_at = $3, last_seen_at = now(), config_rev = coalesce($4, config_rev),
                 location = CASE WHEN $5::float8 IS NULL THEN location ELSE ${POINT_SQL(6, 5)} END,
                 location_acc = CASE WHEN $5::float8 IS NULL THEN location_acc ELSE $7 END,
-                location_at = CASE WHEN $5::float8 IS NULL THEN location_at ELSE $3 END
+                location_at = CASE WHEN $5::float8 IS NULL THEN location_at ELSE $3 END,
+                location_source = CASE WHEN $5::float8 IS NULL THEN location_source ELSE $8 END,
+                location_from = CASE WHEN $5::float8 IS NULL THEN location_from ELSE $9 END
           WHERE id = $1`,
         // a router's own parts (P5) only when it sends them (undefined keys are left out of the JSON); never a node's
         // login link: whoever has it puts the node in their own tailnet (tsnodes.ts keeps it in memory, for admins)
         [deviceId, JSON.stringify({ time: tel.time, phone: tel.phone, rc32: tel.rc32, router: tel.router ?? undefined,
           uplinks: tel.uplinks ?? undefined, ts: tel.ts?.map(({ authUrl: _link, ...n }) => n), acl: tel.acl ?? undefined }), t, phone.configRev ?? null,
-          loc?.lat ?? null, loc?.lon ?? null, loc?.accM ?? null]);
+          loc?.lat ?? null, loc?.lon ?? null, loc?.accM ?? null, loc?.source ?? null, loc?.from ?? null]);
       // boards no longer on this phone's USB: their route stays with this phone, now by IP. One statement outside
       // the units' transactions (withUnit; the report does not name these units): it waits for each row like any
       // UPDATE and checks the route is still this phone's on the row as it then is
@@ -202,7 +216,7 @@ export class Ingestor {
       // HaLowRouter 1.9 shares each unit's factory MAC (`fm`): units are keyed by it (a hint like the rest of the list:
       // it decides which node an entry is, never a route or approval on its own, see listedUnit)
       const listed = await withUnit(this.db, { hostname: u.name, halowMac: u.mac, factoryMac: self ? undefined : u.fm }, deviceId,
-        (c, id) => (live ? this.listedUnit(c, id, deviceId, u, self, t, statusT) : this.mayAddSamples(c, id, deviceId)), known);
+        (c, id) => (live ? this.listedUnit(c, id, deviceId, u, self, t, statusT, selfId) : this.mayAddSamples(c, id, deviceId)), known);
       const id = listed.id;
       if (!ids.has(u.name.toLowerCase()) || self) ids.set(u.name.toLowerCase(), id);
       out.nodeIds.add(id);
@@ -268,9 +282,11 @@ export class Ingestor {
   /**
    * Unit [id] in the network list ([u]) of a live report (run in withUnit of the unit, on [c]): the phone reaches
    * it, and the list entry updates it unless the phone is refused it. Returns false when refused.
-   * [t]: when the list was fetched; [statusT]: when the board's own status was ([self]: the entry is that board).
+   * [t]: when the list was fetched; [statusT]: when the board's own status was ([self]: the entry is that board);
+   * [listedBy]: the board whose list it is.
    */
-  private async listedUnit(c: Queryable, id: string, deviceId: string, u: ClientsUnit, self: boolean, t: Date, statusT: Date): Promise<boolean> {
+  private async listedUnit(c: Queryable, id: string, deviceId: string, u: ClientsUnit, self: boolean, t: Date, statusT: Date,
+    listedBy: string | null): Promise<boolean> {
     // how long ago the list's board heard from the unit (server time: the phone's clock may be off)
     const ageS = Math.max(0, u.ageS ?? 0);
     const seenAt = new Date(t.getTime() - (u.ageS ?? 0) * 1000);
@@ -325,6 +341,15 @@ export class Ingestor {
         ageS, details && JSON.stringify(details), self ? null : u.fm, u.mg, u.gw]);
     // this phone reaches the unit, whether or not that gave it the route
     await exec(c, RECORD_REACH_SQL, [id, deviceId, ageS]);
+    // its own receiver's position, as the list passes it on (not signed: only from a device that may say which unit is
+    // which), unless a status of its own says it better
+    if (changed?.n && !self && u.pos && u.pos.fixS <= SHARED_FIX_MAX_S) {
+      await exec(c,
+        `UPDATE nodes n SET position = ${POINT_SQL(3, 2)}, position_source = 'shared', position_at = $4, position_from = $5
+          WHERE n.id = $1 AND ${mayIdentifySql("n", "$6::uuid")}
+            AND NOT coalesce(n.position_source = 'gps' AND n.position_at > now() - ${REPORT_WINDOW_SQL}, false)`,
+        [id, u.pos.lat, u.pos.lon, new Date(t.getTime() - u.pos.fixS * 1000), listedBy ?? deviceId, deviceId]);
+    }
     return !!changed?.n;
   }
 
@@ -364,14 +389,14 @@ export class Ingestor {
           t, JSON.stringify(r.status), t,
           st.battery?.pct ?? null, st.battery?.voltage ?? null, st.tempC, st.factoryMac, ...statusMgmtParams(st, t)]);
       if (!took?.n) return false;
-      // position: own GPS, else a fixed one set in the UI, else the phone it is plugged into
+      // position: own GPS, else a fixed one set in the UI, else that of the device it is plugged into (live, or typed there)
       if (gps) {
-        await exec(c, `UPDATE nodes SET position = ${POINT_SQL(3, 2)}, position_source = 'gps', position_at = $4 WHERE id = $1`,
+        await exec(c, `UPDATE nodes SET position = ${POINT_SQL(3, 2)}, position_source = 'gps', position_at = $4, position_from = NULL WHERE id = $1`,
           [id, gps.lat, gps.lon, t]);
       } else if (loc) {
         await exec(c,
-          `UPDATE nodes SET position = ${POINT_SQL(3, 2)}, position_source = 'phone', position_at = $4
-            WHERE id = $1 AND fixed_position IS NULL`, [id, loc.lat, loc.lon, t]);
+          `UPDATE nodes SET position = ${POINT_SQL(3, 2)}, position_source = $5, position_at = $4, position_from = $6
+            WHERE id = $1 AND fixed_position IS NULL`, [id, loc.lat, loc.lon, t, loc.source === "fixed" ? "host-fixed" : "phone", deviceId]);
       }
     }
     if (this.dedupe(`n:${id}`, t, live, deviceId)) {
@@ -424,7 +449,7 @@ export class Ingestor {
           st.battery?.pct ?? null, st.battery?.voltage ?? null, st.tempC, deviceId, signed, ...statusMgmtParams(st, t)]);
       const gps = gpsPosition(st);
       if (gps) {
-        await exec(c, `UPDATE nodes SET position = ${POINT_SQL(3, 2)}, position_source = 'gps', position_at = $4 WHERE id = $1`,
+        await exec(c, `UPDATE nodes SET position = ${POINT_SQL(3, 2)}, position_source = 'gps', position_at = $4, position_from = NULL WHERE id = $1`,
           [nodeId, gps.lat, gps.lon, t]);
       }
       return true;

@@ -9,6 +9,7 @@ import { audit } from "../audit.js";
 import type { Ctx } from "../context.js";
 import { exec, many } from "../db.js";
 import { autoApproverPool, spliceAutoApprover } from "../policy/hujson.js";
+import { cidrContains } from "../policy/ipv4.js";
 import { planMachines, SEGAP_NODE_TAG, type Claim, type MachineRow } from "../tailscale/machines.js";
 import { TsApiError } from "../tailscale/tsapi.js";
 import { planSettings } from "./addressing.js";
@@ -25,6 +26,15 @@ interface ClaimRow {
   config: Json | null;
 }
 
+/** Where the links between a device and its boards are (suggestUsbLink): a board's route outside it is approved by hand. */
+const LINK_NETS = "10.48.0.0/16";
+
+/** The addresses of the boards [config] offers to the tailnet. */
+const boardRoutes = (config: Json | null): string[] =>
+  (Array.isArray(config?.["usbLinks"]) ? (config!["usbLinks"] as Json[]) : [])
+    .filter((l) => l["enabled"] !== false && l["shareBoard"] === true && l["mode"] === "PHONE_ROUTER" && typeof l["peerIp"] === "string")
+    .map((l) => `${l["peerIp"] as string}/32`).filter((r) => cidrContains(LINK_NETS, r));
+
 /** What SegAP devices claim: each device's own machine and its networks' nodes (from their last reports). */
 export async function claims(ctx: Ctx): Promise<Claim[]> {
   const rows = await many<ClaimRow>(ctx.db, `SELECT d.id, d.name, d.caps, d.mac, d.tailnet_node_id, d.last_tel, c.config
@@ -34,8 +44,9 @@ export async function claims(ctx: Ctx): Promise<Claim[]> {
   const out: Claim[] = [];
   for (const r of rows) {
     const suffix = machineSuffix(r.mac, r.id);
+    const own = { deviceId: r.id, deviceName: r.name, kind: "device" as const, network: null, name: segapMachineName(r.name, suffix), boards: boardRoutes(r.config) };
     if (r.tailnet_node_id) {
-      out.push({ nodeId: r.tailnet_node_id, deviceId: r.id, deviceName: r.name, kind: "device", network: null, name: segapMachineName(r.name, suffix) });
+      out.push({ nodeId: r.tailnet_node_id, ...own });
     }
     const groups = Array.isArray(r.config?.["groups"]) ? (r.config!["groups"] as Json[]) : [];
     const ts = Array.isArray(r.last_tel?.["ts"]) ? (r.last_tel!["ts"] as Json[]) : [];
@@ -45,7 +56,7 @@ export async function claims(ctx: Ctx): Promise<Claim[]> {
       const gid = String(n["group"] ?? "");
       // a router's own node (P5b) is reported as the group "router": the device's own machine, no network in its name
       if (gid === "router") {
-        out.push({ nodeId, deviceId: r.id, deviceName: r.name, kind: "device", network: null, name: segapMachineName(r.name, suffix) });
+        out.push({ nodeId, ...own });
         continue;
       }
       const g = groups.find((x) => x["id"] === gid);

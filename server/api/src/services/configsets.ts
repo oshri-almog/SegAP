@@ -7,7 +7,7 @@
  * services/setunits.ts.
  */
 import {
-  CAP_AUTO24, CAP_ESP32, EMPTY_CONFIG_SET_DOC, EMPTY_MANAGED, applySet, leafPaths, leaveSet, machineSuffix, maskSetDoc, normalizeSetDoc,
+  CAP_AUTO24, CAP_CARRIERS, CAP_ESP32, CAP_MULTINET, CAP_RADIO_5G, CAP_TS_ROUTES, carriersIn, EMPTY_CONFIG_SET_DOC, EMPTY_MANAGED, applySet, leafPaths, leaveSet, machineSuffix, maskSetDoc, normalizeSetDoc,
   readSetDoc, scheduleEffect, segapIpv4, setDocProblems, SET_SECRET_PATHS, windowOpenAt,
   type ConfigSetCheckResult, type ConfigSetDoc, type ConfigSetDocInput, type ConfigSetMode, type ConfigSetPlatform, type ConfigSetRevision,
   type ConfigSetRevisionDetail, type ConfigSetStatusCounts, type ConfigSetSummary, type ConfigSetSyncResult, type ConfigSetVia,
@@ -85,8 +85,8 @@ const encDoc = (ring: KeyRing, doc: ConfigSetDoc) => JSON.stringify(encryptSecre
 const NETWORK_CHANGE = /^network ".*" (added|removed|taken over|kept as)/;
 let policyTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** Re-applies the applied access policy once, a few seconds after the last set push that changed networks. */
-function reapplyPolicySoon(ctx: Ctx, userId: string | null): void {
+/** Re-applies the applied access policy once, a few seconds after the last change of networks or their subnets. */
+export function reapplyPolicySoon(ctx: Ctx, userId: string | null): void {
   if (policyTimer) clearTimeout(policyTimer);
   policyTimer = setTimeout(() => {
     policyTimer = null;
@@ -176,8 +176,14 @@ export function resolveSet(r: { config_set_mode: ConfigSetMode; config_set_id: s
 }
 
 const platformOf = (p: string): ConfigSetPlatform => (p === "openwrt" ? "openwrt" : "android");
-const setDevice = (d: MemberRow): SetDevice => ({ platform: platformOf(d.platform), name: d.name, mac4: machineSuffix(d.mac, d.id), site: d.site_name,
-  auto24: d.caps.includes(CAP_AUTO24), oneNetwork: d.caps.includes(CAP_ESP32) });
+/** [config]: its stored configuration. What is plugged in now never counts: a board unplugged for an hour must not change a set's result. */
+function setDevice(d: MemberRow, config: Json): SetDevice {
+  const has = (cap: string) => d.caps.includes(cap);
+  const base: SetDevice = { platform: platformOf(d.platform), name: d.name, mac4: machineSuffix(d.mac, d.id), site: d.site_name, auto24: has(CAP_AUTO24) };
+  if (!has(CAP_ESP32)) return base;
+  return { ...base, bands: has(CAP_RADIO_5G) ? ["2g", "5g"] : ["2g"],
+    ...(has(CAP_CARRIERS) ? { carriers: carriersIn(config), multinet: has(CAP_MULTINET), routes: has(CAP_TS_ROUTES) } : { oneNetwork: true }) };
+}
 
 interface StateRow {
   device_id: string;
@@ -198,6 +204,17 @@ async function stateRow(db: Queryable, deviceId: string): Promise<StateRow | nul
 }
 
 const managedOf = (st: StateRow | null): SetManaged => ({ ...EMPTY_MANAGED, ...(st?.managed ?? {}) });
+
+/**
+ * An ESP32 device answers `busy` while its setup page tries settings: what the set wants waits until they are kept or undone
+ * (the device then sends `config.changed`, and its next hello or the round looks again).
+ */
+const TRIAL = "waits: somebody is trying settings on the device's setup page";
+const isBusy = (e: unknown) => e instanceof HttpError && (e.details as { agentCode?: unknown } | undefined)?.agentCode === "busy";
+export async function waitsForTrial(db: Queryable, deviceId: string): Promise<boolean> {
+  const st = await stateRow(db, deviceId);
+  return st?.status === "pending" && st.message === TRIAL;
+}
 
 interface StatePatch {
   setId: string | null;
@@ -280,7 +297,7 @@ async function mergeFor(ctx: Ctx, d: MemberRow, set: SetRow, doc: ConfigSetDoc, 
       lent = true;
     }
   }
-  let r = applySet({ config: input, doc, device: setDevice(d), managed, schedules: scheduleEffect(doc, clock(ctx)) });
+  let r = applySet({ config: input, doc, device: setDevice(d, clear), managed, schedules: scheduleEffect(doc, clock(ctx)) });
   if (lent) {
     const { addressing: _lent, ...config } = r.config;
     r = { ...r, config, changed: canonicalJson(config) !== canonicalJson(clear) };
@@ -398,6 +415,11 @@ async function syncNow(ctx: Ctx, deviceId: string, opts: SyncOptions, attempt: n
       void ctx.live.pushDevice(deviceId);
       return { ...base, result: "pending", message };
     }
+    if (isBusy(e)) {
+      await saveState(ctx.db, deviceId, { setId: set.id, status: "pending", message: TRIAL, desiredHash: hash });
+      void ctx.live.pushDevice(deviceId);
+      return { ...base, result: "pending", message: TRIAL };
+    }
     // the configuration changed on the device meanwhile (its current one is stored now): merged again, once
     if (e instanceof HttpError && e.status === 409 && attempt === 1) return syncNow(ctx, deviceId, opts, 2);
     const message = `the device refused the configuration: ${errText(e)}`.slice(0, 2000);
@@ -441,8 +463,8 @@ async function leaveNow(ctx: Ctx, d: MemberRow, st: StateRow | null, opts: SyncO
     if (l.summary.some((x) => NETWORK_CHANGE.test(x))) reapplyPolicySoon(ctx, opts.userId);
     return { ...base, result: "pushed", message: null };
   } catch (e) {
-    const offline = e instanceof HttpError && e.code === "offline";
-    const message = offline ? "offline: the set's items become its own when it connects" : `the device refused the configuration: ${errText(e)}`;
+    const offline = (e instanceof HttpError && e.code === "offline") || isBusy(e);
+    const message = isBusy(e) ? TRIAL : offline ? "offline: the set's items become its own when it connects" : `the device refused the configuration: ${errText(e)}`;
     await saveState(ctx.db, d.id, { setId: oldSet, status: offline ? "pending" : "failed", message: message.slice(0, 2000), ...(offline ? {} : { failedHash: hash }) });
     return { ...base, result: offline ? "pending" : "failed", message };
   }

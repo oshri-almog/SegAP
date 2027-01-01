@@ -21,7 +21,7 @@ import { bootNow } from "./boot.js";
 import { loginGiven, loginRenewed } from "./loginHolders.js";
 import { keyMismatch, mgmtCapable, mgmtCapsOf, mgmtState, statusMgmtParams, statusMgmtSet, toPending, type PendingRow } from "./manage.js";
 import { encryptSecretFields, mgmtKey, readMgmt, relay, routeOf, routeSigns, signedCall } from "./mgmt.js";
-import { getNodeRow, nodeRoute, type NodeRow } from "./nodes.js";
+import { getNodeRow, nodeRoute, ownedProblem, ownerOf, type NodeRow } from "./nodes.js";
 
 type Json = Record<string, unknown>;
 
@@ -850,6 +850,8 @@ export async function pushNodeConfig(db: Queryable, ring: KeyRing, hub: AgentHub
   const blocked = pendingBlock(n, opts.job?.id);
   if (blocked) throw blocked;
   const plan = await planPush(db, ring, hub, n, config, opts.confirmS, log);
+  const owned = ownedProblem(n, plan.sent);
+  if (owned) throw new HttpError(409, "node_owned", owned, { deviceId: ownerOf(n)!.deviceId, parts: ownerOf(n)!.parts });
   requireAcknowledged(plan, opts.acknowledge, opts.implied);
   const { previous, clear } = plan;
   let rev: string;

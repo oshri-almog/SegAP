@@ -41,6 +41,10 @@ the tailnet without another device's network shadowing it, and what lets access-
 - **After renumbering** an applied access policy is applied again (shares and tailnet grants name subnets). A network
   shared into the tailnet advertises its new subnet: approve it in the Tailscale admin console (*Machines* → the
   network's node → *Edit route settings*) unless an auto-approver covers the pool.
+- **An ESP32 device** (0.3) gives each further radio or port of a network a `/26` of its own, from the top of its block down, and
+  reports them (`router.segments`). They aren't in the configuration. The server shows them with their network, counts them in
+  overlaps with other devices, and gives a renumbered network one of their `/24`s only when nothing else is free (the device then
+  moves them).
 - **Not covered yet:** USB link subnets (a phone's link to a board, `10.48.x`) and the boards' own LAN subnets.
 
 ## API

@@ -5,7 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import {
-  CAP_ACL, TARGET_PATTERNS, portProblem, targetKind,
+  CAP_ACL, CAP_ESP32, TARGET_PATTERNS, portProblem, targetKind,
   type AclProto, type AclRule, type AclSelector, type AclShare, type AclStatus, type Policy, type PolicyProblem,
   type PolicyRule, type PolicyTestResult, type PolicyWarning, type ShareEnforcement,
 } from "@segap/shared";
@@ -24,6 +24,8 @@ export interface FleetGroup {
   shareSubnet: boolean;
   devicesSeeEachOther: boolean;
   canReach: string[];
+  /** ESP32 devices: its subnets on further radios and ports, as the device reported them. */
+  more?: string[];
 }
 
 export interface FleetLease {
@@ -38,6 +40,8 @@ export interface FleetLink {
   serial: string;
   enabled: boolean;
   remoteSubnets: string[];
+  /** The board's own address, when the device offers it to the tailnet (`shareBoard`): an address of the device. */
+  sharedIp?: string | null;
 }
 
 export interface FleetClient {
@@ -197,6 +201,12 @@ function networksOf(f: Fleet, t: string): NetRef[] {
   return out;
 }
 
+/** A network's subnets: its own, and those on further radios and ports of an ESP32 device. */
+const cidrsOf = (g: FleetGroup): string[] => [networkCidr(g.gateway, g.prefix), ...(g.more ?? [])].filter((c): c is string => !!c);
+/** The boards on [d]'s USB that the tailnet reaches through it. */
+const sharedBoards = (d: FleetDevice, serial?: string): string[] =>
+  d.usbLinks.filter((l) => l.enabled && l.sharedIp && (!serial || l.serial.toUpperCase() === serial)).map((l) => l.sharedIp!);
+
 /** Where a client is known: its fixed IP's network, and the networks it was seen on. */
 function clientNetworks(f: Fleet, mac: string): { ref: NetRef; ip: string | null }[] {
   const out: { ref: NetRef; ip: string | null }[] = [];
@@ -250,10 +260,8 @@ function resolveOn(f: Fleet, d: FleetDevice, t: string, side: "src" | "dst", unk
     case "network": {
       for (const { device, group } of networksOf(f, t)) {
         if (device.id === d.id) r.local.push({ group: group.id });
-        else if (side === "dst" && group.shareSubnet) {
-          const c = networkCidr(group.gateway, group.prefix);
-          if (c) r.remote.push({ cidr: c });
-        } else if (side === "src" && group.tailscale && device.tailnetIp) {
+        else if (side === "dst" && group.shareSubnet) r.remote.push(...cidrsOf(group).map((cidr) => ({ cidr })));
+        else if (side === "src" && group.tailscale && device.tailnetIp) {
           r.remote.push({ tailnet: `${device.tailnetIp}/32` });
         }
       }
@@ -280,11 +288,13 @@ function resolveOn(f: Fleet, d: FleetDevice, t: string, side: "src" | "dst", unk
       else {
         const other = f.devices.find((x) => x.id === id);
         if (other?.tailnetIp) r.remote.push({ tailnet: `${other.tailnetIp}/32` });
+        if (other && side === "dst") r.remote.push(...sharedBoards(other).map((ip) => ({ cidr: `${ip}/32` })));
       }
       break;
     }
     case "board": {
       const serial = t.slice("board:".length).toUpperCase();
+      if (side === "dst") for (const o of f.devices) if (o.id !== d.id) r.remote.push(...sharedBoards(o, serial).map((ip) => ({ cidr: `${ip}/32` })));
       for (const l of d.usbLinks) {
         if (!l.enabled || l.serial.toUpperCase() !== serial) continue;
         r.local.push({ link: l.id });
@@ -479,10 +489,8 @@ function tailnetSide(f: Fleet, t: string, side: "src" | "dst", warn: (m: string)
       for (const { device, group } of networksOf(f, t)) {
         if (side === "src") {
           if (group.tailscale && device.tailnetIp) out.push({ expr: device.tailnetIp, device: device.id });
-        } else if (group.shareSubnet) {
-          const c = networkCidr(group.gateway, group.prefix);
-          if (c) out.push({ expr: c, device: device.id });
-        } else warn(`${group.name} on ${device.name} isn't shared into the tailnet (share subnet is off): the tailnet can't reach it`);
+        } else if (group.shareSubnet) out.push(...cidrsOf(group).map((c) => ({ expr: c, device: device.id })));
+        else warn(`${group.name} on ${device.name} isn't shared into the tailnet (share subnet is off): the tailnet can't reach it`);
       }
       break;
     case "client": {
@@ -497,8 +505,13 @@ function tailnetSide(f: Fleet, t: string, side: "src" | "dst", warn: (m: string)
     case "segap": {
       const d = f.devices.find((x) => x.id === t.slice(6));
       if (d?.tailnetIp) out.push({ expr: d.tailnetIp, device: d.id });
+      // a board it offers to the tailnet is an address of the device: who may open the device's page may open the board's
+      if (d && side === "dst") out.push(...sharedBoards(d).map((ip) => ({ expr: ip, device: d.id })));
       break;
     }
+    case "board":
+      if (side === "dst") for (const d of f.devices) out.push(...sharedBoards(d, t.slice(6).toUpperCase()).map((ip) => ({ expr: ip, device: d.id })));
+      break;
     default:
       break;
   }
@@ -610,7 +623,11 @@ export function compile(p: Policy, f: Fleet): Compiled {
   for (const mac of unknownClients) warn(null, `client:${mac} has no fixed IP and hasn't been seen on a SegAP network: its rules apply on every network until it is`);
   for (const s of shares) {
     const d = f.devices.find((x) => x.id === s.deviceId)!;
-    if (s.enforcement === "no-cap") warn(null, `${d.name} doesn't enforce access rules yet (update its SegAP)`);
+    if (s.enforcement === "no-cap") {
+      warn(null, d.caps.includes(CAP_ESP32)
+        ? `${d.name} doesn't enforce access rules: a deny rule doesn't hold for what goes through it, only its networks' own settings and the tailnet's grants do`
+        : `${d.name} doesn't enforce access rules yet (update its SegAP)`);
+    }
     if (s.enforcement === "no-firewall") warn(null, `${d.name} runs the Shizuku engine, which has no firewall: its share isn't enforced (use the root engine)`);
   }
   return { problems, warnings, shares, grants: grantsOf(p, f, warn) };
