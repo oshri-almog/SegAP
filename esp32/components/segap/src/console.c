@@ -158,7 +158,7 @@ static void cmd_rc32(int n, char **w) {
     segap_why_t why = { "" };
     char *a = NULL;
     bool json = !strcmp(line, "status") || !strcmp(line, "clients") || !strcmp(line, "config");      // over when the object is
-    uint32_t most = json ? 5000 : !strcmp(line, "log") ? 3000 : PATIENCE;       // nobody knows when a log is complete
+    uint32_t most = json ? 5000 : !strcmp(line, "log") ? 3000 : UINT32_MAX;     // nobody knows when a log is complete
     if (segap_usb_console(b.serial, line, json ? SEGAP_ANSWER_JSON : SEGAP_ANSWER_TEXT, patience < most ? patience : most, &a, &why) != ESP_OK) puts(why.text);
     else puts(a);
     free(a);
