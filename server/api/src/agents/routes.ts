@@ -13,7 +13,8 @@ import { sha256 } from "../crypto.js";
 import { exec, one } from "../db.js";
 import { revokeEnrollKeyAtHello } from "../enrollKeys.js";
 import { HttpError, parse } from "../http.js";
-import { giveRefusedLogins, phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
+import { onLoginWanted, onReport } from "../services/boardLogins.js";
+import { phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
 import { deliverShare } from "../services/policy.js";
 import { atHello } from "../services/addressing.js";
 import { atHello as setAtHello, noteDeviceConfig } from "../services/configsets.js";
@@ -33,6 +34,8 @@ declare module "fastify" {
   }
 }
 
+/** In `welcome`. What an agent may count on is in `features`. */
+const SERVER_VERSION = "0.1.0";
 const HELLO_TIMEOUT_MS = 10_000;
 /** PROTOCOL.md: a ping every 30 s; no frame (pong or message) for 90 s = a dead connection. */
 const PING_MS = 30_000;
@@ -168,8 +171,7 @@ class AgentSession {
         // per-network Tailscale nodes (every live report, none included: episodes end when a node is not reported) and
         // their automatic login (tsnodes.ts), never awaited here
         tsNodes(ctx).onTelemetry(this.deviceId, m.ts ?? []);
-        void giveRefusedLogins(ctx.db, ctx.ring, ctx.agents, this.deviceId, m.rc32, ctx.log)
-          .catch((e) => ctx.log?.warn({ err: e, deviceId: this.deviceId }, "giving a unit's login failed"));
+        background(ctx.log, "giving a unit's login failed", onReport(ctx, this.deviceId, m.rc32), { deviceId: this.deviceId });
         return;
       }
       case "tel.batch": {
@@ -200,6 +202,8 @@ class AgentSession {
         } else if (m.kind === "rc32.prepared" || m.kind === "rc32.config.changed") {
           // the RC32 on its USB (HaLowRouter management over USB): never awaited by the socket's other messages' order
           background(ctx.log, `could not handle ${m.kind}`, onBoardEvent(ctx, this.deviceId, m.kind, m.data), { deviceId: this.deviceId });
+        } else if (m.kind === "rc32.login.wanted") {
+          background(ctx.log, "a login request failed", onLoginWanted(ctx, this.deviceId, m.data), { deviceId: this.deviceId });
         } else if (m.kind === "node.confirm.delivered") {
           // the agent delivered confirms the server signed in advance while it had lost the server (services/arm.ts)
           background(ctx.log, "could not handle delivered confirms", onConfirmDelivered(ctx, this.deviceId, m.data), { deviceId: this.deviceId });
@@ -252,6 +256,7 @@ class AgentSession {
     const welcome: Welcome = {
       t: "welcome", deviceId: this.deviceId, name: row.name, time: Date.now(),
       telemetry: { intervalS: s.telemetry.intervalS, watchIntervalS: s.telemetry.watchIntervalS, location: s.telemetry.location },
+      server: { version: SERVER_VERSION, features: ["login.ask"] },
     };
     this.socket.send(JSON.stringify(welcome));
     this.welcomed = true;

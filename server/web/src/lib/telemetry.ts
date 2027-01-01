@@ -71,6 +71,10 @@ export interface RouterInfo {
   radios: RouterRadio[];
   /** Its status page's warnings (none from older versions). */
   warnings: string[];
+  /** ESP32 boards: 1 or 2 after repeated crashes, without their optional parts; 0: normally. */
+  safeMode: number;
+  /** ESP32 boards: the last crash in one line. */
+  crash: string | null;
 }
 
 export interface RouterUplink {
@@ -255,6 +259,8 @@ function parseRouter(r: Record<string, unknown> | null): RouterInfo | null {
       .filter(isObj)
       .map((x) => ({ name: str(x, "name") ?? "?", band: strOf(x, "band"), channel: num(x, "channel"), sharedWithUplink: bool(x, "sharedWithUplink"), up: bool(x, "up") })),
     warnings: arr(r, "warnings").filter((x): x is string => typeof x === "string" && x !== ""),
+    safeMode: num(r, "safeMode") ?? 0,
+    crash: strOf(r, "crash"),
   };
 }
 

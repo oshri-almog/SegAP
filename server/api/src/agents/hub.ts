@@ -138,7 +138,7 @@ export class AgentHub {
   add(c: AgentConnection) {
     const old = this.conns.get(c.deviceId);
     if (old && old !== c) {
-      old.failAll("the phone reconnected", true);
+      old.failAll("the device reconnected", true);
       try {
         old.socket.close(4000, "replaced");
       } catch {

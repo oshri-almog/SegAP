@@ -88,6 +88,30 @@ describe("applySet: a board with one Wi-Fi network (cap esp32)", () => {
     const again = applySet({ config: r.config, doc: d, device: board, managed: r.managed });
     expect(again.changed).toBe(false);
   });
+  it("keeps the set's other networks while it can do one only: a board back on an older version for a while", () => {
+    const d = doc({ networks: [net({ id: "fnet000001", name: "Crew", password: "crew-pass-1", canReach: ["fnet000002"] }),
+      net({ id: "fnet000002", name: "Guests", password: "guest-pass-1", shareSubnet: true }), net({ id: "fnet000003", name: "Cams", password: "cams-pass-1", enabled: false })],
+    clients: { blocked: [], fixed: [{ mac: "0e:5e:a1:00:7c:41", network: "fnet000002", host: 20, label: "door" }] } });
+    const all = applySet({ config: own("Home"), doc: d, device: { ...board, oneNetwork: false }, managed: EMPTY_MANAGED });
+    expect(groupsOf(all.config)).toHaveLength(4);
+    // the device's own choice per network: which radios it is on
+    for (const x of groupsOf(all.config)) x["on"] = ["radio0"];
+    const old = applySet({ config: all.config, doc: d, device: board, managed: all.managed });
+    expect([old.problems, old.changed, old.summary]).toEqual([[], false, []]);
+    expect(old.managed.networks.sort()).toEqual(["fnet000001", "fnet000002", "fnet000003"]);
+    // a change of the set reaches the network it runs; the others wait
+    const d2 = doc({ ...d, networks: d.networks.map((n) => ({ ...n, leaseHours: 3 })) });
+    const edited = applySet({ config: old.config, doc: d2, device: board, managed: old.managed });
+    expect(groupsOf(edited.config).map((x) => [x["id"], x["leaseHours"]])).toEqual([["g1", 12], ["fnet000001", 3], ["fnet000002", 12], ["fnet000003", 12]]);
+    expect(g(edited.config, "fnet000001")!["canReach"]).toEqual(["fnet000002"]);
+    // and back on the newer version everything follows
+    const back = applySet({ config: edited.config, doc: d2, device: { ...board, oneNetwork: false }, managed: edited.managed });
+    expect(groupsOf(back.config).map((x) => [x["leaseHours"], x["on"]])).toEqual([[12, ["radio0"]], [3, ["radio0"]], [3, ["radio0"]], [3, ["radio0"]]]);
+    // what the set no longer has still goes
+    const less = applySet({ config: old.config, doc: doc({ networks: d.networks.slice(0, 2) }), device: board, managed: old.managed });
+    expect(groupsOf(less.config).map((x) => x["id"])).toEqual(["g1", "fnet000001", "fnet000002"]);
+    expect(less.summary).toContain('network "Cams" removed');
+  });
   it("other routers get all of the set's networks as before", () => {
     const r = applySet({ config: own("Home"), doc: doc({ networks: [net()] }), device: rdev, managed: EMPTY_MANAGED });
     expect(groupsOf(r.config)).toHaveLength(2);

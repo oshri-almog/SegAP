@@ -1,6 +1,6 @@
 /* Devices (SegAP phones and routers): rows and their API summary. */
-import { CAP_AUTO24, isFleetId, readSetDoc, scheduleEffect } from "@segap/shared";
-import type { DeviceSummary, EngineState, Platform, RouterTelemetry, TsNodeTelemetry, UplinkTelemetry } from "@segap/shared";
+import { CAP_AUTO24, CAP_CONSOLE, CAP_COREDUMP, CAP_INSTALL, CAP_TRIAL, isFleetId, readSetDoc, scheduleEffect } from "@segap/shared";
+import type { DeviceSummary, EngineState, Platform, RemoteFeature, RouterTelemetry, TsNodeTelemetry, UplinkTelemetry } from "@segap/shared";
 import { iso, many, one, type Queryable } from "../db.js";
 
 export interface DeviceRow {
@@ -20,6 +20,7 @@ export interface DeviceRow {
   arch: string | null;
   ts_auto_login: boolean;
   ts_login_paused: string[];
+  board_logins: boolean;
   caps: string[];
   online: boolean;
   connected_at: Date | null;
@@ -55,7 +56,7 @@ export interface TelSnapshot {
 }
 
 export const DEVICE_COLUMNS = `d.id, d.name, d.site_id, d.enrolled_at, d.deleted_at, d.notes, d.app_version, d.app_code, d.model,
-  d.android, d.root, d.platform, d.os, d.arch, d.ts_auto_login, d.ts_login_paused, d.caps, d.online, d.connected_at, d.last_seen_at, d.config_rev,
+  d.android, d.root, d.platform, d.os, d.arch, d.ts_auto_login, d.ts_login_paused, d.board_logins, d.caps, d.online, d.connected_at, d.last_seen_at, d.config_rev,
   (SELECT c.rev_id FROM device_configs c WHERE c.device_id = d.id AND c.rev = d.config_rev ORDER BY c.id DESC LIMIT 1) AS config_rev_id,
   d.last_tel, d.last_tel_at, d.last_seq,
   ST_Y(d.location::geometry) AS lat, ST_X(d.location::geometry) AS lon, d.location_acc, d.location_at`;
@@ -98,6 +99,9 @@ export async function deviceExtras(db: Queryable, deviceIds: string[], now = new
   return out;
 }
 
+const REMOTE: [string, RemoteFeature][] = [[CAP_CONSOLE, "console"], [CAP_COREDUMP, "crash"], [CAP_INSTALL, "install"], [CAP_TRIAL, "trial"]];
+
+/** The summary anybody may see: `loginRequests` is filled in for admins only (services/boardLogins.ts loginRequests). */
 export function toDeviceSummary(r: DeviceRow, extras?: DeviceExtras): DeviceSummary {
   const tel = r.last_tel;
   const eng = tel?.phone?.engine ?? null;
@@ -132,6 +136,9 @@ export function toDeviceSummary(r: DeviceRow, extras?: DeviceExtras): DeviceSumm
     activeProfileId: extras?.activeProfileId ?? null,
     configSet: extras?.configSet ?? null,
     auto24: (r.caps ?? []).includes(CAP_AUTO24),
+    remote: REMOTE.filter(([cap]) => (r.caps ?? []).includes(cap)).map(([, f]) => f),
+    boardLogins: r.board_logins,
+    loginRequests: [],
     clientCount: tel?.phone?.clients?.length ?? 0,
     rc32Count: tel?.rc32?.length ?? 0,
     battery: bat ? { pct: bat.pct ?? null, charging: bat.charging ?? null, tempC: bat.tempC ?? null } : null,

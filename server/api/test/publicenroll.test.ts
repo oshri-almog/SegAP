@@ -759,7 +759,7 @@ describe("the enroll answer", () => {
     const lost = await routerWithKey("Lost router");
     const del = await call("DELETE", `/api/v1/devices/${lost.res.deviceId}`);
     expect(del.status).toBe(200);
-    expect(del.json).toEqual({});
+    expect(del.json).toEqual({ logins: [], networks: expect.any(Array) });
     expect(fake.keys.has(lost.keyId)).toBe(false);
     expect((await revokes(lost.keyId)).at(-1)!.details).toEqual({ ok: true, keyId: lost.keyId, reason: "removed" });
     // a connected router with its router node and network nodes on the tailnet

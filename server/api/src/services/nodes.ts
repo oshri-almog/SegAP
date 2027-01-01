@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import type pg from "pg";
 import type { JobKind, JobState, NodeLink, NodeSummary } from "@segap/shared";
-import { iso, many, one, tx, type Db, type Queryable } from "../db.js";
+import { exec, iso, many, one, tx, type Db, type Queryable } from "../db.js";
 import { readUnitDetails } from "../halow.js";
 import { manageOf, mgmtSummary } from "./manage.js";
 import { DEFAULT_SETTINGS } from "./settings.js";
@@ -154,6 +154,23 @@ export const firstPhoneApproved = (update: string, returning = "id, via_device_i
                           AND ${hasApprovedPhoneSql("tw.id", "tw.site_id")})
      ON CONFLICT DO NOTHING)
    SELECT count(*)::int AS n FROM u`;
+
+/**
+ * An admin approves device [deviceId] for the unit (also a first-reach approval becomes the admin's: pairing goes only
+ * through devices an admin approved). Once the unit's row is free, like a phone's report of it ([withUnit]): a report
+ * waiting for the row then sees the approval, and the approval waits for a report that came first. Returns whether it
+ * changed anything.
+ */
+export async function approveDevice(db: Db, nodeId: string, deviceId: string, userId: string): Promise<boolean> {
+  return tx(db, async (c) => {
+    await c.query("SELECT 1 FROM nodes WHERE id = $1 FOR NO KEY UPDATE", [nodeId]);
+    return (await exec(c,
+      `INSERT INTO node_trust (node_id, device_id, approved_by, source)
+       SELECT $1, d.id, $3, 'admin' FROM devices d WHERE d.id = $2 AND d.deleted_at IS NULL
+       ON CONFLICT (node_id, device_id) DO UPDATE SET source = 'admin', approved_by = coalesce(node_trust.approved_by, EXCLUDED.approved_by)
+         WHERE node_trust.source <> 'admin'`, [nodeId, deviceId, userId])) > 0;
+  });
+}
 
 /**
  * The advisory-lock keys of identity [k] (bigints, as text), in the one order every transaction takes them
