@@ -277,6 +277,9 @@ esp_err_t ext_hub_port_get_speed(ext_hub_handle_t ext_hub_hdl, uint8_t port_num,
  */
 esp_err_t ext_hub_request(ext_port_hdl_t port_hdl, ext_port_parent_request_data_t *data, void *user_arg);
 
+// SegAP P6: the hub's address
+uint8_t ext_hub_get_addr(ext_hub_handle_t ext_hub_hdl);
+
 #ifdef __cplusplus
 }
 #endif

@@ -20,6 +20,7 @@
 #include "esp_memory_utils.h"
 
 #include "hal/usb_dwc_hal.h"
+#include "hal/usb_dwc_ll.h"
 #include "hcd.h"
 #include "usb_private.h"
 #include "usb/usb_types_ch9.h"
@@ -83,6 +84,13 @@
 #define URB_HCD_STATE_PENDING                   1   // The URB is enqueued and pending execution
 #define URB_HCD_STATE_INFLIGHT                  2   // The URB is currently in flight
 #define URB_HCD_STATE_DONE                      3   // The URB has completed execution or is retired, and is waiting to be dequeued
+
+// SegAP P12: how long a channel gets to stop. It takes microseconds; the original waits without a limit.
+#define PIPE_HALT_MAX_MS                        1000
+
+// SegAP P12: the errors of a channel, as in usb_dwc_hal.c
+#define CHAN_ERRORS_MSK                         (USB_DWC_LL_INTR_CHAN_STALL | USB_DWC_LL_INTR_CHAN_BBLEER | \
+                                                 USB_DWC_LL_INTR_CHAN_BNAINTR | USB_DWC_LL_INTR_CHAN_XCS_XACT_ERR)
 
 // -------------------- Convenience ------------------------
 
@@ -233,7 +241,8 @@ struct pipe_obj {
             uint32_t waiting_halt: 1;
             uint32_t pipe_cmd_processing: 1;
             uint32_t has_urb: 1;            // Indicates there is at least one URB either pending (deferred), in-flight, or done
-            uint32_t reserved29: 29;
+            uint32_t chan_error: 1;         // SegAP P12: the channel reported an error and hasn't stopped yet
+            uint32_t reserved28: 28;
         };
         uint32_t val;
     } cs_flags;
@@ -272,6 +281,9 @@ struct port_obj {
         uint32_t val;
     } flags;
     int periph_idx;                                 // Peripheral index of this port. Used for initialization check
+    bool fsls_only;                                 // SegAP P9: the bus stays at full speed
+    usb_dwc_hal_chan_t *stuck[16];                  // SegAP P12: channels that never stopped; nobody gets them until they do, or the core is reset
+    int stuck_num;
     // FIFO related
     usb_dwc_hal_fifo_config_t fifo_config;          // FIFO config to be applied at HAL level
     // Port callback and context
@@ -285,6 +297,8 @@ struct port_obj {
 // With s_port_inited[] we can check if a port has been initialized -> to provide singleton handle for each root port
 // Each peripheral is a root port
 static bool s_port_inited[HCD_NUM_PORTS] = {0};
+
+static volatile uint32_t s_split_errors;            // SegAP P12: errors that came without "channel halted"
 
 // ------------------------------------------------- Forward Declare ---------------------------------------------------
 
@@ -560,6 +574,7 @@ static inline hcd_pipe_event_t pipe_decode_error_event(usb_dwc_hal_chan_error_t 
  * @param pipe Pipe object
  * @return
  *    - ESP_OK: Pipe halted (or was already halted)
+ *    - ESP_ERR_TIMEOUT: SegAP P12: the channel didn't stop within PIPE_HALT_MAX_MS. The pipe counts as halted, its device as dead
  */
 static esp_err_t _pipe_cmd_halt(pipe_t *pipe);
 
@@ -812,8 +827,9 @@ static bool _internal_port_event_notify_from_isr(port_t *port);
  * @note This function is blocking (will exit and re-enter the critical section to do so)
  *
  * @param pipe Pipe object
+ * @return false SegAP P12: there was none within PIPE_HALT_MAX_MS
  */
-static void _internal_pipe_event_wait(pipe_t *pipe);
+static bool _internal_pipe_event_wait(pipe_t *pipe);
 
 /**
  * @brief Notify (from an ISR context) the thread/task waiting for an internal pipe event
@@ -837,10 +853,19 @@ static void _internal_port_event_wait(port_t *port)
     /* We need to loop as task notifications can come from anywhere. If we this
     was a port event notification, task_waiting_port_notif will have been cleared
     by the notifier. */
+    // SegAP P12: with a limit. The one caller disables the port, and looks at its state afterwards: a device that is pulled out at that
+    // moment brings another event
+    const TickType_t start = xTaskGetTickCount();
     while (port->task_waiting_port_notif != NULL) {
+        const TickType_t waited = xTaskGetTickCount() - start;
+        if (waited >= pdMS_TO_TICKS(PIPE_HALT_MAX_MS)) {
+            port->task_waiting_port_notif = NULL;
+            port->flags.disable_requested = 0;
+            break;
+        }
         HCD_EXIT_CRITICAL();
         // Wait to be notified from ISR
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(PIPE_HALT_MAX_MS) - waited);
         HCD_ENTER_CRITICAL();
     }
 }
@@ -859,7 +884,7 @@ static bool USB_HOST_ISR_ATTR _internal_port_event_notify_from_isr(port_t *port)
     return (xTaskWoken == pdTRUE);
 }
 
-static void _internal_pipe_event_wait(pipe_t *pipe)
+static bool _internal_pipe_event_wait(pipe_t *pipe)
 {
     // There must NOT be another thread/task already waiting for an internal event
     assert(pipe->task_waiting_pipe_notif == NULL);
@@ -867,12 +892,19 @@ static void _internal_pipe_event_wait(pipe_t *pipe)
     /* We need to loop as task notifications can come from anywhere. If we this
     was a pipe event notification, task_waiting_pipe_notif will have been cleared
     by the notifier. */
+    const TickType_t start = xTaskGetTickCount();
     while (pipe->task_waiting_pipe_notif != NULL) {
+        const TickType_t waited = xTaskGetTickCount() - start;
+        if (waited >= pdMS_TO_TICKS(PIPE_HALT_MAX_MS)) {
+            pipe->task_waiting_pipe_notif = NULL;
+            return false;
+        }
         // Wait to be unblocked by notified
         HCD_EXIT_CRITICAL();
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(PIPE_HALT_MAX_MS) - waited);
         HCD_ENTER_CRITICAL();
     }
+    return true;
 }
 
 static bool USB_HOST_ISR_ATTR _internal_pipe_event_notify(pipe_t *pipe, bool from_isr)
@@ -933,6 +965,10 @@ static hcd_port_event_t USB_HOST_ISR_ATTR _intr_hdlr_hprt(port_t *port, usb_dwc_
         port->state = HCD_PORT_STATE_RECOVERY;
         port_event = HCD_PORT_EVENT_DISCONNECTION;
         port->flags.conn_dev_ena = 0;
+        if (port->task_waiting_port_notif != NULL) {    // SegAP P12: nobody else would wake it
+            port->flags.disable_requested = 0;
+            *yield |= _internal_port_event_notify_from_isr(port);
+        }
         break;
     }
     case USB_DWC_HAL_PORT_EVENT_ENABLED: {
@@ -987,6 +1023,68 @@ static hcd_port_event_t USB_HOST_ISR_ATTR _intr_hdlr_hprt(port_t *port, usb_dwc_
     return port_event;
 }
 
+// SegAP P12: own copies of usb_dwc_hal_chan_decode_intr() and usb_dwc_hal_chan_request_halt() (ESP-IDF 5.5.5, hal/usb_dwc_hal.c,
+// Apache-2.0). The original asserts that an error and "channel halted" come together. They don't always (ESP-IDF 5.5.7 dropped the
+// assertion, and its decoder reports the error at once): then the channel would be used again while it still runs. Here an error is
+// only noted until the channel has stopped, and reported then.
+static usb_dwc_hal_chan_event_t USB_HOST_ISR_ATTR _chan_decode_intr(pipe_t *pipe, usb_dwc_hal_chan_t *chan_obj)
+{
+    const uint32_t intrs = usb_dwc_ll_hcint_read_and_clear_intrs(chan_obj->regs);
+    if (!chan_obj->flags.active) {
+        return USB_DWC_HAL_CHAN_EVENT_NONE;     // what is left of a transfer that has been given up
+    }
+    if (intrs & CHAN_ERRORS_MSK) {
+        if (intrs & USB_DWC_LL_INTR_CHAN_STALL) {
+            chan_obj->error = USB_DWC_HAL_CHAN_ERROR_STALL;
+        } else if (intrs & USB_DWC_LL_INTR_CHAN_BBLEER) {
+            chan_obj->error = USB_DWC_HAL_CHAN_ERROR_PKT_BBL;
+        } else if (intrs & USB_DWC_LL_INTR_CHAN_BNAINTR) {
+            chan_obj->error = USB_DWC_HAL_CHAN_ERROR_BNA;
+        } else {
+            chan_obj->error = USB_DWC_HAL_CHAN_ERROR_XCS_XACT;
+        }
+        pipe->cs_flags.chan_error = 1;
+    }
+    if (!(intrs & USB_DWC_LL_INTR_CHAN_CHHLTD)) {
+        if (!(intrs & (CHAN_ERRORS_MSK | USB_DWC_LL_INTR_CHAN_XFERCOMPL))) {
+            return USB_DWC_HAL_CHAN_EVENT_NONE;
+        }
+        if (intrs & CHAN_ERRORS_MSK) {
+            s_split_errors++;
+        }
+        // A short interrupt IN packet, or an error that didn't stop the channel: stop it, and "channel halted" follows
+        if (usb_dwc_ll_hcchar_chan_is_enabled(chan_obj->regs)) {
+            usb_dwc_ll_hcchar_disable_chan(chan_obj->regs);
+            return USB_DWC_HAL_CHAN_EVENT_NONE;
+        }
+        if (!(intrs & USB_DWC_LL_INTR_CHAN_BNAINTR)) {
+            return USB_DWC_HAL_CHAN_EVENT_NONE; // stopped, its interrupt is still to come
+        }
+        // Stopped by itself: usb_dwc_hal.c says that "channel halted" never comes after "buffer not available"
+    }
+    chan_obj->flags.active = 0;
+    const bool halt_requested = chan_obj->flags.halt_requested;
+    chan_obj->flags.halt_requested = 0;         // also after an error: else the end of the next transfer would be taken for it
+    if (pipe->cs_flags.chan_error) {
+        pipe->cs_flags.chan_error = 0;
+        return USB_DWC_HAL_CHAN_EVENT_ERROR;
+    }
+    return halt_requested ? USB_DWC_HAL_CHAN_EVENT_HALT_REQ : USB_DWC_HAL_CHAN_EVENT_CPLT;
+}
+
+static bool _chan_request_halt(usb_dwc_hal_chan_t *chan_obj)
+{
+    if (!chan_obj->flags.active) {
+        return true;
+    }
+    chan_obj->flags.halt_requested = 1;
+    // One that has stopped already has its interrupt pending. Disabling it again could leave the bit set for the next transfer
+    if (usb_dwc_ll_hcchar_chan_is_enabled(chan_obj->regs)) {
+        usb_dwc_ll_hcchar_disable_chan(chan_obj->regs);
+    }
+    return false;
+}
+
 /**
  * @brief Handles a HAL channel interrupt
  *
@@ -1000,7 +1098,7 @@ static hcd_port_event_t USB_HOST_ISR_ATTR _intr_hdlr_hprt(port_t *port, usb_dwc_
  */
 static hcd_pipe_event_t USB_HOST_ISR_ATTR _intr_hdlr_chan(pipe_t *pipe, usb_dwc_hal_chan_t *chan_obj, bool *yield)
 {
-    usb_dwc_hal_chan_event_t chan_event = usb_dwc_hal_chan_decode_intr(chan_obj);
+    usb_dwc_hal_chan_event_t chan_event = _chan_decode_intr(pipe, chan_obj);   // SegAP P12
     hcd_pipe_event_t event = HCD_PIPE_EVENT_NONE;
 
     switch (chan_event) {
@@ -1036,6 +1134,10 @@ static hcd_pipe_event_t USB_HOST_ISR_ATTR _intr_hdlr_chan(pipe_t *pipe, usb_dwc_
             // underflow buffer_num_to_exec and parse an empty slot (the urb != NULL assertion in
             // _buffer_parse()), so drop the event instead.
             ESP_DRAM_LOGD(HCD_DWC_TAG, "Channel error with no buffer executing, ignored");
+            if (pipe->task_waiting_pipe_notif != NULL) {        // SegAP P2
+                pipe->state = HCD_PIPE_STATE_HALTED;
+                *yield |= _internal_pipe_event_notify(pipe, true);
+            }
             break;
         }
         // Get and store the pipe error event
@@ -1048,6 +1150,10 @@ static hcd_pipe_event_t USB_HOST_ISR_ATTR _intr_hdlr_chan(pipe_t *pipe, usb_dwc_
         _buffer_done(pipe, stop_idx, pipe->last_event, false);
         // Parse the buffer
         _buffer_parse(pipe);
+        // SegAP P2, https://github.com/espressif/esp-usb/issues/633: the channel stopped with an error while a task waits for its halt
+        if (pipe->task_waiting_pipe_notif != NULL) {
+            *yield |= _internal_pipe_event_notify(pipe, true);
+        }
         break;
     }
     case USB_DWC_HAL_CHAN_EVENT_HALT_REQ: {
@@ -1214,6 +1320,25 @@ static void port_obj_free(port_t *port)
     free(port->frame_list);
     free(port->hal);
     free(port);
+}
+
+// SegAP P12. `all`: the core has been reset and has forgotten them
+static void _chan_stuck_free(port_t *port, bool all)
+{
+    int n = 0;
+    for (int i = 0; i < port->stuck_num; i++) {
+        usb_dwc_hal_chan_t *chan_obj = port->stuck[i];
+        if (!all && usb_dwc_ll_hcchar_chan_is_enabled(chan_obj->regs)) {
+            port->stuck[n++] = chan_obj;
+            continue;
+        }
+        if (!all) {
+            port->hal->channels.hdls[chan_obj->flags.chan_idx] = NULL;
+            port->hal->channels.num_allocated--;
+        }
+        free(chan_obj);
+    }
+    port->stuck_num = n;
 }
 
 // ------------------------------------------------------ Port ---------------------------------------------------------
@@ -1403,6 +1528,11 @@ static esp_err_t _port_cmd_reset(port_t *port)
     */
     port->state = HCD_PORT_STATE_RESETTING;
 
+    // SegAP P9: with FSLSSupp the host doesn't answer a device's high-speed chirp. ESP-IDF 5.5.7 sets it in the HAL at this point; here,
+    // since a soft reset of the core has cleared it
+    if (port->fsls_only) {
+        usb_dwc_ll_hcfg_set_fsls_supp_only(port->hal->dev);
+    }
     // Place the bus into the reset state. If the port was previously enabled, a disabled event will occur after this
     usb_dwc_hal_port_toggle_reset(port->hal, true);
     HCD_EXIT_CRITICAL();
@@ -1603,6 +1733,7 @@ esp_err_t hcd_port_init(int port_number, const hcd_port_config_t *port_config, h
     }
 
     port_obj->periph_idx = port_number;
+    port_obj->fsls_only = port_config->fsls_only;
     TAILQ_INIT(&port_obj->pipes_idle_tailq);
     TAILQ_INIT(&port_obj->pipes_active_tailq);
     port_obj->state = HCD_PORT_STATE_NOT_POWERED;
@@ -1640,12 +1771,7 @@ esp_err_t hcd_port_init(int port_number, const hcd_port_config_t *port_config, h
     };
     usb_dwc_hal_init_with_config(port_obj->hal, port_number, &hal_config);
 #else
-    if (port_config->fsls_only) {
-        ESP_LOGE(HCD_DWC_TAG, "FS/LS-only host requires ESP-IDF with USB DWC HAL configuration support");
-        err_ret = ESP_ERR_NOT_SUPPORTED;
-        goto clean_up;
-    }
-    usb_dwc_hal_init(port_obj->hal, port_number);
+    usb_dwc_hal_init(port_obj->hal, port_number);   // SegAP P9: fsls_only is set in _port_cmd_reset()
 #endif
     hal_inited = true;
     port_obj->hal->channels.hdls = calloc(port_obj->hal->constant_config.chan_num_total, sizeof(usb_dwc_hal_chan_t *));
@@ -1794,9 +1920,8 @@ hcd_port_event_t hcd_port_handle_event(hcd_port_handle_t port_hdl)
         ret = port->last_event;
         switch (ret) {
         case HCD_PORT_EVENT_CONNECTION: {
-            if (_port_debounce(port)) {
-                ret = HCD_PORT_EVENT_CONNECTION;
-            }
+            // SegAP P3, https://github.com/espressif/esp-usb/issues/691: nothing there any more is no connection
+            ret = _port_debounce(port) ? HCD_PORT_EVENT_CONNECTION : HCD_PORT_EVENT_NONE;
             break;
         }
         case HCD_PORT_EVENT_DISCONNECTION:
@@ -1832,6 +1957,7 @@ esp_err_t hcd_port_recover(hcd_port_handle_t port_hdl)
     // We are about to do a soft reset on the peripheral. Disable the peripheral throughout
     esp_intr_disable(port->isr_hdl);
     usb_dwc_hal_core_soft_reset(port->hal);
+    _chan_stuck_free(port, true);       // SegAP P12
     port->state = HCD_PORT_STATE_NOT_POWERED;
     port->last_event = HCD_PORT_EVENT_NONE;
     port->flags.val = 0;
@@ -1864,6 +1990,21 @@ esp_err_t hcd_port_check_all_pipes_idle(hcd_port_handle_t port_hdl)
 
     return ESP_OK;
 }
+
+int hcd_port_free_channels(hcd_port_handle_t port_hdl)      // SegAP P7
+{
+    port_t *port = (port_t *)port_hdl;
+    HCD_ENTER_CRITICAL();
+    const int n = (int)port->hal->constant_config.chan_num_total - port->hal->channels.num_allocated;
+    HCD_EXIT_CRITICAL();
+    return n;
+}
+
+uint32_t hcd_split_errors(void)     // SegAP P12
+{
+    return s_split_errors;
+}
+
 // --------------------------------------------------- HCD Pipes -------------------------------------------------------
 
 // ----------------------- Private -------------------------
@@ -2082,6 +2223,12 @@ static esp_err_t _pipe_cmd_halt(pipe_t *pipe)
 {
     esp_err_t ret;
 
+    // SegAP P12: a client halts its endpoint in the moment in which the library does the same, since the device goes. The original asserts
+    while (pipe->task_waiting_pipe_notif != NULL) {
+        HCD_EXIT_CRITICAL();
+        vTaskDelay(1);
+        HCD_ENTER_CRITICAL();
+    }
     // If pipe is already halted, just return.
     if (pipe->state == HCD_PIPE_STATE_HALTED) {
         ret = ESP_OK;
@@ -2089,15 +2236,27 @@ static esp_err_t _pipe_cmd_halt(pipe_t *pipe)
     }
     // If the pipe's port is invalid, we just mark the pipe as halted without needing to halt the underlying channel
     if (pipe->port->flags.conn_dev_ena // Skip halting the underlying channel if the port is invalid
-            && !usb_dwc_hal_chan_request_halt(pipe->chan_obj)) {   // Check if the channel is already halted
+            && !_chan_request_halt(pipe->chan_obj)) {   // Check if the channel is already halted
         // Channel is not halted, we need to request and wait for a haltWe need to wait for channel to be halted.
         pipe->cs_flags.waiting_halt = 1;
-        _internal_pipe_event_wait(pipe);
+        const bool stopped = _internal_pipe_event_wait(pipe);
+        pipe->cs_flags.waiting_halt = 0;
+        if (!stopped) {
+            // SegAP P12: it counts as halted; the caller takes the device for dead
+            usb_dwc_hal_chan_mark_halted(pipe->chan_obj);
+            pipe->chan_obj->flags.halt_requested = 0;
+            pipe->cs_flags.chan_error = 0;
+            pipe->state = HCD_PIPE_STATE_HALTED;
+            ret = pipe->port->flags.conn_dev_ena ? ESP_ERR_TIMEOUT : ESP_OK;
+            goto exit;
+        }
         // State should have been updated in the ISR
         assert(pipe->state == HCD_PIPE_STATE_HALTED);
     } else {
         // We are already halted, just need to update the state
         usb_dwc_hal_chan_mark_halted(pipe->chan_obj);
+        pipe->chan_obj->flags.halt_requested = 0;   // SegAP P12
+        pipe->cs_flags.chan_error = 0;
         pipe->state = HCD_PIPE_STATE_HALTED;
     }
     ret = ESP_OK;
@@ -2157,7 +2316,8 @@ static esp_err_t _pipe_cmd_clear(pipe_t *pipe)
 {
     esp_err_t ret;
     // Pipe must be in the halted state in order to be made active, and there must be an enabled device on the port
-    if (pipe->state != HCD_PIPE_STATE_HALTED || !pipe->port->flags.conn_dev_ena) {
+    // SegAP P12: nor can it be used while its channel goes on although it was halted
+    if (pipe->state != HCD_PIPE_STATE_HALTED || !pipe->port->flags.conn_dev_ena || usb_dwc_ll_hcchar_chan_is_enabled(pipe->chan_obj->regs)) {
         ret = ESP_ERR_INVALID_STATE;
         goto exit;
     }
@@ -2271,6 +2431,7 @@ esp_err_t hcd_pipe_alloc(hcd_port_handle_t port_hdl, const hcd_pipe_config_t *pi
         ret = ESP_ERR_INVALID_STATE;
         goto err;
     }
+    _chan_stuck_free(port, false);      // SegAP P12
     bool chan_allocated = usb_dwc_hal_chan_alloc(port->hal, pipe->chan_obj, (void *) pipe);
     if (!chan_allocated) {
         HCD_EXIT_CRITICAL();
@@ -2338,6 +2499,14 @@ esp_err_t hcd_pipe_free(hcd_pipe_handle_t pipe_hdl)
     TAILQ_REMOVE(&pipe->port->pipes_idle_tailq, pipe, tailq_entry);
     pipe->port->num_pipes_idle--;
     usb_dwc_hal_chan_free(pipe->port->hal, pipe->chan_obj);
+    if (usb_dwc_ll_hcchar_chan_is_enabled(pipe->chan_obj->regs) && pipe->port->flags.conn_dev_ena) {
+        // SegAP P12: it was given up, but still runs: it stays taken
+        port_t *port = pipe->port;
+        port->hal->channels.hdls[pipe->chan_obj->flags.chan_idx] = pipe->chan_obj;
+        port->hal->channels.num_allocated++;
+        port->stuck[port->stuck_num++] = pipe->chan_obj;
+        pipe->chan_obj = NULL;
+    }
     HCD_EXIT_CRITICAL();
 
     // Free pipe resources
@@ -2690,6 +2859,7 @@ static void IRAM_ATTR _buffer_exec(pipe_t *pipe)
     // Update buffer and multi buffer flags
     buffer_to_exec->status_flags.executing = 1;
     pipe->multi_buffer_control.buffer_is_executing = 1;
+    usb_dwc_ll_hcint_read_and_clear_intrs(pipe->chan_obj->regs);    // SegAP P12: the late end of an earlier transfer isn't the end of this one
     usb_dwc_hal_chan_activate(pipe->chan_obj, buffer_to_exec->xfer_desc_list, desc_list_len, start_idx);
 }
 
@@ -2873,7 +3043,8 @@ static inline void USB_HOST_ISR_ATTR _buffer_parse_error(dma_buffer_block_t *buf
         break;
     default:
         // HCD_PIPE_EVENT_URB_DONE and HCD_PIPE_EVENT_ERROR_URB_NOT_AVAIL should not occur here
-        abort();
+        // SegAP P12: a failed transfer, as any other. No reason to restart the whole device
+        transfer->status = USB_TRANSFER_STATUS_ERROR;
         break;
     }
 }

@@ -8,6 +8,7 @@
 #include "usb_host_attr.h"
 #include <stdlib.h>
 #include <stdbool.h>
+#include <string.h>
 #include <sys/queue.h>
 #include "esp_err.h"
 #include "esp_check.h"
@@ -19,9 +20,12 @@
 #include "hcd.h"
 #include "hub.h"
 #include "usbh.h"
+#include "usb_ext_private.h"
+#include "freertos/timers.h"
 
 #if ENABLE_USB_HUBS
 #include "ext_hub.h"
+#include "ext_port.h"
 #else
 // Forward declaration when hubs are disabled
 typedef struct ext_hub_s *ext_hub_handle_t;
@@ -58,6 +62,7 @@ typedef enum {
     HUB_DRIVER_ACTION_ROOT1_EVENT         = BIT2,
     HUB_DRIVER_ACTION_ROOT1_REQ           = BIT3,
 #endif // HCD_NUM_PORTS > 1
+    HUB_DRIVER_ACTION_FOLLOW              = BIT4,       // SegAP: every 250 ms, and when something was asked for
 #if ENABLE_USB_HUBS
     HUB_DRIVER_ACTION_EXT_HUB             = BIT6,
     HUB_DRIVER_ACTION_EXT_PORT            = BIT7
@@ -85,6 +90,8 @@ struct dev_tree_node_s {
     ext_hub_handle_t parent;                    /**< Device's parent context (NULL for root hub ports, ext_hub_handle_t for external hub ports) */
     uint8_t port_num;                           /**< Device's parent port number */
     hcd_port_handle_t root_port_hdl;            /**< Root port handle this device ultimately hangs off */
+    uint8_t dev_addr;                           /**< SegAP P6: its address, once it is enumerated; else 0 */
+    uint8_t hub_addr;                           /**< SegAP P6: its hub's address, 0 = directly on the root port */
 };
 
 typedef struct dev_tree_node_s dev_tree_node_t;
@@ -98,6 +105,14 @@ typedef struct {
         unsigned int reqs;
         root_port_state_t state;                    /**< Root port state */
     } dynamic;
+    struct {                                        // SegAP. Written under the critical section
+        bool on;                                    // P4: wanted
+        bool cycle;                                 // P5: off, and on again when everything behind it is freed
+        bool failed;                                // P10: something is connected directly, and didn't come up
+        bool hub_lost;                              // P11
+        uint8_t tries;
+        TickType_t off_at, failed_at;
+    } ext;
 } root_hub_port_t;
 
 typedef struct {
@@ -117,6 +132,17 @@ typedef struct {
     } single_thread;                                /**< Single thread members don't require a critical section so long as they are never accessed from multiple threads */
 
     root_hub_port_t root_hub_ports[HCD_NUM_PORTS];
+
+    struct {                                        // SegAP
+        TimerHandle_t timer;
+        unsigned int enum_uid;                      // P10: the device that is being enumerated, 0 = none. Library's task only
+        TickType_t enum_at;
+        // Under the critical section
+        usb_ext_place_t replug[4];
+        int replug_num;
+        usb_ext_place_t failed[8];
+        int failed_num;
+    } ext;
 
     struct {
         usb_proc_req_cb_t proc_req_cb;              /**< Process request callback */
@@ -166,6 +192,8 @@ DEFINE_CRIT_SECTION_LOCK_STATIC(hub_driver_lock);
  * @return Whether a yield is required
  */
 static bool root_port_callback(hcd_port_handle_t port_hdl, hcd_port_event_t port_event, void *user_arg, bool in_isr);
+
+static void hub_ext_follow(void);
 
 // ---------------------- Internal Logic ------------------------
 
@@ -227,6 +255,9 @@ static esp_err_t dev_tree_node_new(ext_hub_handle_t parent, uint8_t port_num, us
     dev_tree_node->parent = parent;
     dev_tree_node->port_num = port_num;
     dev_tree_node->root_port_hdl = root_port_hdl;
+#if ENABLE_USB_HUBS
+    dev_tree_node->hub_addr = parent ? ext_hub_get_addr(parent) : 0;    // SegAP P6
+#endif // ENABLE_USB_HUBS
 
     // Initialize and register a new USBH Device with the assigned UID
     usbh_dev_params_t params = {
@@ -244,7 +275,9 @@ static esp_err_t dev_tree_node_new(ext_hub_handle_t parent, uint8_t port_num, us
         goto fail;
     }
 
+    HUB_DRIVER_ENTER_CRITICAL();        // SegAP P6: hub_ext_place() reads the list from other tasks
     TAILQ_INSERT_TAIL(&p_hub_driver_obj->single_thread.dev_nodes_tailq, dev_tree_node, tailq_entry);
+    HUB_DRIVER_EXIT_CRITICAL();
 
     ESP_LOGD(HUB_DRIVER_TAG, "Device tree node (port %d, uid %d): new", dev_tree_node->port_num, dev_tree_node->uid);
 
@@ -347,7 +380,9 @@ static esp_err_t dev_tree_node_remove_by_parent(ext_hub_handle_t parent, uint8_t
 
     ESP_LOGD(HUB_DRIVER_TAG, "Device tree node (port %d, uid %d): freeing", port_num, dev_tree_node->uid);
 
+    HUB_DRIVER_ENTER_CRITICAL();        // SegAP P6
     TAILQ_REMOVE(&p_hub_driver_obj->single_thread.dev_nodes_tailq, dev_tree_node, tailq_entry);
+    HUB_DRIVER_EXIT_CRITICAL();
     heap_caps_free(dev_tree_node);
     return ESP_OK;
 }
@@ -422,6 +457,8 @@ static void ext_port_event_callback(ext_port_hdl_t port_hdl, ext_port_event_t ev
         }
         break;
 new_ds_dev_err:
+        // SegAP P1: From within this event: that is how the External Port Driver knows no device was
+        // added, and so that no recycle will come (port_disable())
         ext_hub_port_disable(ext_hub_hdl, port_num);
         break;
     case EXT_PORT_RESET_COMPLETED:
@@ -438,6 +475,15 @@ new_ds_dev_err:
     }
 }
 #endif // ENABLE_USB_HUBS
+
+// SegAP P10: what is connected here gets another start later
+static void root_port_failed(root_hub_port_t *root_hub_port)
+{
+    HUB_DRIVER_ENTER_CRITICAL();
+    root_hub_port->ext.failed = true;
+    root_hub_port->ext.failed_at = xTaskGetTickCount();
+    HUB_DRIVER_EXIT_CRITICAL();
+}
 
 // ---------------------- Handlers -------------------------
 static void root_port_handle_events(root_hub_port_t *root_hub_port)
@@ -473,6 +519,7 @@ new_dev_err:
         // We allow this to fail in case a disconnect/port error happens while disabling.
         hcd_port_command(root_port_hdl, HCD_PORT_CMD_DISABLE);
 reset_err:
+        root_port_failed(root_hub_port);    // SegAP P10
         break;
     }
     case HCD_PORT_EVENT_DISCONNECTION:
@@ -480,6 +527,11 @@ reset_err:
     case HCD_PORT_EVENT_OVERCURRENT: {
         bool port_has_device = false;
         HUB_DRIVER_ENTER_CRITICAL();
+        root_hub_port->ext.hub_lost = false;            // SegAP P11: what was lost is gone
+        if (root_hub_port->dynamic.state != ROOT_PORT_STATE_NOT_POWERED) {
+            root_hub_port->ext.failed = false;          // SegAP P10: pulled out: the next one starts afresh
+            root_hub_port->ext.tries = 0;
+        }
         switch (root_hub_port->dynamic.state) {
         case ROOT_PORT_STATE_POWERED: // This occurred before enumeration
             // Therefore, there's no device object to clean up, and we can go straight to port recovery
@@ -519,7 +571,24 @@ reset_err:
             // driver. In that case there is nothing more to report, so treat
             // ESP_ERR_NOT_FOUND as benign.
             const esp_err_t ret = dev_tree_node_dev_gone(NULL, root_hub_port->constant.index);
-            if (ret != ESP_OK && ret != ESP_ERR_NOT_FOUND) {
+            if (ret == ESP_ERR_NOT_FOUND) {
+                // SegAP P1: No node, so no recycle is coming to recover the port: its device was never
+                // added (new_dev_err, then a power-off), or was freed before this event.
+                // Recover it here, as for a port that had no device. root_port_req() ignores
+                // a request the recycle has already served.
+                HUB_DRIVER_ENTER_CRITICAL();
+                root_hub_port->dynamic.reqs |= PORT_REQ_RECOVER;
+                if (root_hub_port->constant.index == 0) {
+                    p_hub_driver_obj->dynamic.flags.actions |= HUB_DRIVER_ACTION_ROOT0_REQ;
+                } else {
+#if HCD_NUM_PORTS > 1
+                    p_hub_driver_obj->dynamic.flags.actions |= HUB_DRIVER_ACTION_ROOT1_REQ;
+#else
+                    abort();    // Should never occur
+#endif // HCD_NUM_PORTS > 1
+                }
+                HUB_DRIVER_EXIT_CRITICAL();
+            } else if (ret != ESP_OK) {
                 ESP_ERROR_CHECK(ret);
             }
         }
@@ -552,7 +621,9 @@ static void root_port_req(root_hub_port_t *root_hub_port)
         // We allow this to fail in case a disconnect/port error happens while disabling.
         hcd_port_command(root_port_hdl, HCD_PORT_CMD_DISABLE);
     }
-    if (port_reqs & PORT_REQ_RECOVER) {
+    // SegAP P1: A disconnect that finds no device node and the recycle of a device freed before it can
+    // both ask for recovery: only the first request finds the port still in recovery.
+    if ((port_reqs & PORT_REQ_RECOVER) && hcd_port_get_state(root_port_hdl) == HCD_PORT_STATE_RECOVERY) {
         ESP_LOGD(HUB_DRIVER_TAG, "Recovering root port %d",  root_hub_port->constant.index);
         ESP_ERROR_CHECK(hcd_port_recover(root_port_hdl));
 
@@ -679,7 +750,7 @@ static esp_err_t root_port_recycle(root_hub_port_t *root_hub_port)
         root_hub_port->dynamic.reqs |= PORT_REQ_RECOVER;
         break;
     default:
-        abort();    // Should never occur
+        // SegAP P10: a device that failed its enumeration is freed although it is still connected; its port is disabled by then, or off
         break;
     }
     if (root_hub_port->constant.index == 0) {
@@ -696,6 +767,33 @@ static esp_err_t root_port_recycle(root_hub_port_t *root_hub_port)
     p_hub_driver_obj->constant.proc_req_cb(USB_PROC_REQ_SOURCE_HUB, false, p_hub_driver_obj->constant.proc_req_cb_arg);
 
     return ESP_OK;
+}
+
+// SegAP P4, and P1 (from hub_root_stop()). Refused while an event of the port waits to be handled, such as a device connecting just now.
+static esp_err_t root_port_power_off(root_hub_port_t *root_hub_port)
+{
+    HUB_DRIVER_ENTER_CRITICAL();
+    const root_port_state_t prev_state = root_hub_port->dynamic.state;
+    root_hub_port->dynamic.state = ROOT_PORT_STATE_NOT_POWERED;
+    HUB_DRIVER_EXIT_CRITICAL();
+    if (prev_state == ROOT_PORT_STATE_NOT_POWERED) {
+        return ESP_OK;
+    }
+    // A port in recovery has lost its device already. Its recovery comes once the
+    // device is freed, from the recycle, or at once from the disconnect's handling if
+    // there is no device node, and leaves it not powered, as its state now says.
+    // Powering it off here would take it out of recovery before then, and a recycle
+    // would find it in a state it can't recover from.
+    if (hcd_port_get_state(root_hub_port->constant.hdl) == HCD_PORT_STATE_RECOVERY) {
+        return ESP_OK;
+    }
+    const esp_err_t ret = hcd_port_command(root_hub_port->constant.hdl, HCD_PORT_CMD_POWER_OFF);
+    if (ret != ESP_OK) {
+        HUB_DRIVER_ENTER_CRITICAL();
+        root_hub_port->dynamic.state = prev_state;
+        HUB_DRIVER_EXIT_CRITICAL();
+    }
+    return ret;
 }
 
 static esp_err_t root_port_disable(root_hub_port_t *root_hub_port)
@@ -718,6 +816,279 @@ static esp_err_t root_port_disable(root_hub_port_t *root_hub_port)
 
     p_hub_driver_obj->constant.proc_req_cb(USB_PROC_REQ_SOURCE_HUB, false, p_hub_driver_obj->constant.proc_req_cb_arg);
     return ESP_OK;
+}
+
+// ------------------------------------------------------ SegAP --------------------------------------------------------
+
+static bool hub_ext_ask(void)
+{
+    HUB_DRIVER_ENTER_CRITICAL();
+    const bool there = p_hub_driver_obj != NULL;
+    if (there) {
+        p_hub_driver_obj->dynamic.flags.actions |= HUB_DRIVER_ACTION_FOLLOW;
+    }
+    HUB_DRIVER_EXIT_CRITICAL();
+    if (there) {
+        p_hub_driver_obj->constant.proc_req_cb(USB_PROC_REQ_SOURCE_HUB, false, p_hub_driver_obj->constant.proc_req_cb_arg);
+    }
+    return there;
+}
+
+static void hub_ext_timer_cb(TimerHandle_t timer)
+{
+    hub_ext_ask();
+}
+
+static dev_tree_node_t *dev_tree_node_get_by_addr(uint8_t dev_addr)
+{
+    dev_tree_node_t *node;
+    TAILQ_FOREACH(node, &p_hub_driver_obj->single_thread.dev_nodes_tailq, tailq_entry) {
+        if (node->dev_addr == dev_addr) {
+            return node;
+        }
+    }
+    return NULL;
+}
+
+// P4, P5, P10: the power of a root port follows what is wanted. Each step waits for what the hardware and the devices' clients still have to
+// do: a port that is switched on before its devices are freed makes the library abort.
+static void root_port_follow(root_hub_port_t *root_hub_port, TickType_t now)
+{
+    const hcd_port_state_t port_state = hcd_port_get_state(root_hub_port->constant.hdl);
+    HUB_DRIVER_ENTER_CRITICAL();
+    if (root_hub_port->ext.failed && root_hub_port->dynamic.state == ROOT_PORT_STATE_POWERED && port_state == HCD_PORT_STATE_DISCONNECTED &&
+            now - root_hub_port->ext.failed_at > pdMS_TO_TICKS(2000)) {
+        root_hub_port->ext.failed = false;      // nothing is there any more; it was pulled out while the port was off
+        root_hub_port->ext.tries = 0;
+    }
+    if (root_hub_port->ext.failed && !root_hub_port->ext.cycle && p_hub_driver_obj->ext.enum_uid == 0 &&
+            now - root_hub_port->ext.failed_at >= usb_ext_pause(root_hub_port->ext.tries)) {
+        root_hub_port->ext.cycle = true;
+        root_hub_port->ext.failed_at = now;
+        if (root_hub_port->ext.tries < 255) {
+            root_hub_port->ext.tries++;
+        }
+    }
+    const bool on = root_hub_port->ext.on;
+    const bool cycle = root_hub_port->ext.cycle;
+    const TickType_t off_at = root_hub_port->ext.off_at;
+    const root_port_state_t state = root_hub_port->dynamic.state;
+    HUB_DRIVER_EXIT_CRITICAL();
+
+    if (state != ROOT_PORT_STATE_NOT_POWERED) {
+        if ((!on || cycle) && root_port_power_off(root_hub_port) == ESP_OK) {
+            ESP_LOGI(HUB_DRIVER_TAG, "Root port %d off", root_hub_port->constant.index);
+            HUB_DRIVER_ENTER_CRITICAL();
+            root_hub_port->ext.off_at = now;
+            HUB_DRIVER_EXIT_CRITICAL();
+        }
+        return;
+    }
+    if (!on || now - off_at < pdMS_TO_TICKS(USB_EXT_ROOT_OFF_MS) || hcd_port_get_state(root_hub_port->constant.hdl) != HCD_PORT_STATE_NOT_POWERED) {
+        return;
+    }
+    dev_tree_node_t *node;
+    TAILQ_FOREACH(node, &p_hub_driver_obj->single_thread.dev_nodes_tailq, tailq_entry) {
+        if (node->root_port_hdl == root_hub_port->constant.hdl) {
+            return;
+        }
+    }
+    if (hcd_port_command(root_hub_port->constant.hdl, HCD_PORT_CMD_POWER_ON) != ESP_OK) {
+        return;
+    }
+    ESP_LOGI(HUB_DRIVER_TAG, "Root port %d on", root_hub_port->constant.index);
+    HUB_DRIVER_ENTER_CRITICAL();
+    root_hub_port->dynamic.state = ROOT_PORT_STATE_POWERED;
+    root_hub_port->ext.cycle = false;
+    root_hub_port->ext.failed_at = now;
+    root_hub_port->ext.hub_lost = false;
+    HUB_DRIVER_EXIT_CRITICAL();
+}
+
+// P10: a device that answers nothing, or "not now" for ever, would keep the enumerator, and with it every other device
+static void enum_follow(TickType_t now)
+{
+    if (p_hub_driver_obj->ext.enum_uid == 0 || now - p_hub_driver_obj->ext.enum_at < pdMS_TO_TICKS(USB_EXT_ENUM_MAX_MS)) {
+        return;
+    }
+    p_hub_driver_obj->ext.enum_at = now;
+    dev_tree_node_t *node = dev_tree_node_get_by_uid(p_hub_driver_obj->ext.enum_uid);
+    if (node == NULL) {
+        p_hub_driver_obj->ext.enum_uid = 0;
+        return;
+    }
+    ESP_LOGW(HUB_DRIVER_TAG, "A device doesn't finish its enumeration");
+    if (node->parent == NULL) {
+        root_port_failed((root_hub_port_t *)hcd_port_get_context(node->root_port_hdl));
+        dev_tree_node_dev_gone(NULL, node->port_num);
+    } else {
+#if ENABLE_USB_HUBS
+        ext_hub_port_disable(node->parent, node->port_num);
+#endif // ENABLE_USB_HUBS
+    }
+}
+
+static void hub_ext_follow(void)
+{
+    const TickType_t now = xTaskGetTickCount();
+    usb_ext_place_t list[8];
+    HUB_DRIVER_ENTER_CRITICAL();
+    const int replug_num = p_hub_driver_obj->ext.replug_num;
+    memcpy(list, p_hub_driver_obj->ext.replug, sizeof(p_hub_driver_obj->ext.replug));
+    p_hub_driver_obj->ext.replug_num = 0;
+    HUB_DRIVER_EXIT_CRITICAL();
+    for (int i = 0; i < replug_num; i++) {
+        if (list[i].hub == 0) {
+            HUB_DRIVER_ENTER_CRITICAL();
+            p_hub_driver_obj->root_hub_ports[list[i].root].ext.cycle = true;
+            HUB_DRIVER_EXIT_CRITICAL();
+        } else {
+#if ENABLE_USB_HUBS
+            ext_hub_replug(list[i].hub, list[i].port);
+#endif // ENABLE_USB_HUBS
+        }
+    }
+    enum_follow(now);
+    int n = 0;
+#if ENABLE_USB_HUBS
+    n = ext_hub_follow(now, list, 8);
+#endif // ENABLE_USB_HUBS
+    for (int i = 0; i < HCD_NUM_PORTS; i++) {
+        root_hub_port_t *root_hub_port = &p_hub_driver_obj->root_hub_ports[i];
+        if (root_hub_port->constant.hdl == NULL) {
+            continue;
+        }
+        root_port_follow(root_hub_port, now);
+        if (root_hub_port->ext.failed && n < 8) {
+            list[n++] = (usb_ext_place_t) { .root = i, .hub = 0, .port = 1 };
+        }
+    }
+    HUB_DRIVER_ENTER_CRITICAL();
+    memcpy(p_hub_driver_obj->ext.failed, list, sizeof(list));
+    p_hub_driver_obj->ext.failed_num = n;
+    HUB_DRIVER_EXIT_CRITICAL();
+}
+
+void hub_ext_enum_started(unsigned int uid)
+{
+    p_hub_driver_obj->ext.enum_uid = uid;
+    p_hub_driver_obj->ext.enum_at = xTaskGetTickCount();
+}
+
+void hub_ext_enum_completed(unsigned int uid, uint8_t dev_addr)
+{
+    p_hub_driver_obj->ext.enum_uid = 0;
+    dev_tree_node_t *node = dev_tree_node_get_by_uid(uid);
+    if (node == NULL) {
+        return;
+    }
+    root_hub_port_t *root_hub_port = (root_hub_port_t *)hcd_port_get_context(node->root_port_hdl);
+    HUB_DRIVER_ENTER_CRITICAL();
+    node->dev_addr = dev_addr;
+    if (node->parent == NULL) {
+        root_hub_port->ext.failed = false;
+        root_hub_port->ext.tries = 0;
+    }
+    HUB_DRIVER_EXIT_CRITICAL();
+}
+
+void hub_ext_enum_canceled(unsigned int uid)
+{
+    p_hub_driver_obj->ext.enum_uid = 0;
+    dev_tree_node_t *node = dev_tree_node_get_by_uid(uid);
+    // Behind a hub its port does the rest. Directly on a root port the device is still connected, or it is gone and being freed already
+    if (node == NULL || node->parent != NULL || hcd_port_get_state(node->root_port_hdl) != HCD_PORT_STATE_ENABLED) {
+        return;
+    }
+    root_port_failed((root_hub_port_t *)hcd_port_get_context(node->root_port_hdl));
+    usbh_devs_remove(uid);      // frees its channel
+}
+
+void hub_ext_hub_lost(uint8_t dev_addr)
+{
+    dev_tree_node_t *node = dev_tree_node_get_by_addr(dev_addr);
+    if (node == NULL || hcd_port_get_state(node->root_port_hdl) != HCD_PORT_STATE_ENABLED) {
+        return;
+    }
+    ESP_LOGE(HUB_DRIVER_TAG, "Hub %d stopped working", dev_addr);
+    if (node->parent != NULL) {
+#if ENABLE_USB_HUBS
+        ext_hub_replug(ext_hub_get_addr(node->parent), node->port_num);     // a hub behind a hub: its port is enough
+#endif // ENABLE_USB_HUBS
+        return;
+    }
+    root_hub_port_t *root_hub_port = (root_hub_port_t *)hcd_port_get_context(node->root_port_hdl);
+    HUB_DRIVER_ENTER_CRITICAL();
+    root_hub_port->ext.hub_lost = true;
+    HUB_DRIVER_EXIT_CRITICAL();
+}
+
+uint8_t hub_ext_root_index(hcd_port_handle_t root_port_hdl)
+{
+    return root_port_hdl ? (uint8_t)((root_hub_port_t *)hcd_port_get_context(root_port_hdl))->constant.index : 0;
+}
+
+esp_err_t hub_ext_place(uint8_t dev_addr, usb_ext_place_t *out)
+{
+    HUB_DRIVER_CHECK(out != NULL && dev_addr != 0, ESP_ERR_INVALID_ARG);
+    HUB_DRIVER_ENTER_CRITICAL();
+    HUB_DRIVER_CHECK_FROM_CRIT(p_hub_driver_obj != NULL, ESP_ERR_INVALID_STATE);
+    const dev_tree_node_t *node = dev_tree_node_get_by_addr(dev_addr);
+    HUB_DRIVER_CHECK_FROM_CRIT(node != NULL, ESP_ERR_NOT_FOUND);
+    *out = (usb_ext_place_t) { .root = 0, .hub = node->hub_addr, .port = node->hub_addr ? node->port_num : 1 };
+    for (int i = 0; i < HCD_NUM_PORTS; i++) {
+        if (p_hub_driver_obj->root_hub_ports[i].constant.hdl == node->root_port_hdl) {
+            out->root = i;
+        }
+    }
+    HUB_DRIVER_EXIT_CRITICAL();
+    return ESP_OK;
+}
+
+static bool root_index_ok(uint8_t root)
+{
+    return p_hub_driver_obj != NULL && root < HCD_NUM_PORTS && p_hub_driver_obj->root_hub_ports[root].constant.hdl != NULL;
+}
+
+esp_err_t hub_ext_replug(const usb_ext_place_t *at)
+{
+    HUB_DRIVER_CHECK(at != NULL && root_index_ok(at->root), ESP_ERR_INVALID_ARG);
+    HUB_DRIVER_ENTER_CRITICAL();
+    HUB_DRIVER_CHECK_FROM_CRIT(p_hub_driver_obj->ext.replug_num < 4, ESP_ERR_NOT_FINISHED);
+    p_hub_driver_obj->ext.replug[p_hub_driver_obj->ext.replug_num++] = *at;
+    HUB_DRIVER_EXIT_CRITICAL();
+    return hub_ext_ask() ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+int hub_ext_failed(usb_ext_place_t *out, int max)
+{
+    HUB_DRIVER_ENTER_CRITICAL();
+    HUB_DRIVER_CHECK_FROM_CRIT(p_hub_driver_obj != NULL, 0);
+    const int n = p_hub_driver_obj->ext.failed_num < max ? p_hub_driver_obj->ext.failed_num : max;
+    for (int i = 0; i < n; i++) {
+        out[i] = p_hub_driver_obj->ext.failed[i];
+    }
+    HUB_DRIVER_EXIT_CRITICAL();
+    return n;
+}
+
+bool hub_ext_is_hub_lost(uint8_t root)
+{
+    return root_index_ok(root) && p_hub_driver_obj->root_hub_ports[root].ext.hub_lost;
+}
+
+esp_err_t hub_ext_root_power(uint8_t root, bool on)
+{
+    HUB_DRIVER_CHECK(root_index_ok(root), ESP_ERR_INVALID_ARG);
+    HUB_DRIVER_ENTER_CRITICAL();
+    p_hub_driver_obj->root_hub_ports[root].ext.on = on;
+    HUB_DRIVER_EXIT_CRITICAL();
+    return hub_ext_ask() ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+int hub_ext_free_channels(uint8_t root)
+{
+    return root_index_ok(root) ? hcd_port_free_channels(p_hub_driver_obj->root_hub_ports[root].constant.hdl) : 0;
 }
 
 // ---------------------------------------------- Hub Driver Functions -------------------------------------------------
@@ -791,6 +1162,11 @@ esp_err_t hub_install(hub_config_t *hub_config, void **client_ret)
     hub_driver_obj->constant.event_cb = hub_config->event_cb;
     hub_driver_obj->constant.event_cb_arg = hub_config->event_cb_arg;
     TAILQ_INIT(&hub_driver_obj->single_thread.dev_nodes_tailq);
+    hub_driver_obj->ext.timer = xTimerCreate("usb_ext", pdMS_TO_TICKS(USB_EXT_FOLLOW_MS), pdTRUE, NULL, hub_ext_timer_cb);  // SegAP
+    if (hub_driver_obj->ext.timer == NULL) {
+        ret = ESP_ERR_NO_MEM;
+        goto err;
+    }
 
     HUB_DRIVER_ENTER_CRITICAL();
     if (p_hub_driver_obj != NULL) {
@@ -801,9 +1177,13 @@ esp_err_t hub_install(hub_config_t *hub_config, void **client_ret)
     p_hub_driver_obj = hub_driver_obj;
     HUB_DRIVER_EXIT_CRITICAL();
 
+    xTimerStart(hub_driver_obj->ext.timer, portMAX_DELAY);  // SegAP
     return ret;
 
 err:
+    if (hub_driver_obj->ext.timer) {
+        xTimerDelete(hub_driver_obj->ext.timer, portMAX_DELAY);
+    }
     for (int i = 0; i < HCD_NUM_PORTS; i++) {
         if (hub_driver_obj->root_hub_ports[i].constant.hdl) {
             ESP_ERROR_CHECK(hcd_port_deinit(hub_driver_obj->root_hub_ports[i].constant.hdl));
@@ -834,6 +1214,7 @@ esp_err_t hub_uninstall(void)
     p_hub_driver_obj = NULL;
     HUB_DRIVER_EXIT_CRITICAL();
 
+    xTimerDelete(hub_driver_obj->ext.timer, portMAX_DELAY);     // SegAP
 #if ENABLE_USB_HUBS
     ESP_ERROR_CHECK(ext_hub_uninstall());
     ESP_ERROR_CHECK(ext_port_uninstall());
@@ -876,6 +1257,7 @@ esp_err_t hub_root_start(void)
         }
         HUB_DRIVER_ENTER_CRITICAL();
         p_hub_driver_obj->root_hub_ports[i].dynamic.state = ROOT_PORT_STATE_POWERED;
+        p_hub_driver_obj->root_hub_ports[i].ext.on = true;      // SegAP P4
         HUB_DRIVER_EXIT_CRITICAL();
     }
     return ret;
@@ -887,36 +1269,23 @@ fail:
 
 esp_err_t hub_root_stop(void)
 {
-    bool needs_power_off[HCD_NUM_PORTS] = {0};
     HUB_DRIVER_ENTER_CRITICAL();
     HUB_DRIVER_CHECK_FROM_CRIT(p_hub_driver_obj != NULL, ESP_ERR_INVALID_STATE);
-    bool all_stopped = true;
-    for (int i = 0; i < HCD_NUM_PORTS; i++) {
-        if (p_hub_driver_obj->root_hub_ports[i].constant.hdl == NULL) {
-            continue;
-        }
-        if (p_hub_driver_obj->root_hub_ports[i].dynamic.state != ROOT_PORT_STATE_NOT_POWERED) {
-            all_stopped = false;
-            needs_power_off[i] = true;
-            p_hub_driver_obj->root_hub_ports[i].dynamic.state = ROOT_PORT_STATE_NOT_POWERED;
-        }
-    }
-    if (all_stopped) {
-        // The HUB was already stopped by usb_host_lib_set_root_port_power(false)
-        HUB_DRIVER_EXIT_CRITICAL();
-        return ESP_OK;
-    }
     HUB_DRIVER_EXIT_CRITICAL();
-
-    // HCD_PORT_CMD_POWER_OFF will only fail if the port is already powered_off or if HW fails to enable clock for the port (if stopping suspended port).
-    // This should never happen, so we assert ret == ESP_OK
+    // SegAP P1, P4: a port that refuses is left as it was, for the caller to try again
     for (int i = 0; i < HCD_NUM_PORTS; i++) {
-        hcd_port_handle_t root_port_hdl = p_hub_driver_obj->root_hub_ports[i].constant.hdl;
-        if (root_port_hdl == NULL || !needs_power_off[i]) {
+        root_hub_port_t *root_hub_port = &p_hub_driver_obj->root_hub_ports[i];
+        if (root_hub_port->constant.hdl == NULL) {
             continue;
         }
-        const esp_err_t ret = hcd_port_command(root_port_hdl, HCD_PORT_CMD_POWER_OFF);
-        assert(ret == ESP_OK);
+        HUB_DRIVER_ENTER_CRITICAL();
+        root_hub_port->ext.on = false;
+        root_hub_port->ext.off_at = xTaskGetTickCount();
+        HUB_DRIVER_EXIT_CRITICAL();
+        const esp_err_t ret = root_port_power_off(root_hub_port);
+        if (ret != ESP_OK) {
+            return ret;
+        }
     }
     return ESP_OK;
 }
@@ -1347,6 +1716,9 @@ esp_err_t hub_process(void)
             ESP_ERROR_CHECK(ext_hub_process());
         }
 #endif // ENABLE_USB_HUBS
+        if (action_flags & HUB_DRIVER_ACTION_FOLLOW) {      // SegAP
+            hub_ext_follow();
+        }
         if (action_flags & HUB_DRIVER_ACTION_ROOT0_EVENT) {
             root_port_handle_events(&p_hub_driver_obj->root_hub_ports[0]);
         }

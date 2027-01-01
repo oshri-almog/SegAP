@@ -20,6 +20,7 @@
 #include "esp_heap_caps.h"
 #include "esp_bit_defs.h"
 #include "hub.h"
+#include "usb_ext_private.h"
 #include "enum.h"
 #include "usbh.h"
 #include "hcd.h"
@@ -496,12 +497,17 @@ static void enum_event_callback(enum_event_data_t *event_data, void *arg)
     switch (event) {
     case ENUM_EVENT_STARTED:
         // Enumeration process started
+        hub_ext_enum_started(event_data->node_uid);     // SegAP P10
         break;
     case ENUM_EVENT_RESET_REQUIRED:
         // Device may be gone, don't need to verify result
         hub_node_reset(event_data->node_uid);
         break;
     case ENUM_EVENT_COMPLETED:
+        // SegAP P6, P10
+        uint8_t dev_addr = 0;
+        ESP_ERROR_CHECK(usbh_dev_get_addr(event_data->dev_hdl, &dev_addr));
+        hub_ext_enum_completed(event_data->node_uid, dev_addr);
         // Notify port that device completed enumeration
         hub_node_active(event_data->node_uid);
         // Propagate a new device event
@@ -518,6 +524,8 @@ static void enum_event_callback(enum_event_data_t *event_data, void *arg)
             if (ret != ESP_OK && ret != ESP_ERR_NOT_FOUND) {
                 ESP_LOGE(USB_HOST_TAG, "USBH device remove after enum filter reject failed: %s", esp_err_to_name(ret));
             }
+        } else {
+            hub_ext_enum_canceled(event_data->node_uid);    // SegAP P10
         }
         break;
     }

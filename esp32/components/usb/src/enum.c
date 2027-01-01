@@ -1261,6 +1261,12 @@ esp_err_t enum_start(unsigned int uid)
 esp_err_t enum_proceed(unsigned int uid)
 {
     ENUM_CHECK(p_enum_driver != NULL, ESP_ERR_INVALID_STATE);
+    // SegAP P10: the reset of a device whose enumeration has been canceled meanwhile. Processing would look at the answer of another one
+    // before it is there
+    if (uid != p_enum_driver->single_thread.node_uid || (p_enum_driver->single_thread.stage != ENUM_STAGE_SECOND_RESET &&
+                                                         p_enum_driver->single_thread.stage != ENUM_STAGE_SECOND_RESET_COMPLETE)) {
+        return ESP_OK;
+    }
     // Request processing
     p_enum_driver->constant.proc_req_cb(USB_PROC_REQ_SOURCE_ENUM, false, p_enum_driver->constant.proc_req_cb_arg);
     return ESP_OK;
@@ -1275,6 +1281,11 @@ esp_err_t enum_cancel(unsigned int uid)
     if (old_stage == ENUM_STAGE_IDLE ||
             old_stage == ENUM_STAGE_CANCEL) {
         // Nothing to cancel
+        return ESP_OK;
+    }
+    if (uid != p_enum_driver->single_thread.node_uid) {
+        // SegAP P10: another device went. The original cancels the one that is being enumerated just now. One that waits for its turn is
+        // found gone by enum_start()
         return ESP_OK;
     }
 
@@ -1319,6 +1330,9 @@ esp_err_t enum_process(void)
     enum_stage_t stage = p_enum_driver->single_thread.stage;
 
     switch (stage) {
+    case ENUM_STAGE_IDLE:
+        // SegAP P10: asked for twice, as when a device goes while it is enumerated. The original aborts
+        return ESP_OK;
     // Transfer submission stages
     case ENUM_STAGE_GET_SHORT_DEV_DESC:
     case ENUM_STAGE_SET_ADDR:

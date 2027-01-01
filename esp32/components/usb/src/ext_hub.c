@@ -13,6 +13,7 @@
 #include "esp_private/critical_section.h"
 #include "usb_private.h"
 #include "ext_hub.h"
+#include "usb_ext_private.h"
 #include "ext_port.h"
 #include "usb/usb_helpers.h"
 
@@ -20,6 +21,7 @@
 #define EXT_HUB_STATUS_CHANGE_FLAG                  (1 << 0)
 #define EXT_HUB_STATUS_PORT1_CHANGE_FLAG            (1 << 1)
 #define EXT_HUB_CTRL_TRANSFER_MAX_DATA_LEN          CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE
+#define EXT_HUB_TRIES                               3   // SegAP P11: a transfer that fails so often in a row ends the hub
 
 /**
  * @brief Device state
@@ -57,6 +59,7 @@ typedef enum {
     // Stages, don't required get stage handling
     EXT_HUB_STAGE_CHECK_PORT_FEATURE,               /**< Device completed the Port Feature class-specific request (Set Feature or Clear Feature). For more details, refer to 11.24.2 Class-specific Requests of usb_20 */
     EXT_HUB_STAGE_CHECK_PORT_STATUS,                /**< Device completed the Port Get Status class-specific request. For more details, refer to 11.24.2 Class-specific Requests of usb_20 */
+    EXT_HUB_STAGE_CLEAR_HUB_CHANGE,                 /**< SegAP P13: Device completed a Clear Hub Feature request */
     EXT_HUB_STAGE_ERROR                             /**< Device has internal error and requires handling */
 } ext_hub_stage_t;
 
@@ -70,6 +73,7 @@ const char *const ext_hub_stage_strings[] = {
     "CHECK_HUB_STATUS",
     "PORT_FEATURE",
     "PORT_STATUS_REQUEST",
+    "CLEAR_HUB_CHANGE",
     "FAILURE"
 };
 
@@ -120,6 +124,13 @@ struct ext_hub_s {
         ext_hub_stage_t stage;                      /**< Device's stage */
         uint8_t maxchild;                           /**< Amount of allocated ports. Could be 0 for some Hubs. Is increased when new port is added and decreased when port has been freed. */
         ext_hub_state_t state;                      /**< Device's state */
+        bool int_armed;                             /**< SegAP P5: the interrupt transfer is under way */
+        bool int_hold;                              /**< SegAP P5: and must not be started now */
+        bool int_again;                             /**< SegAP P11: it failed and is started again */
+        uint8_t int_errors, ctrl_errors;            /**< SegAP P11: failures in a row */
+        bool ctrl_busy;                             /**< SegAP P11: the control transfer is under way */
+        bool free_later;                            /**< SegAP P11: the device is freed when it has come back */
+        uint8_t hub_change;                         /**< SegAP P13: the change that is being acknowledged, 0 = none */
     } single_thread;                                /**< Single thread members don't require a critical section, as long as they are never accessed from multiple threads */
 
     struct {
@@ -182,6 +193,7 @@ DEFINE_CRIT_SECTION_LOCK_STATIC(ext_hub_driver_lock);
 static bool _device_set_actions(ext_hub_dev_t *ext_hub_dev, uint32_t action_flags);
 static void device_error(ext_hub_dev_t *ext_hub_dev);
 static void device_status_change_handle(ext_hub_dev_t *ext_hub_dev, const uint8_t *data, const int length);
+static bool device_clear_hub_change(ext_hub_dev_t *ext_hub_dev, uint8_t feature);
 
 // -----------------------------------------------------------------------------
 // ---------------------- Callbacks (implementation) ---------------------------
@@ -247,6 +259,7 @@ static void control_transfer_complete_cb(usb_transfer_t *ctrl_xfer)
 {
     bool call_proc_req_cb = false;
     ext_hub_dev_t *ext_hub_dev = (ext_hub_dev_t *) ctrl_xfer->context;
+    ext_hub_dev->single_thread.ctrl_busy = false;       // SegAP P11
 
     EXT_HUB_ENTER_CRITICAL();
     call_proc_req_cb = _device_set_actions(ext_hub_dev, DEV_ACTION_EP0_COMPLETE);
@@ -262,9 +275,11 @@ static void interrupt_transfer_complete_cb(usb_transfer_t *intr_xfer)
     assert(intr_xfer);
     ext_hub_dev_t *ext_hub_dev = (ext_hub_dev_t *)intr_xfer->context;
     assert(ext_hub_dev);
+    ext_hub_dev->single_thread.int_armed = false;
 
     switch (intr_xfer->status) {
     case USB_TRANSFER_STATUS_COMPLETED:
+        ext_hub_dev->single_thread.int_errors = 0;
         ESP_LOG_BUFFER_HEXDUMP(EXT_HUB_TAG, intr_xfer->data_buffer, intr_xfer->actual_num_bytes, ESP_LOG_VERBOSE);
         device_status_change_handle(ext_hub_dev, intr_xfer->data_buffer, intr_xfer->actual_num_bytes);
         break;
@@ -273,10 +288,18 @@ static void interrupt_transfer_complete_cb(usb_transfer_t *intr_xfer)
         break;
     case USB_TRANSFER_STATUS_CANCELED:
         // Cancellation due to USB Host uninstall routine
+        // SegAP P5: or an error that was noted for the transfer before this one
+        ext_hub_dev->single_thread.int_again = !ext_hub_dev->single_thread.int_hold && !ext_hub_dev->dynamic.flags.is_gone;
         break;
     default:
         // Any other error
         ESP_LOGE(EXT_HUB_TAG, "[%d] Interrupt transfer failed, status %d", ext_hub_dev->constant.dev_addr, intr_xfer->status);
+        // SegAP P11: one that was disturbed is sent again. A stall needs more than that, and comes from a hub in trouble
+        if (intr_xfer->status != USB_TRANSFER_STATUS_STALL && !ext_hub_dev->dynamic.flags.is_gone &&
+                ++ext_hub_dev->single_thread.int_errors < EXT_HUB_TRIES) {
+            ext_hub_dev->single_thread.int_again = true;   // once its endpoint is clear: ext_hub_process()
+            break;
+        }
         device_error(ext_hub_dev);
         break;
     }
@@ -311,6 +334,15 @@ static bool USB_HOST_ISR_ATTR _device_set_actions(ext_hub_dev_t *ext_hub_dev, ui
     return call_proc_req_cb;
 }
 
+static esp_err_t device_submit_ctrl(ext_hub_dev_t *ext_hub_dev)     // SegAP P11
+{
+    const esp_err_t ret = usbh_dev_submit_ctrl_urb(ext_hub_dev->constant.dev_hdl, ext_hub_dev->constant.ctrl_urb);
+    if (ret == ESP_OK) {
+        ext_hub_dev->single_thread.ctrl_busy = true;
+    }
+    return ret;
+}
+
 static esp_err_t device_enable_int_ep(ext_hub_dev_t *ext_hub_dev)
 {
     bool call_proc_req_cb = false;
@@ -325,11 +357,16 @@ static esp_err_t device_enable_int_ep(ext_hub_dev_t *ext_hub_dev)
     }
     EXT_HUB_EXIT_CRITICAL();
 
+    if (is_active && (ext_hub_dev->single_thread.int_armed || ext_hub_dev->single_thread.int_hold)) {
+        return ESP_OK;  // SegAP P5: sending the same transfer twice would end the hub
+    }
     if (is_active) {
         ESP_LOGD(EXT_HUB_TAG, "[%d] Enable IN EP", ext_hub_dev->constant.dev_addr);
+        ext_hub_dev->single_thread.int_armed = true;
         esp_err_t ret = usbh_ep_enqueue_urb(ext_hub_dev->constant.ep_in_hdl, ext_hub_dev->constant.in_urb);
         if (ret != ESP_OK) {
             ESP_LOGE(EXT_HUB_TAG, "[%d] Failed to submit in urb: %s", ext_hub_dev->constant.dev_addr, esp_err_to_name(ret));
+            ext_hub_dev->single_thread.int_armed = false;
             device_error(ext_hub_dev);
         }
         return ret;
@@ -341,13 +378,16 @@ static esp_err_t device_enable_int_ep(ext_hub_dev_t *ext_hub_dev)
     return ESP_OK;
 }
 
+// SegAP P13: the hub's own supply came or went, or it carries too much current. The bit stays set until both changes are acknowledged.
+// Starting the interrupt transfer again at once, as the original does, brings the same answer for ever, and port changes in between
+// while a port's request is under way.
 static void device_has_changed(ext_hub_dev_t *ext_hub_dev)
 {
-    // TODO: IDF-10053 Hub status change handling
-    // After getting the IRQ about Hub status change we need to request status
-    // device_get_status(ext_hub_dev);
-    ESP_LOGW(EXT_HUB_TAG, "Hub status change has not been implemented yet");
-    device_enable_int_ep(ext_hub_dev);
+    ESP_LOGW(EXT_HUB_TAG, "[%d] The hub's power supply changed", ext_hub_dev->constant.dev_addr);
+    ext_hub_dev->single_thread.hub_change = 1;
+    if (!device_clear_hub_change(ext_hub_dev, 0)) {     // C_HUB_LOCAL_POWER
+        device_error(ext_hub_dev);
+    }
 }
 
 //
@@ -375,7 +415,8 @@ static void device_status_change_handle(ext_hub_dev_t *ext_hub_dev, const uint8_
     if (device_status) {
         // If device has a status change, we will re-trigger back the transfer
         // after all handling will be done
-        if (device_status & EXT_HUB_STATUS_CHANGE_FLAG) {
+        // SegAP P13: the ports first; the hub's own bit comes again with the next transfer
+        if (device_status == EXT_HUB_STATUS_CHANGE_FLAG) {
             // Check device status
             device_has_changed(ext_hub_dev);
         }
@@ -405,6 +446,11 @@ static void device_status_change_handle(ext_hub_dev_t *ext_hub_dev, const uint8_
 static void device_error(ext_hub_dev_t *ext_hub_dev)
 {
     bool call_proc_req_cb = false;
+
+    // SegAP P11: the hub is given up with everything behind it, and nothing but a new start of its port brings it back
+    if (!ext_hub_dev->dynamic.flags.is_gone && !ext_hub_dev->dynamic.flags.waiting_release) {
+        hub_ext_hub_lost(ext_hub_dev->constant.dev_addr);
+    }
 
     EXT_HUB_ENTER_CRITICAL();
     ext_hub_dev->dynamic.flags.waiting_release = 1;
@@ -501,7 +547,9 @@ static void device_release_ports(ext_hub_dev_t *ext_hub_dev)
 {
     assert(ext_hub_dev->constant.hub_desc->bNbrPorts); // Sanity check
     for (uint8_t i = 0; i < ext_hub_dev->constant.hub_desc->bNbrPorts; i++) {
-        ESP_ERROR_CHECK(device_release_port(ext_hub_dev, i));
+        if (ext_hub_dev->constant.ports[i] != NULL) {   // SegAP P1, https://github.com/espressif/esp-usb/issues/715
+            ESP_ERROR_CHECK(device_release_port(ext_hub_dev, i));
+        }
     }
 }
 
@@ -998,7 +1046,7 @@ static bool device_control_request(ext_hub_dev_t *ext_hub_dev)
         break;
     }
 
-    ret = usbh_dev_submit_ctrl_urb(ext_hub_dev->constant.dev_hdl, ext_hub_dev->constant.ctrl_urb);
+    ret = device_submit_ctrl(ext_hub_dev);
     if (ret != ESP_OK) {
         ESP_LOGE(EXT_HUB_TAG, "Failed to submit ctrl urb: %s", esp_err_to_name(ret));
         return false;
@@ -1103,15 +1151,65 @@ static bool device_set_next_stage(ext_hub_dev_t *ext_hub_dev, bool last_stage_pa
         EXT_HUB_ENTER_CRITICAL();
         call_proc_req_cb = _device_set_actions(ext_hub_dev, DEV_ACTION_ERROR);
         EXT_HUB_EXIT_CRITICAL();
+        if (call_proc_req_cb) {
+            p_ext_hub_driver->constant.proc_req_cb(false, p_ext_hub_driver->constant.proc_req_cb_arg);
+        }
+        call_proc_req_cb = false;
+        device_error(ext_hub_dev);  // SegAP P11: a hub whose ports can't be asked any more isn't left half alive
     }
 
     return call_proc_req_cb;
+}
+
+static bool device_has_busy_port(const ext_hub_dev_t *ext_hub_dev)
+{
+    for (uint8_t i = 0; ext_hub_dev->constant.ports && i < ext_hub_dev->constant.hub_desc->bNbrPorts; i++) {
+        if (ext_hub_dev->constant.ports[i] && p_ext_hub_driver->constant.port_driver->busy(ext_hub_dev->constant.ports[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// SegAP P11: a port's request that was disturbed is sent again, as it stands in the transfer
+static bool device_control_again(ext_hub_dev_t *ext_hub_dev)
+{
+    const ext_hub_stage_t stage = ext_hub_dev->single_thread.stage;
+    const usb_transfer_status_t status = ext_hub_dev->constant.ctrl_urb->transfer.status;
+    if (stage != EXT_HUB_STAGE_CHECK_PORT_FEATURE && stage != EXT_HUB_STAGE_CHECK_PORT_STATUS) {
+        return false;
+    }
+    if (status == USB_TRANSFER_STATUS_COMPLETED) {
+        ext_hub_dev->single_thread.ctrl_errors = 0;
+        return false;
+    }
+    if (status == USB_TRANSFER_STATUS_NO_DEVICE || status == USB_TRANSFER_STATUS_CANCELED || ext_hub_dev->dynamic.flags.is_gone ||
+            ext_hub_dev->dynamic.flags.waiting_release || ++ext_hub_dev->single_thread.ctrl_errors >= EXT_HUB_TRIES) {
+        return false;
+    }
+    return device_submit_ctrl(ext_hub_dev) == ESP_OK;
 }
 
 static void handle_device(ext_hub_dev_t *ext_hub_dev)
 {
     bool call_proc_req_cb;
     bool stage_pass = false;
+    if (device_control_again(ext_hub_dev)) {
+        return;
+    }
+    if (ext_hub_dev->single_thread.stage == EXT_HUB_STAGE_CLEAR_HUB_CHANGE) {
+        // SegAP P13: whatever the hub answered, a hub that refuses one of them goes on
+        ext_hub_dev->single_thread.stage = EXT_HUB_STAGE_IDLE;
+        if (ext_hub_dev->single_thread.hub_change++ == 1 && device_clear_hub_change(ext_hub_dev, 1)) {  // C_HUB_OVER_CURRENT
+            return;
+        }
+        ext_hub_dev->single_thread.hub_change = 0;
+        device_enable_int_ep(ext_hub_dev);
+        return;
+    }
+    if (ext_hub_dev->single_thread.stage == EXT_HUB_STAGE_ERROR) {
+        return; // SegAP P11: the answer to a request of a hub that has been given up
+    }
     // FSM for external Hub
     switch (ext_hub_dev->single_thread.stage) {
     case EXT_HUB_STAGE_GET_DEVICE_STATUS:
@@ -1141,7 +1239,12 @@ static void handle_device(ext_hub_dev_t *ext_hub_dev)
 
 static void handle_ep1_flush(ext_hub_dev_t *ext_hub_dev)
 {
-    ESP_ERROR_CHECK(usbh_ep_command(ext_hub_dev->constant.ep_in_hdl, USBH_EP_CMD_HALT));
+    const esp_err_t ret = usbh_ep_command(ext_hub_dev->constant.ep_in_hdl, USBH_EP_CMD_HALT);
+    if (ret == ESP_ERR_TIMEOUT) {       // SegAP P12
+        device_error(ext_hub_dev);
+    } else {
+        ESP_ERROR_CHECK(ret);
+    }
     ESP_ERROR_CHECK(usbh_ep_command(ext_hub_dev->constant.ep_in_hdl, USBH_EP_CMD_FLUSH));
 }
 
@@ -1344,6 +1447,11 @@ hcd_port_handle_t ext_hub_get_root_port(ext_hub_handle_t ext_hub_hdl)
     return root_port_hdl;
 }
 
+uint8_t ext_hub_get_addr(ext_hub_handle_t ext_hub_hdl)      // SegAP P6
+{
+    return ((ext_hub_dev_t *)ext_hub_hdl)->constant.dev_addr;
+}
+
 esp_err_t ext_hub_new_dev(uint8_t dev_addr)
 {
     EXT_HUB_ENTER_CRITICAL();
@@ -1540,14 +1648,24 @@ esp_err_t ext_hub_process(void)
         if (action_flags & DEV_ACTION_EP1_CLEAR) {
             handle_ep1_clear(ext_hub_dev);
         }
+        if (ext_hub_dev->single_thread.int_again) {     // SegAP P11
+            ext_hub_dev->single_thread.int_again = false;
+            if (!device_has_busy_port(ext_hub_dev)) {       // else that port does it when it is finished
+                device_enable_int_ep(ext_hub_dev);
+            }
+        }
         if (action_flags & DEV_ACTION_ERROR) {
             handle_error(ext_hub_dev);
         }
         if (action_flags & DEV_ACTION_RELEASE) {
             device_release(ext_hub_dev);
         }
-        if (action_flags & DEV_ACTION_FREE) {
-            device_free(ext_hub_dev);
+        if ((action_flags & DEV_ACTION_FREE) || ext_hub_dev->single_thread.free_later) {
+            // SegAP P11: a hub that is given up while a request is under way is freed when that has come back: the library asserts otherwise
+            ext_hub_dev->single_thread.free_later = ext_hub_dev->single_thread.ctrl_busy;
+            if (!ext_hub_dev->single_thread.ctrl_busy) {
+                device_free(ext_hub_dev);
+            }
         }
         EXT_HUB_ENTER_CRITICAL();
         /* ---------------------------------------------------------------------
@@ -1557,6 +1675,113 @@ esp_err_t ext_hub_process(void)
     }
     EXT_HUB_EXIT_CRITICAL();
 
+    return ESP_OK;
+}
+
+// -----------------------------------------------------------------------------
+// --------------------------------- SegAP -------------------------------------
+// -----------------------------------------------------------------------------
+
+// P13. Clear Hub Feature, USB 2.0, 11.24.2.1
+static bool device_clear_hub_change(ext_hub_dev_t *ext_hub_dev, uint8_t feature)
+{
+    usb_transfer_t *transfer = &ext_hub_dev->constant.ctrl_urb->transfer;
+    usb_setup_packet_t *setup = (usb_setup_packet_t *)transfer->data_buffer;
+    memset(setup, 0, sizeof(*setup));
+    setup->bmRequestType = USB_BM_REQUEST_TYPE_DIR_OUT | USB_BM_REQUEST_TYPE_TYPE_CLASS | USB_BM_REQUEST_TYPE_RECIP_DEVICE;
+    setup->bRequest = USB_B_REQUEST_HUB_CLEAR_FEATURE;
+    setup->wValue = feature;
+    transfer->num_bytes = sizeof(usb_setup_packet_t);
+    ext_hub_dev->single_thread.stage = EXT_HUB_STAGE_CLEAR_HUB_CHANGE;
+    if (device_submit_ctrl(ext_hub_dev) == ESP_OK) {
+        return true;
+    }
+    ext_hub_dev->single_thread.stage = EXT_HUB_STAGE_IDLE;
+    return false;
+}
+
+// P5. A port is only handled while the hub's interrupt transfer rests: the driver has one control transfer per hub, and a change that came
+// in would want it for itself. What changes meanwhile is reported afterwards.
+static bool device_disarm_int_ep(ext_hub_dev_t *ext_hub_dev)
+{
+    if (!ext_hub_dev->single_thread.int_armed) {
+        return true;
+    }
+    if (usbh_ep_command(ext_hub_dev->constant.ep_in_hdl, USBH_EP_CMD_HALT) != ESP_OK) {
+        usbh_ep_command(ext_hub_dev->constant.ep_in_hdl, USBH_EP_CMD_FLUSH);
+        device_error(ext_hub_dev);
+        return false;
+    }
+    usbh_ep_command(ext_hub_dev->constant.ep_in_hdl, USBH_EP_CMD_FLUSH);
+    ext_hub_dev->single_thread.int_hold = true;
+    handle_ep1_dequeue(ext_hub_dev);    // its callback may find a change that came in just now: then those ports are handled first
+    ext_hub_dev->single_thread.int_hold = false;
+    ext_hub_dev->single_thread.int_again = false;
+    handle_ep1_clear(ext_hub_dev);
+    return !ext_hub_dev->dynamic.flags.waiting_release && ext_hub_dev->single_thread.stage == EXT_HUB_STAGE_IDLE;
+}
+
+int ext_hub_follow(TickType_t now, usb_ext_place_t *failed, int max)
+{
+    ext_hub_dev_t *hubs[8], *hub;
+    int hub_num = 0, n = 0;
+    // An interrupt moves hubs between the lists, but only this task frees them
+    EXT_HUB_ENTER_CRITICAL();
+    TAILQ_FOREACH(hub, &p_ext_hub_driver->dynamic.ext_hubs_tailq, dynamic.tailq_entry) {
+        if (hub_num < 8) {
+            hubs[hub_num++] = hub;
+        }
+    }
+    TAILQ_FOREACH(hub, &p_ext_hub_driver->dynamic.ext_hubs_pending_tailq, dynamic.tailq_entry) {
+        if (hub_num < 8) {
+            hubs[hub_num++] = hub;
+        }
+    }
+    EXT_HUB_EXIT_CRITICAL();
+
+    for (int h = 0; h < hub_num; h++) {
+        hub = hubs[h];
+        if (hub->single_thread.state != EXT_HUB_STATE_CONFIGURED || hub->dynamic.flags.waiting_release || hub->dynamic.flags.is_gone) {
+            continue;
+        }
+        uint32_t serve = 0;
+        for (uint8_t i = 0; i < hub->constant.hub_desc->bNbrPorts && i < 32; i++) {
+            void *port = hub->constant.ports[i];
+            const ext_port_need_t need = port ? p_ext_hub_driver->constant.port_driver->need(port, now) : EXT_PORT_NEED_NOTHING;
+            if (need == EXT_PORT_NEED_TIME || need == EXT_PORT_NEED_TRY) {
+                if (n < max) {
+                    failed[n++] = (usb_ext_place_t) {
+                        .root = hub_ext_root_index(ext_hub_get_root_port(hub)), .hub = hub->constant.dev_addr, .port = i + 1
+                    };
+                }
+            }
+            if (need == EXT_PORT_NEED_TRY || need == EXT_PORT_NEED_REPLUG) {
+                serve |= 1UL << i;
+            }
+        }
+        // While a request of the hub is under way the ports wait for the next round
+        if (!serve || hub->single_thread.stage != EXT_HUB_STAGE_IDLE || hub->dynamic.action_flags || !device_disarm_int_ep(hub)) {
+            continue;
+        }
+        for (uint8_t i = 0; i < 32; i++) {
+            if (serve & (1UL << i)) {
+                p_ext_hub_driver->constant.port_driver->serve(hub->constant.ports[i], now);
+            }
+        }
+    }
+    return n;
+}
+
+esp_err_t ext_hub_replug(uint8_t hub_addr, uint8_t port_num)
+{
+    ext_hub_dev_t *hub = NULL;
+    if (get_dev_by_addr(hub_addr, &hub) != ESP_OK || hub->constant.hub_desc == NULL || hub->constant.ports == NULL) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (port_num == 0 || port_num > hub->constant.hub_desc->bNbrPorts || hub->constant.ports[port_num - 1] == NULL) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    p_ext_hub_driver->constant.port_driver->replug(hub->constant.ports[port_num - 1]);
     return ESP_OK;
 }
 
@@ -1738,7 +1963,7 @@ static esp_err_t ext_hub_control_request(ext_hub_dev_t *ext_hub_dev, uint8_t por
         return ESP_ERR_NOT_SUPPORTED;
     }
 
-    ret = usbh_dev_submit_ctrl_urb(ext_hub_dev->constant.dev_hdl, ext_hub_dev->constant.ctrl_urb);
+    ret = device_submit_ctrl(ext_hub_dev);
     if (ret != ESP_OK) {
         ESP_LOGE(EXT_HUB_TAG, "Request %X, port %d, feature %d: failed to submit ctrl urb: %s",
                  request, port1, feature,
