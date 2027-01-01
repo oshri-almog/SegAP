@@ -364,7 +364,8 @@ export interface TsNode {
   dnsName?: string;
   ip?: string;
   authUrl?: string;
-  exit?: { ip: string; name?: string; online: boolean; active: boolean };
+  /** blocked: this device can't run Tailscale for a network, so the network has no internet while the exit node isn't active. */
+  exit?: { ip: string; name?: string; online: boolean; active: boolean; blocked?: boolean };
   subnet?: { cidr: string; approved: boolean };
   version?: string;
   memMB?: number;

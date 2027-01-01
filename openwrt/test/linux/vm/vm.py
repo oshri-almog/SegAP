@@ -321,6 +321,8 @@ def make_share(package):
                 shutil.copy(f"{folder}/{f}", f"{share}/release/")
         if not os.path.exists(f"{share}/release/install.sh"):
             shutil.copy(f"{OPENWRT}/package/linux/install.sh", f"{share}/release/")
+        if os.path.isdir(f"{folder}/tailscale"):  # the real one, for 17-tailscale
+            shutil.copytree(f"{folder}/tailscale", f"{share}/tailscale", dirs_exist_ok=True)
     return share
 
 

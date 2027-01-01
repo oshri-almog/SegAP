@@ -343,6 +343,8 @@ Decided: one password for the web page and the console; the management server ma
 
 **Evidence:** PI-DESIGN.md:344 lists /var/lib/segap/tailscale/ as the downloaded program. ts/manager.go:656-659 runs `ip netns exec ... nft -f` when the rules change on a running node. setns(2): joining a network namespace needs CAP_SYS_ADMIN in both user namespaces. render/ts.go DaemonArgv binds the node's folders and a private /etc by `mount -o bind`.
 
+**Since then (2 Jan 2027):** built without the helper: 14.8.
+
 ### 12.5 (major)
 
 **Problem:** Calls to NetworkManager fail for segapduser. A service without a login session needs an administrator's password for them. The helper covers giving a radio to SegAP, but not SegAP's own access point interface, which the Wi-Fi code also asks NetworkManager to leave alone. On boards where NetworkManager takes that interface, the Wi-Fi would not start.
@@ -617,12 +619,12 @@ It takes precedence over 2.3, 2.5 and the parts of 12 that it names.
 | Settings, log, web page's key, sessions, management login, firmware images | `apply`, `keptlog`, `web`, `mgmt` | File: `/etc/segap`, `/var/lib/segap` | 70, 73 |
 | Upgrades: download, check, plan, `segap-upgrade.service` | `linux/debup` | Helper `upgrade`, `upgrade_status` | 70 |
 | Watchdog, lower priority for Tailscale | `cmd/segapd-pi`, `system` | `NotifyAccess=`, `LimitNICE=+0` | VM, 60 |
-| A Tailscale node: network namespace, link, its rules, its private `/etc` | `ts/manager`, `render/ts` | Needs SYS_ADMIN: helper, **part 2** (14.5) | VM: refused |
-| The board's own Tailscale node for the management server | `ts/router` | The same | – |
+| A Tailscale node: network namespace, link, its rules, its own view of the files | `ts/manager`, `render/ts`, `linux/priv/netns`, `ts-node` | Rights, and a user namespace of its own (14.8) | 15, 16, 17 |
+| The board's own Tailscale node for the management server | `ts/router` | Rights (14.8) | 17 |
 | Heat protection, repaired drivers, the USB port's own units | units of their own | Root, not segapd's. They read nothing of segapduser's | – |
 
 Modules are loaded by the kernel itself when `nft`, `ip` or `iptables` need them; segapd calls `modprobe` nowhere. No mounts
-and no device nodes, but for Tailscale's.
+and no device nodes, but those a node makes in its own namespace (14.8).
 
 ### 14.2 The helper's actions
 
@@ -686,23 +688,13 @@ and no device nodes, but for Tailscale's.
 - **What an older version, which runs as root, would do with segapduser's files:** write through its links, go by its state file
   (which names files to write and delete), and start its programs. So `to-root` also deletes links, pipes and sockets, everything in
   `/run/segap` but the leases, and each program that wasn't there when root handed the folders over (`/var/lib/segap-root/programs`).
-  A Tailscale that segapduser downloaded is therefore gone after an upgrade: part 2 puts it into a folder of root's.
+  A Tailscale that segapduser downloaded stays if root knows it: `/usr/lib/segap/tailscale/SHA256SUMS` has the checksums of the programs in
+  the pinned packages (14.8).
 
 ### 14.5 Left for part 2
 
-1. **Tailscale.** Until then a network's node and the board's own node for the management server don't start: making a network
-   namespace and working in it needs SYS_ADMIN, and the status shows "can't create the node's network namespace". A network that is set to
-   an exit node has **no internet** meanwhile (`compile.Options.NoNodes`): the first rule of its chain refuses every address that isn't
-   private or in an uplink's own network, before open connections, the access policy and a board's link; SegAP's DNS, which asks over the plain uplink, is closed to it; and a warning says why. As root
-   it goes out by the plain uplink while its exit node can't be used, as on a router; which of the two holds once the nodes work again
-   is to be decided then. In the code that is
-   `ts/manager.go` (`netUp`, `daemonUp`, `killDaemon`, `downLocked`, `Cleanup`), `ts/router.go` and the steps of `render/ts.go`.
-   Planned as in 12.4: the actions "node up" (network id, slot, DNS servers, program: the system's or SegAP's), "node rules" (exit
-   node on or off, shared subnet) and "node down"; the helper builds `NetSteps` and `NetnsNft` itself from these values. A unit
-   `segap-ts@<id>.service` with `NetworkNamespacePath=`, `User=segapduser`, NET_ADMIN and NET_RAW, the program's folder read-only,
-   and only a `resolv.conf` written by root bound over `/etc/resolv.conf`. The link between the two namespaces, its addresses and
-   the exit table need no helper once the namespace is there.
-2. **hostapd, dnsmasq and the nodes apart from segapd** (12.3). They run as `segapduser` now, so a hole in dnsmasq is no way to root
+1. **Tailscale.** Done: 14.8.
+2. **hostapd, dnsmasq and the board's own Tailscale node apart from segapd** (12.3; the networks' nodes are, 14.8). They run as `segapduser` now, so a hole in dnsmasq is no way to root
    any more, but it reaches segapd's socket, its settings and the root helper. Each needs its own view of `/run/segap`
    (`TemporaryFileSystem=`, `BindPaths=`), `PrivatePIDs=` where systemd has it, and segapd `PR_SET_DUMPABLE` 0.
 3. **A tighter `segap.service`.** As the namespaces will be the helper's, `ProtectSystem=`, `ProtectHome=` and the others that were left out
@@ -766,9 +758,71 @@ that is done over it.
 
 **To decide or to do:**
 
-1. Tailscale (14.5). Either it is ready, or the release says plainly that networks with an exit node have no internet, as the
-   release notes do now. Who uses one should not get this version as an automatic upgrade without having read that.
-2. The management server's page says "not in use: normal internet" for an exit node. For such a board that is wrong: `RouterOverview.tsx`.
-3. An action of the helper other than a unit's is waited for up to 5 minutes (NetworkManager hangs). Meanwhile segapd doesn't look
-   after the firewall. An access point that loses its tables in that time stays on the air until the action ends.
-4. hostapd, dnsmasq and segapd are one user (14.5, 2).
+1. Done: Tailscale (14.8). A real login on a real board is still to be tried: the tests have none.
+2. Done: the management server's page says "not in use: no internet" where that is so (14.8).
+3. Done: an action of the helper other than a unit's is waited for up to 5 minutes (NetworkManager hangs). Meanwhile segapd looks after the
+   firewall every second: its tables are loaded again, or the access points go (`backend/patient.go`,
+   `TestTheFirewallWhileSomethingHangs`; 64 in the machine).
+4. hostapd, dnsmasq, the board's own Tailscale node and segapd are one user (14.5, 2).
+
+### 14.8 Tailscale without root (2 January 2027)
+
+It takes precedence over 12.4 and the rows about Tailscale in 2.1 and 2.3.
+
+**What took root until 0.9.4-1** (`ts/manager.go`, `ts/router.go`, `render/ts.go`):
+
+| Step | Why root | Now |
+|---|---|---|
+| `ip netns add`, `del`, `exec`, `ip -n` | A mount in `/run/netns`, and SYS_ADMIN to go in | A user namespace, which every user may make |
+| The link `sg<N>`, its address, the exit table, rules | – | NET_ADMIN, as before |
+| Address, route, rules, nft and `ip_forward` inside | SYS_ADMIN to go in | In the node's user namespace segapduser is root |
+| A private `/etc` over the real one | A mount | The same, in `ts-node` |
+| tailscaled: TUN device, its routes and packet marks | NET_ADMIN, NET_RAW | These two, in its user namespace |
+| Login folder, socket, download, checksum, `tailscale up`, `set`, `logout` | – | segapduser's own folders |
+| The board's own node: `tailscale0`, table 52, rules 898, 899, 5210 to 5270 on the board | NET_ADMIN, NET_RAW | segapd's own rights; it is started as before |
+
+**The way chosen.** Root does nothing for it, and the helper has no new action.
+
+- **The namespace** (`linux/priv/netns.go`). `unshare --user --map-root-user --net sleep infinity`, as segapduser, makes a user namespace and in it a
+  network namespace; the process that sleeps holds both, and its number and start time are in `/run/segap/netns/<name>`. `nsenter --user --net` goes
+  in. The link's far end is put in from outside, where NET_ADMIN on the board counts for it as well. `ts` still gives a router's commands
+  ("ip netns ..."), and `priv` translates them; so nothing of it is in the routers' program.
+- **Tailscale itself** (`/usr/lib/segap/ts-node`) talks to strangers, so it gets less than segapd. Mounts, processes and IPC of its own: it sees
+  `/usr`, the certificates, its login folder, a folder with its socket, six devices and its own processes. It doesn't see `/etc/segap`, the
+  sockets of segapd, the helper and D-Bus, or any other process. It has NET_ADMIN and NET_RAW, which count only in its user namespace; the kernel
+  asks for a right over the board's network in the board's own. It can make no further user namespace.
+- **What segapd reads from it** is taken as foreign: the files with its slot and its name are read-only for it, segapd follows no link and waits on
+  no pipe in the login folder, and its log, the login key and the answers of `tailscale up` are in a folder it doesn't see.
+- **The board's own node** has to change the board's network, so it can't have a user namespace. It runs with segapd's three rights, as dnsmasq does
+  (14.7, 4).
+- **Nobody runs as root what segapduser can change.** Neither program of Tailscale's ever runs as root, so it doesn't matter to root which they are. Only
+  an older SegAP, after a way back, runs them as root: for that `folders.sh` keeps those whose checksum it knows, and deletes the rest.
+
+**Exit node out of reach: the normal internet.** As root, on routers and on phones a network with an exit node uses the normal internet while that can't be
+used (before the login, offline, Tailscale starting), and its open connections through it are ended (P3-SPEC). That is how it is again; the page and the
+management server say so. It isn't a guarantee that nothing ever goes out by the normal way, and never was. Only where Tailscale can't run at all does such a network
+have no internet (`compile.Options.NoNodes`), with a warning that gives the reason.
+
+**What it needs:** user namespaces for everybody. Debian, Raspberry Pi OS and Armbian allow them. Who has switched them off
+(`kernel.unprivileged_userns_clone=0`, `user.max_user_namespaces=0`, or Ubuntu's AppArmor restriction) gets the case just named. SegAP doesn't change the setting.
+
+**The ways not taken** (judged by the kernel's and systemd's rules, not tried)
+
+| Way | Why not |
+|---|---|
+| A unit `segap-ts@<id>.service` and helper actions "node up", "node rules", "node down" (12.4) | Much more code that runs as root, with checks for each value. And its NET_ADMIN would be the board's: a process with that right in a namespace that belongs to the board can still put links into the board's own network (`ip link ... netns <pid>`) |
+| The same unit with `PrivateUsers=` | systemd makes the network namespace first, so the rights in the user namespace don't count in it |
+| SYS_ADMIN for segapd | Root in practice (2.2) |
+| Userspace networking | No interface, so neither an exit node for a network nor a shared subnet |
+| bubblewrap | It does what `ts-node` does, but is one more package, which an upgrade would have to fetch |
+
+**The move from 0.9.4-1 and back.** The login folder `/var/lib/segap/ts/<id>` and the program stay where they are and change their owner with the rest (14.4), so a
+node stays logged in and no new machine appears; test 73 goes there, back, there again and over a restart. A login that Tailscale has tied to a TPM chip
+would be lost, as the node doesn't see `/dev/tpmrm0`; the boards SegAP is for have none.
+
+**Two things that are less than as root:** tailscaled can't raise its UDP buffers over the system's limit (it says so in its log: "impacts throughput only"), and
+not measured is what that costs on a board.
+
+**Shown:** unit tests (`priv/netns_test.go`, `ts`, `backend`); in the machine 15 (the single commands), 16 (an exit node, what its Tailscale may do, everything killed, a
+board that forbids user namespaces), 17 (the real Tailscale 1.106.6, logged out and without the internet, and the board's own node up to a server) and 73. **Not shown:** a real
+login, an exit node over the real Tailscale, and any real board.

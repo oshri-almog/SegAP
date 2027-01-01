@@ -34,7 +34,8 @@ const (
 	DnsmasqDir  = RunDir + "/dnsmasq"  // the renderer's place for a router's dnsmasq file, which is never written here
 	UsbState    = RunDir + "/usb.json" // the USB loop's: the addresses and routes it set on the boards
 	GuiPort     = 8443
-	DefaultWord = "Raspberry Pi" // config.DeviceWord on one (Word)
+	TsNode      = "/usr/lib/segap/ts-node" // starts the Tailscale of a network, in a view of its own
+	DefaultWord = "Raspberry Pi"           // config.DeviceWord on one (Word)
 )
 
 // Word is what the messages call this device (config.DeviceWord).

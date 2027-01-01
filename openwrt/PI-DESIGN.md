@@ -903,7 +903,8 @@ WantedBy=multi-user.target
 - `KillMode=process`: Tailscale nodes and DHCP clients outlive a segapd restart, as under procd.
 - Left out on purpose, with a comment in the file: ProtectSystem, ProtectHome, PrivateTmp, PrivateDevices,
   ProtectKernelTunables, ProtectKernelModules, RestrictNamespaces. The first four give the service its own mount
-  namespace, which hides `/run/netns` from the rest of the system [S]; the others block what segapd has to do.
+  namespace, which hid `/run/netns` from the rest of the system [S] (since segapd runs without root it makes none there:
+  PI-USERS-DESIGN 14.8); the others block what segapd has to do.
 
 ## 9. The web GUI
 

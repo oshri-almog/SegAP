@@ -412,8 +412,8 @@ type noRoot struct{ system.System }
 
 func (noRoot) AsksRoot() {}
 
-// Without root no Tailscale node runs. A network that is set to an exit node has no internet then, rather than the plain one
-// without a word; what is at home, and every other network, stays as it was.
+// Without root a Tailscale node takes user namespaces. On a device that forbids them a network that is set to an exit node has no
+// internet, rather than the plain one without a word; what is at home, and every other network, stays as it was.
 func TestNoExitNodeNoInternet(t *testing.T) {
 	exit := g2
 	exit.more = `,"exitNodeIp":"100.101.102.103"`
@@ -425,11 +425,15 @@ func TestNoExitNodeNoInternet(t *testing.T) {
 		line, _, _ := strings.Cut(text, "\n")
 		return line
 	}
-	for _, root := range []bool{true, false} {
+	for _, x := range []struct{ root, off bool }{{true, true}, {false, false}, {false, true}} {
 		p := fresh(t)
-		if !root {
+		if !x.root {
 			p.l.Sys = noRoot{p}
 		}
+		if x.off {
+			p.f.Files["/proc/sys/kernel/unprivileged_userns_clone"] = []byte("0\n")
+		}
+		runs := x.root || !x.off
 		c, err := config.Parse(cfg(only5, g1, exit))
 		if err != nil {
 			t.Fatal(err)
@@ -448,11 +452,11 @@ func TestNoExitNodeNoInternet(t *testing.T) {
 		}
 		const open, shut = "ct state established,related goto ok", "ip daddr != @home4 goto no"
 		if got := first(p, n, "g1"); got != open {
-			t.Errorf("root %v: the other network: %s", root, got)
+			t.Errorf("%+v: the other network: %s", x, got)
 		}
 		told := strings.Contains(strings.Join(n.Warnings, "\n"), "Net g2 has no internet: it is set to an exit node")
-		if got := first(p, n, "g2"); root && (got != open || told) || !root && (got != shut || !told) {
-			t.Errorf("root %v: %s, warnings %q", root, got, n.Warnings)
+		if got := first(p, n, "g2"); runs && (got != open || told) || !runs && (got != shut || !told) {
+			t.Errorf("%+v: %s, warnings %q", x, got, n.Warnings)
 		}
 	}
 }

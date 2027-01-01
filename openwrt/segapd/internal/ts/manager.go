@@ -30,6 +30,9 @@ type Paths struct {
 	Storage   string    // a folder that is the storage as it is, on any disk (the nodes are in <Storage>/segap/ts)
 	Binaries  *Binaries // where Tailscale's programs may be, each looked up by itself
 	NftOnly   bool      // tailscaled is always told to use nftables
+	Runner    string    // render.TsInfo.Runner
+	// CantRun is why no network's node can run on this device, whatever is installed ("": it can). nil: as on a router.
+	CantRun func(system.System) string
 }
 
 // Binaries are the paths each of Tailscale's programs may have, the first that exists counts: a distribution's
@@ -85,12 +88,15 @@ func (p Paths) socket(id string) string {
 	if p.RunDir == "" {
 		return render.TsSocket(id)
 	}
+	if p.Runner != "" {
+		return render.TsOwnSocket(p.RunDir, id)
+	}
 	return p.RunDir + "/" + id + ".sock"
 }
 
 // info is a TsInfo with the places that aren't the router's.
 func (p Paths) info() *render.TsInfo {
-	ti := &render.TsInfo{}
+	ti := &render.TsInfo{Runner: p.Runner}
 	if p.RunDir != render.TsRunDir {
 		ti.RunDir = p.RunDir
 	}
@@ -568,6 +574,13 @@ func (m *Manager) specFor(g *config.Group, slot int) render.TsNode {
 	return spec
 }
 
+func (m *Manager) cantRun() string {
+	if m.Paths.CantRun == nil {
+		return ""
+	}
+	return m.Paths.CantRun(m.Sys)
+}
+
 // runNode keeps a wanted node running and configured.
 func (m *Manager) runNode(n *node, g *config.Group, now time.Time, devs map[string]bool) {
 	if n.slot == 0 {
@@ -575,7 +588,10 @@ func (m *Manager) runNode(n *node, g *config.Group, now time.Time, devs map[stri
 	}
 	spec := m.specFor(g, n.slot)
 	b := m.usableBin()
+	why := m.cantRun()
 	switch {
+	case why != "":
+		n.err, b = "SegAP can't run Tailscale for a network here: "+why, nil
 	case m.bin == nil:
 		n.err = "Tailscale isn't installed: install it to SegAP storage (an SD card or USB drive), or install the " + config.DeviceWord + "'s tailscale package"
 	case !m.bin.Detected:

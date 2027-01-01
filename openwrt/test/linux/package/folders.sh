@@ -151,6 +151,13 @@ is "no link and no pipe" "$(find $R/etc/segap $R/var/lib/segap $R/run/segap ! -t
 is "no state that root would go by" "$(ls $R/run/segap | tr '\n' ' ')" "dhcp.leases usbport "
 is "and root wrote what is there of the USB port" "$(ls $R/run/segap/usbport) $(stat -c %U $R/run/segap/usbport)" "copied root"
 is "the settings are still there" "$(ls $R/etc/segap)" config.json
+# The Tailscale of SegAP's own, which it downloaded as segapduser: known by its sum.
+export SEGAP_SUMS=/tmp/ours
+echo ours > /tmp/a; echo "$(sha256sum < /tmp/a | cut -d' ' -f1)  tailscale_1.2.3_arm64/tailscaled" > $SEGAP_SUMS
+yes_ "to segapduser" sh "$F" to-user
+as sh -c "cp /tmp/a $R/var/lib/segap/tailscale/tailscaled; echo evil > $R/var/lib/segap/tailscale/tailscale; chmod 755 $R/var/lib/segap/tailscale/*"
+yes_ "back to root" sh "$F" to-root
+is "the Tailscale of SegAP's own stays, and nothing beside it" "$(find $R/var/lib/segap -type f -perm /111 -printf '%f %u ')" "tailscaled root "
 echo newer > $R/var/lib/segap/tailscale/tailscale; chmod 755 $R/var/lib/segap/tailscale/tailscale
 yes_ "to segapduser once more" env PATH=".:$PATH" sh "$F" to-user
 is "with all that is there" "$(find $R/etc/segap $R/var/lib/segap $R/run/segap ! -user segapduser)" ""

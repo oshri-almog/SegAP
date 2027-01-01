@@ -109,6 +109,7 @@ scripts() {
 vm() {
 	named "${GO:-golang:alpine}" golang:alpine
 	sh openwrt/test/linux/package/packages.sh
+	in_image "${DEBIAN:-debian:trixie}" "" "sh openwrt/test/linux/package/tailscale.sh"
 	docker volume create segap-pi-vm > /dev/null
 	in_vm() { in_image "${DEBIAN:-debian:trixie}" "--device /dev/kvm -e VM_LIMIT=$1 -v segap-pi-vm:/vm" "sh openwrt/test/linux/vm/run.sh $2"; }
 	in_vm 1500 prepare

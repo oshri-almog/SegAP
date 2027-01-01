@@ -144,7 +144,7 @@ func TestNoNodesNoInternet(t *testing.T) {
 			continue
 		}
 		c, si, o = golden(t, name)
-		o.NoNodes = true
+		o.NoNodes = "user namespaces are switched off"
 		p, cut := plan(c, si, o), 0
 		for _, g := range p.Groups {
 			fw, was := chainOf(t, p, "fw_"+render.ZoneName(g.ID)), chainOf(t, before, "fw_"+render.ZoneName(g.ID))

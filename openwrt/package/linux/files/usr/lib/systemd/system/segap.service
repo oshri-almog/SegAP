@@ -40,9 +40,9 @@ UMask=0077
 NoNewPrivileges=yes
 LockPersonality=yes
 RestrictRealtime=yes
-# Left out on purpose. ProtectSystem=, ProtectHome=, PrivateTmp= and PrivateDevices= give the service its own view of the
-# mounts, and then the rest of the system doesn't see the network namespaces it makes in /run/netns.
-# ProtectKernelTunables= forbids the network settings in /proc/sys.
+# Left out on purpose. RestrictNamespaces=: a network's Tailscale has namespaces of its own (/usr/lib/segap/ts-node). Whatever hides
+# a part of /proc, as ProtectKernelTunables= and ProtectProc= do: the kernel then refuses the /proc of these. The first also forbids
+# the network settings in /proc/sys. ProtectSystem=, ProtectHome=, PrivateTmp= and PrivateDevices= weren't tried.
 
 [Install]
 WantedBy=multi-user.target

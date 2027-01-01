@@ -335,6 +335,8 @@ export const tsNodeTelemetrySchema = z.object({
     name: z.string().max(80).nullish(),
     online: z.boolean().nullish(),
     active: z.boolean().nullish(),
+    /** The device can't run Tailscale for a network: without its exit node this one has no internet (Linux boards). */
+    blocked: z.boolean().nullish(),
   }).nullish(),
   subnet: z.object({ cidr: z.string().max(64).nullish(), approved: z.boolean().nullish() }).nullish(),
   /** ESP32 devices 0.3 (cap ts.routes): every subnet it offers, the boards' ones too. */

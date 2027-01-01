@@ -348,7 +348,7 @@ func (l *Linux) lookAfterRadios(p *render.Plan, now time.Time) {
 		if off {
 			l.watch.rfkills = now
 		}
-		if err := host.HoldRadio(l.Sys, r.MAC, true); err != nil {
+		if err := l.patiently(p, func() error { return host.HoldRadio(l.Sys, r.MAC, true) }); err != nil {
 			l.Logf("the Wi-Fi radio %s: %v", r.Netdev, err)
 			continue
 		}

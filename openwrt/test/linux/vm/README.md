@@ -62,7 +62,8 @@ A test prints `PASS` and `FAIL` lines, and the last line of each says how it wen
 | `13-power` | The limit of the transmit power: from an access point's first moment, changed while it runs, gone when it stops |
 | `14-bad-start` | An access point that is up but moves no data: SegAP notices by its devices and starts it again, also when a device loses it seconds after each joining (with an adapter that isn't known for it only the status says so); one faulty device beside a good one is no reason; growing pauses and a warning when it doesn't help |
 | `15-rights` | What `segapduser` can do with its three rights and what it can't, program by program; what the root helper does for it and never does; pipes and links in its folders |
-| `16-exit-node` | A network with an exit node while SegAP can't run its Tailscale: no internet, also for an open download, and the status says why; the home and another network are as before |
+| `16-exit-node` | A network with an exit node, with a stand-in for Tailscale (`guest/tailscale.py`; no account, no login): its internet goes through it, and the normal way while it is off; what the network's Tailscale may do and see; it, its namespace and segapd killed; stop and start; a device that forbids user namespaces: no internet, and the status says why |
+| `17-tailscale` | The real Tailscale of the version SegAP downloads, without the internet and logged out: it starts for a network and for the Pi itself, without root. The Pi's own node with the stand-in, up to a management server behind Tailscale |
 | `20-power-cut` | The power goes while a network runs, and while a change waits for its confirmation |
 | `30-isolation` | Devices are kept apart: unicast to the other one's MAC, in one network and across two, on one radio and two; while segapd is dead, around a restart of hostapd, after `nft flush ruleset`. With each protection off the frames arrive |
 | `31-access` | What a network may reach: internet, home, other networks, the Pi; names; false addresses; a download that ends with its permission; blocked devices (without a new start of the access point), fixed addresses, the access policy, passwords |
@@ -80,7 +81,7 @@ A test prints `PASS` and `FAIL` lines, and the last line of each says how it wen
 | `64-helper-hangs` | The root helper hangs, then the firewall is gone and can't be loaded: both access points are off the air within seconds, and come back when it works again |
 | `70-package` | `install.sh`, an upgrade, one that doesn't work, the power cut in two phases of an upgrade, removed after a restart, installed again, purged |
 | `71-rescue` | Installed with apt from a file, with settings of the user's own around it; a timer that removes SegAP and restarts the Pi when nobody winds it up |
-| `73-from-root` | A SegAP that ran as root becomes `segapduser`'s with the upgrade, goes back to the old package, and comes again, over a restart. It needs `segap_0.9.2-1_amd64.deb` beside the tested package: version 0.9.4 or older, built with `SEGAP_VERSION=0.9.2-1` from commit `bedc5b9` |
+| `73-from-root` | A SegAP that ran as root becomes `segapduser`'s with the upgrade, goes back to the old package, and comes again, over a restart; a network's Tailscale stays logged in all the way. It needs `segap_0.9.2-1_amd64.deb` beside the tested package: version 0.9.4 or older, built with `SEGAP_VERSION=0.9.2-1` from commit `bedc5b9` |
 | `80-page` | The web page in Chromium, from the setup code to the first network; every page, with pictures |
 | `81-page-changes` | Changes in the page: kept, taken back, cut off, made by two at once; passwords; logging out and in |
 | `82-page-update` | An update by the page |

@@ -84,8 +84,10 @@ MOVING=$R/etc/segap-root/moving
 from_root() { [ -d "$1" ] && [ "$(owner "$1")" = root ] && [ ! -e "$MOVING" ]; }
 
 # PROGRAMS are the sums of the programs that were there while the folder was root's: a SegAP that ran as root had downloaded
-# them. Any other is segapduser's, and the older SegAP would start it as root.
+# them. Any other is segapduser's, and the older SegAP would start it as root. But for the Tailscale that SegAP downloads itself:
+# TAILSCALE has the sums of its programs. Without it the networks' Tailscale would be gone after each upgrade.
 PROGRAMS=$R/var/lib/segap-root/programs
+TAILSCALE=${SEGAP_SUMS:-/usr/lib/segap/tailscale/SHA256SUMS}
 note_programs() {
 	from_root "$R/var/lib/segap" || return 0
 	find "$R/var/lib/segap" -xdev -type f -perm /111 -exec sha256sum {} + > "$PROGRAMS.tmp"
@@ -94,8 +96,8 @@ note_programs() {
 drop_programs() {
 	find "$R/var/lib/segap" -xdev -type f -perm /111 -size +262144k -delete # no program is that large, and its sum would take for ever
 	# shellcheck disable=SC2016 # for the inner shell
-	find "$R/var/lib/segap" -xdev -type f -perm /111 -exec sh -c 'list=$1; shift
-		for f; do grep -qs "^$(sha256sum < "$f" | cut -d" " -f1) " "$list" || rm -f "$f"; done' sh "$PROGRAMS" {} +
+	find "$R/var/lib/segap" -xdev -type f -perm /111 -exec sh -c 'list=$1 ours=$2; shift 2
+		for f; do grep -qs "^$(sha256sum < "$f" | cut -d" " -f1) " "$list" "$ours" || rm -f "$f"; done' sh "$PROGRAMS" "$TAILSCALE" {} +
 }
 
 # paths <from> <to> <file>: the port's own files name its folder.

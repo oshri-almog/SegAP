@@ -165,6 +165,28 @@ services() {
 }
 own_ip() { ip -j -4 addr show "$1" | jq -r '.[0].addr_info[0].local // empty'; } # <the Pi's interface>
 
+# ---------------------------------------------------------------- Tailscale's stand-in (tailscale.py)
+
+# stand_in [folder]: both programs there; without one, as a package of the system installs them.
+stand_in() {
+	mkdir -p "${1:-/usr/sbin}"
+	install -m 755 /lab/guest/tailscale.py "${1:-/usr/sbin}/tailscaled"
+	install -m 755 /lab/guest/tailscale.py "${1:-/usr/bin}/tailscale"
+}
+EXIT_IP=100.101.102.103
+# exit_on, exit_off: the exit node "office" on the internet.
+exit_on() {
+	install -m 755 /lab/guest/tailscale.py /run/lab/exit-node
+	in_ inet setsid /run/lab/exit-node > /run/lab/exit-node.log 2>&1 < /dev/null &
+}
+exit_off() { pkill -f '^/usr/bin/python3 -I /run/lab/exit-node'; }
+ts_() { ctl status | jq -r --arg id "$1" ".groups[] | select(.id == \$id).ts | $2"; } # <network> <jq filter>: its node
+ts_is() { [ "$(ts_ "$1" "$2")" = "$3" ]; }
+sign_in() { ctl ts_auth_key "{\"id\":\"$1\",\"key\":\"tskey-stand-in-0001\"}"; } # <network>
+node_pid() { cat "/run/segap/ts/$1/pid"; }
+# inside <network> <command>: as its Tailscale, with the rights and the view that has (the stand-in's "run").
+inside() { local g=$1; shift; /usr/bin/tailscale --socket="/run/segap/ts/$g/own/tailscaled.sock" run "$*"; }
+
 # ---------------------------------------------------------------- the web page
 
 # page <command>...: the browser of somebody at home (page.py). OUT: what the driver keeps of the test.

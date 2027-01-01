@@ -343,8 +343,8 @@ function NodeCard({ device, node, nodeKeys, paused, autoLogin, authUrl, segapNam
                   <Group key="e" gap={6}>
                     <Text size="sm">{node.exit.name ?? node.exit.ip ?? DASH}</Text>
                     {node.exit.online === false && <Badge size="xs" color="red" variant="light">offline</Badge>}
-                    <Badge size="xs" variant="light" color={node.exit.active ? "teal" : "gray"}>
-                      {node.exit.active ? "in use" : "not in use: normal internet"}
+                    <Badge size="xs" variant="light" color={node.exit.active ? "teal" : node.exit.blocked ? "red" : "gray"}>
+                      {node.exit.active ? "in use" : node.exit.blocked ? "not in use: no internet" : "not in use: normal internet"}
                     </Badge>
                   </Group>,
                 ]

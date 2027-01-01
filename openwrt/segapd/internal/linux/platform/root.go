@@ -2,6 +2,7 @@ package platform
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
@@ -104,6 +105,21 @@ type Asking interface{ AsksRoot() }
 func Unprivileged(s system.System) bool {
 	_, ok := system.Base(s).(Asking)
 	return ok
+}
+
+// NoUserNamespaces is the setting of this device that forbids them to all but root, as the end of a sentence ("": none does).
+// Without them segapd can't run a network's Tailscale (linux/priv/netns.go).
+func NoUserNamespaces(s system.System) string {
+	for _, x := range []struct{ file, bad string }{
+		{"kernel/unprivileged_userns_clone", "0"}, // Debian's own
+		{"user/max_user_namespaces", "0"},
+		{"kernel/apparmor_restrict_unprivileged_userns", "1"}, // Ubuntu's
+	} {
+		if v, err := s.ReadFile("/proc/sys/" + x.file); err == nil && strings.TrimSpace(string(v)) == x.bad {
+			return "user namespaces are switched off (" + strings.ReplaceAll(x.file, "/", ".") + " = " + x.bad + ")"
+		}
+	}
+	return ""
 }
 
 // Live: s is the device itself, not a made-up one.

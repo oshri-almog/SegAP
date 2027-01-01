@@ -172,6 +172,8 @@ type TsExitTel struct {
 	Name   *string `json:"name"`
 	Online bool    `json:"online"`
 	Active bool    `json:"active"`
+	// Blocked: while it isn't active the network has no internet (ts.ExitState). Left out otherwise.
+	Blocked bool `json:"blocked,omitempty"`
 }
 
 // TsSubnetTel is a node's shared subnet.
@@ -473,7 +475,7 @@ func tsPart(cfg *config.Config, nodes map[string]*ts.NodeStatus) []TsTel {
 			t.MemMB = &m
 		}
 		if n.Exit != nil {
-			t.Exit = &TsExitTel{IP: str(n.Exit.IP, 64), Name: str(n.Exit.Name, 80), Online: n.Exit.Online, Active: n.Exit.Active}
+			t.Exit = &TsExitTel{IP: str(n.Exit.IP, 64), Name: str(n.Exit.Name, 80), Online: n.Exit.Online, Active: n.Exit.Active, Blocked: n.Exit.Blocked}
 		}
 		if n.Subnet != nil {
 			t.Subnet = &TsSubnetTel{CIDR: str(n.Subnet.CIDR, 64), Approved: n.Subnet.Approved}

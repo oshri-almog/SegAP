@@ -1,0 +1,2 @@
+# The programs in the packages of the Tailscale that SegAP downloads (segapd/internal/ts/bin.go), as root knows them again:
+# package/linux/root/files/usr/lib/segap/folders.sh. test/linux/package/tailscale.sh makes and checks the list.

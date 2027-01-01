@@ -37,6 +37,8 @@ type Linux struct {
 	// Now and Sleep are the clock (tests).
 	Now   func() time.Time
 	Sleep func(time.Duration)
+	// Patience is how often the firewall is looked at while a program of the device's is waited for (0: not at all; patiently).
+	Patience time.Duration
 
 	eng *apply.Engine // the one that uses it
 
@@ -79,6 +81,9 @@ func New(s system.System, logf func(string, ...any)) *Linux {
 		logf = func(string, ...any) {}
 	}
 	l := &Linux{Sys: s, APs: wifi.New(s, logf), Logf: logf, Now: time.Now, Sleep: time.Sleep}
+	if platform.Live(s) {
+		l.Patience = time.Second
+	}
 	l.Guard = &host.Guard{Sys: s, Now: func() time.Time { return l.Now() }}
 	l.forget()
 	return l
@@ -127,9 +132,17 @@ const stateFile = platform.RunDir + "/state.json"
 func TsPaths() ts.Paths {
 	return ts.Paths{
 		RunDir: platform.RunDir + "/ts", FlashDir: platform.StateDir + "/ts", RouterDir: platform.RunDir + "/router",
-		Storage: "/var/lib", NftOnly: true,
+		Storage: "/var/lib", NftOnly: true, Runner: platform.TsNode, CantRun: noNodes,
 		Binaries: &ts.Binaries{CLI: []string{"/usr/bin/tailscale", "/usr/sbin/tailscale"}, Daemon: []string{"/usr/sbin/tailscaled", "/usr/bin/tailscaled"}},
 	}
+}
+
+// noNodes is why no network can have a Tailscale of its own here ("": it can). Without root it takes user namespaces.
+func noNodes(s system.System) string {
+	if !platform.Unprivileged(s) {
+		return ""
+	}
+	return platform.NoUserNamespaces(s)
 }
 
 // Options are the controller's. guiPort is the port the web page is served on (web.Port).

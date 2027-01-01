@@ -32,6 +32,9 @@ can "load traffic control" "tc qdisc add dev vx0 clsact"
 can "delete interfaces" "ip link del vx0 && ip link del br-sgx"
 cannot "make a network namespace by name" "ip netns add sgts-x"
 cannot "go into another network namespace" "ip netns exec c1 true"
+can "make one in a user namespace of its own, and put a link's end in" "unshare --user --map-root-user --net sleep 5 & sleep 1; ip link add sgx type veth peer name sgxp netns \$! &&
+	nsenter --target \$! --user --net --preserve-credentials ip link set dev sgxp up && ip link del sgx"
+cannot "be root of the Pi in there" "unshare --user --map-root-user --net sh -c 'ip link del eth0 || cat /etc/shadow || nsenter --target 1 --net ip link'"
 
 echo "== firewall"
 can "load a table" "nft 'add table inet sgx; add chain inet sgx f { type filter hook forward priority 0; }; add rule inet sgx f drop'"
