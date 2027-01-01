@@ -20,7 +20,7 @@ typedef struct { const char *name, *usage; void (*run)(int n, char **w); } comma
 static const command_t commands[];
 static SemaphoreHandle_t lock;      // one command at a time: `raw` and `patience`
 static const char *raw;             // the line as it was typed, for the HaLow boards: they have their own rules for quotes
-static uint32_t patience = 3000;    // ms for a board's answer
+static uint32_t patience = 3000;    // ms in which a board's text is collected: nobody knows when it is complete
 
 static const char *jstr(const cJSON *o, const char *key) {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
@@ -156,7 +156,8 @@ static void cmd_rc32(int n, char **w) {
     if (serial[0] ? segap_usb_board(serial, &b) != ESP_OK : !segap_usb_boards(&b, 1)) { puts(serial[0] ? "This board isn't plugged in" : "No HaLow board is plugged in"); return; }
     segap_why_t why = { "" };
     char *a = NULL;
-    if (segap_usb_console(b.serial, line, SEGAP_ANSWER_TEXT, patience, &a, &why) != ESP_OK) puts(why.text);
+    bool json = !strcmp(line, "status") || !strcmp(line, "clients") || !strcmp(line, "config");      // over when the object is
+    if (segap_usb_console(b.serial, line, json ? SEGAP_ANSWER_JSON : SEGAP_ANSWER_TEXT, json ? 5000 : patience, &a, &why) != ESP_OK) puts(why.text);
     else puts(a);
     free(a);
 }
@@ -384,7 +385,7 @@ static esp_err_t catch(const char *line, uint32_t timeout_ms, char **out, segap_
     char *copy = strdup(line);
     FILE *f = copy ? open_memstream(out, &size) : NULL, *was = stdout;
     if (!f) { free(copy); return segap_fail(why, ESP_ERR_NO_MEM, "Not enough memory"); }
-    patience = timeout_ms;
+    patience = timeout_ms <= 10000 ? 3000 : timeout_ms - 2000;      // who asks for more waits for a board's ping or search
     stdout = f;                     // this task's own: what the command prints goes into the memory
     run(copy);
     stdout = was;

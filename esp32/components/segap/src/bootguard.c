@@ -56,9 +56,9 @@ static inline __attribute__((always_inline)) void note_text(char *to, size_t siz
     for (; i < size; i++) ((volatile char *)to)[i] = 0;
 }
 
-// Only the first of a chain of panics counts.
+// Only the first of a chain of panics counts. Weak: the Arduino core wraps the same function; its own one then wins, and only the dump is left.
 void __real_esp_panic_handler(panic_info_t *info);
-void __wrap_esp_panic_handler(panic_info_t *info);
+void __attribute__((weak)) __wrap_esp_panic_handler(panic_info_t *info);
 void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info) {
     static DRAM_ATTR bool noted;
     if (!noted) {
@@ -129,7 +129,10 @@ void core_guard_start(void) {
     reset = reset_kind();
     // After the power was off the memory holds anything; the few bits that a check might miss don't matter then
     survived = guard_valid(&rec) && esp_reset_reason() != ESP_RST_POWERON;
-    if (survived) judge();
+    if (survived) { judge(); return; }
+    // Until the copy can be read: a whole record, should the board not get that far
+    memset(&rec, 0, sizeof rec);
+    guard_start(&rec, image, segap_ident()->version, GUARD_RESET_OTHER);
 }
 
 static esp_err_t f_load(void *arg) {
@@ -170,7 +173,9 @@ void core_guard_flash(void) {
         guard_rec_t c;
         memset(&c, 0, sizeof c);
         if (segap_flash_run(f_load, &c) != ESP_OK) memset(&c, 0, sizeof c);
+        take();
         memcpy(&rec, &c, sizeof rec);
+        give();
         judge();
     }
     save();
