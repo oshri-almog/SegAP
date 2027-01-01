@@ -161,7 +161,7 @@ static void test_button(void) {
 
 static void test_image(void) {
     uint8_t h[FW_HEAD] = { 0xE9 };
-    fw_want_t w = { .chip = 18, .revision = 103, .project = "segap", .board = "waveshare-p4-wifi6" };
+    fw_want_t w = { .chip = 18, .revision = 103, .project = "segap", .board = "waveshare-p4-wifi6-rev1" };
     char v[21];
     h[12] = 18; h[15] = 100; h[17] = 199;
     memcpy(h + 32, "\x32\x54\xCD\xAB", 4);
@@ -169,9 +169,9 @@ static void test_image(void) {
     memcpy(h + 80, "segap", 6);
     assert(!fw_image_problem(h, &w, v) && !strcmp(v, "0.2.0-1"));
     // another board's pins; an image from before 0.2.1 doesn't say what it is for
-    strcpy((char *)h + 288, FW_BOARD_MARK "waveshare-p4-wifi6"); assert(!fw_image_problem(h, &w, v));
-    strcpy((char *)h + 288, FW_BOARD_MARK "waveshare-p4-wifi"); assert(strstr(fw_image_problem(h, &w, v), "another board"));
-    strcpy((char *)h + 288, FW_BOARD_MARK "waveshare-p4-wifi6x"); assert(strstr(fw_image_problem(h, &w, v), "another board"));
+    strcpy((char *)h + 288, FW_BOARD_MARK "waveshare-p4-wifi6-rev1"); assert(!fw_image_problem(h, &w, v));
+    strcpy((char *)h + 288, FW_BOARD_MARK "waveshare-p4-wifi6-rev"); assert(strstr(fw_image_problem(h, &w, v), "another board"));
+    strcpy((char *)h + 288, FW_BOARD_MARK "waveshare-p4-nano-rev1"); assert(strstr(fw_image_problem(h, &w, v), "another board"));
     memset(h + 288, 0, FW_BOARD); assert(!fw_image_problem(h, &w, v));
     memset(h + 48, 'x', 32); assert(!fw_image_problem(h, &w, v) && !*v);
     w.revision = 301; assert(strstr(fw_image_problem(h, &w, v), "revision")); w.revision = 99; assert(strstr(fw_image_problem(h, &w, v), "revision")); w.revision = 103;

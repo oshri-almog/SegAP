@@ -144,7 +144,7 @@ firmware is good).
 - In any case a timer ends a trial by a restart 2 minutes after the later of 20 minutes and `holdMin`, when the task that should judge it hangs.
 - Releases on GitHub: tag `esp32-v<version>` with `SHA256SUMS` and `segap_<version>_<board>-rev1.bin` (chips before v3.0) or `-rev3.bin`.
   `<board>` is the profile's id: the profile and the radio's pins are compiled in. From 0.2.1 on the image says so itself: 48 bytes at offset
-  288, behind the application description, `SEGAP-BOARD:<id>` filled up with 0. A board refuses one for another board before it erases
+  288, behind the application description, `SEGAP-BOARD:<id>-rev<n>` filled up with 0. A board refuses one for another board before it erases
   anything; images without these bytes are older and pass.
 - The radio's firmware lies in the partition `radiofw`, and is written only when the versions differ and
   the running one answers.

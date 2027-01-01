@@ -24,7 +24,12 @@
 #define ABANDONED_MS 60000              // an upload without a new piece for that long doesn't block the next one
 
 // ESP-IDF's linker script puts this right behind the application description: fw_image.h
-static const __attribute__((used, section(".rodata_custom_desc"))) char built_for[FW_BOARD] = FW_BOARD_MARK CONFIG_SEGAP_BOARD;
+#if CONFIG_ESP32P4_SELECTS_REV_LESS_V3
+#define BUILT_FOR CONFIG_SEGAP_BOARD "-rev1"
+#else
+#define BUILT_FOR CONFIG_SEGAP_BOARD "-rev3"
+#endif
+static const __attribute__((used, section(".rodata_custom_desc"))) char built_for[FW_BOARD] = FW_BOARD_MARK BUILT_FOR;
 
 static SemaphoreHandle_t lock;          // short: st
 static SemaphoreHandle_t work;          // one call of begin, write, end, abort at a time
