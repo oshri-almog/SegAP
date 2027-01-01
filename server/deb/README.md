@@ -46,7 +46,8 @@ server doesn't answer then, it goes back. If the power fails in between, `status
 ## Upgrade, remove
 
 - An upgrade makes a backup first. An older version can't read a newer database: to go back, install the old package and
-  restore that backup.
+  restore that backup. If the backup fails, or the power before it is made, the new version doesn't start: `apt` and
+  `sudo segap-mgmt status` say what to do. With a full card: make space, `sudo segap-mgmt backup`, `sudo segap-mgmt start`.
 - `restore` and `import` refuse the data of a newer server, before anything is changed: upgrade this one first.
 - `apt remove` keeps data, settings, key, login and backups. `apt purge` deletes all but the backups and the key they need,
   which it puts beside them, for root only.

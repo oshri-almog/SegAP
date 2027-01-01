@@ -9,6 +9,8 @@ Documentation=https://github.com/oshri-almog/SegAP/wiki
 Wants=postgresql@17-segap.service
 After=network.target postgresql@17-segap.service
 PartOf=segap-mgmt.target
+# An upgrade that isn't complete, also after a power cut: no start before there is a backup (lib.sh).
+ConditionPathExists=!/var/lib/segap-mgmt/upgrading
 # The database may be away for minutes (a full card, a restore): it goes on trying.
 StartLimitIntervalSec=0
 

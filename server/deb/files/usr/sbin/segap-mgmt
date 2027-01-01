@@ -69,6 +69,7 @@ runs_systemd() { booted || die "systemd doesn't run here"; }
 begin_change() {
 	runs_systemd
 	only_one || die "another restore, import or upgrade runs. Try again when it is done"
+	[ ! -e $UPGRADING ] || die "$UPGRADE_TEXT"
 	WAS=$(systemctl is-active $TARGET)
 	cluster_on || die "the database doesn't start. See: sudo journalctl -u $PGUNIT"
 }
@@ -88,10 +89,12 @@ facts() {
 cmd_status() {
 	runs_systemd
 	facts | tool show
+	[ ! -e $UPGRADING ] || say "ATTENTION: $UPGRADE_TEXT"
 	healthy 2>/dev/null
 }
 
 cmd_start() {
+	[ ! -e $UPGRADING ] || die "$UPGRADE_TEXT"
 	systemctl reset-failed segap-mgmt.service $PGUNIT 2>/dev/null
 	systemctl "${1:-start}" $TARGET || die "systemd could not do it. See: systemctl status $TARGET"
 	wait_healthy 120 || die "the server doesn't answer yet. See: sudo journalctl -u segap-mgmt"
@@ -231,9 +234,12 @@ cmd_backup() {
 	off=''
 	systemctl is-active --quiet $PGUNIT || off=1
 	done=0
+	before=$(as_user cat /var/lib/segap-mgmt/backup/last.json 2>/dev/null)
 	systemctl start segap-mgmt-backup.service 2>/dev/null || done=1
 	[ -z "$off" ] || systemctl is-active --quiet segap-mgmt.service || systemctl stop $PGUNIT
 	last=$(as_user cat /var/lib/segap-mgmt/backup/last.json 2>/dev/null)
+	# One that only the second place didn't get counts, too.
+	[ "$last" = "$before" ] || [ -z "$(printf '%s' "$last" | tool get file)" ] || rm -f /var/lib/segap-mgmt/upgrading
 	[ $done = 0 ] || die "$(printf '%s' "$last" | tool get error | grep . || echo "the backup failed. See: sudo journalctl -u segap-mgmt-backup")"
 	say "Made: $(printf '%s' "$last" | tool get file)$([ "$(printf '%s' "$last" | tool get copied)" != true ] || echo ", and copied to the second place")"
 }

@@ -45,6 +45,7 @@ status)
 	;;
 start | restart)
 	free
+	[ ! -e $UPGRADING ] || no "An upgrade isn't complete: there is no backup from before it. Make a backup, then start the server."
 	systemctl reset-failed segap-mgmt.service $PGUNIT 2>/dev/null
 	systemctl --no-ask-password "$1" $TARGET >/dev/null 2>&1 9>&- || no "systemd could not do it."
 	wait_healthy 60 || no "The server is starting, but doesn't answer yet. Ask for the status in a minute."
@@ -67,7 +68,7 @@ address | first-admin | reset-password)
 	;;
 backup)
 	# mgmtctl makes it; around that the old ones are tidied up, so that nobody can fill the card from the console
-	backup() { as_user timeout 1800 /usr/bin/node --max-old-space-size=48 $LIB/backup.mjs --local </dev/null; }
+	backup() { as_user timeout 1800 /usr/bin/node --max-old-space-size=48 $LIB/backup.mjs --local </dev/null && rm -f /var/lib/segap-mgmt/upgrading; }
 	relay backup
 	;;
 backups)

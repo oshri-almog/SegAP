@@ -52,6 +52,35 @@ yes_ "  the server runs on" healthy
 is "  in the version it was" "$(dpkg-query -W -f '${db:Status-Abbrev}${Version}' segap-mgmt)" "ii $A"
 is "the user's cluster is as it was" "$(users_cluster)" "$CLUSTER_BEFORE"
 
+section "an upgrade without a backup"
+tables() { systemctl start postgresql@17-segap; until_ 20 db 'select 1'; db "select count(*) from pg_tables where tablename = 'later_version'"; }
+mount -t tmpfs -o size=64k,mode=700,uid="$(id -u $U)",gid="$(id -g $U)" none /var/backups/segap-mgmt
+yes_ "the later version, with no space for the backup" dpkg -i /tmp/b.deb; tail -n 3 /tmp/out | sed 's/^/     /'; says "  it says so" "THE BACKUP BEFORE THE UPGRADE FAILED"
+is "  the server stays off" "$(on segap-mgmt.service)" inactive
+has "  status says why, and what to do" "$(segap-mgmt status)" "sudo segap-mgmt backup; sudo segap-mgmt start"
+no_ "  it can't be started" segap-mgmt start; says "    and says why" "there is no backup from before it"
+hasnt "  nor over ctl" "$(ctl start </dev/null)" '"ok":true'
+no_ "  nor restored" segap-mgmt restore x.dump --yes; says "    and says why" "there is no backup from before it"
+systemctl start segap-mgmt.target
+is "  nor at a boot" "$(on segap-mgmt.service)" inactive
+yes_ "  the same version again doesn't change that" dpkg -i /tmp/b.deb
+is "    " "$(on segap-mgmt.service) $(tables)" "inactive 0"
+umount /var/backups/segap-mgmt
+yes_ "  with space: the backup" segap-mgmt backup
+yes_ "  then the server starts" segap-mgmt start
+is "  and has changed its database" "$(tables)" 1
+back_to_a() { dpkg -i --force-downgrade "$PKG" >/dev/null 2>&1; db 'drop table later_version' >/dev/null; db "delete from schema_migrations where name = '900_later.sql'"; }
+back_to_a
+rm -f /var/backups/segap-mgmt/*
+yes_ "the power fails when the later version is unpacked" dpkg --unpack /tmp/b.deb
+rm -f /run/segap-mgmt.was-active; systemctl daemon-reload; systemctl start segap-mgmt.target
+is "  the server doesn't start at the next boot" "$(on segap-mgmt.service) $(tables)" "inactive 0"
+has "  status says what to do" "$(segap-mgmt status)" "sudo dpkg --configure -a"
+yes_ "  that" dpkg --configure -a
+is "  there is a backup from before, and the server runs" "$(as $U /usr/lib/postgresql/17/bin/pg_restore -l "$(ls -d /var/backups/segap-mgmt/*.dump)" | grep -c later_version) $(on segap-mgmt.service) $(tables)" "0 active 1"
+back_to_a
+is "  the data" "$(until_ 60 healthy; sites)" 3
+
 section "the key is gone"
 mv /etc/segap-mgmt/secret.env /tmp/secret.env
 no_ "no new one is made over existing data" dpkg -i "$PKG"; says "  it says what to do" "Put it back from your safe"
