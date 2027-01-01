@@ -114,7 +114,8 @@ firmware is good).
   header are right. SNTP first.
 - Capabilities: `openwrt`, `esp32`, `config`, `hotspot`, `watch`, `logs`, `diag.ping`, `uplinks`, `usb-boards`, `rc32`,
   `radio.auto24`, `node.http`, `node.sign`, `node.tunnel`, `node.confirm`, `usb.pair`, `addressing`; `node.blob` with at least 12 MB of
-  PSRAM; `segapd.upgrade` only in `apps/segap` (a project's own firmware has no releases here). A capability is announced only when
+  PSRAM; `segapd.upgrade` only in `apps/segap` (a project's own firmware has no releases here); `diag.coredump`, `segapd.trial`; while
+  "Remote access for tests" is on `diag.console`, and with `node.blob` `segapd.install`. A capability is announced only when
   its requests work.
 - The connection's task never waits for a request: changes run in one worker, one at a time, calls to boards and the internet in two
   others, uploads of images in a fourth. `sg_arms` delivers the confirms the server has left here when the server goes silent.
@@ -136,15 +137,61 @@ firmware is good).
 
 ## 10. Updates
 
-- Two slots of 4 MB; a new image counts only after it has been online for 60 s, else the board goes back to the one before it. One
-  that the server had installed must have been connected to the server for these 60 s: the internet alone doesn't prove that it can
-  still be managed. After 15 minutes without that it goes back. So a server that is away for 15 minutes undoes a good update too.
+- Two slots of 4 MB. A new image runs on trial; a restart meanwhile brings the old one back. On an enrolled board only the server ends the
+  trial (60 s connected), whoever installed the image: the internet alone doesn't prove that the board can still be managed. Elsewhere 60 s
+  online count. After 15 minutes without that it goes back, so a server that is away for 15 minutes undoes a good update too.
+- The server can hold a trial (`segapd.install` with `holdMin`): then only `segapd.confirm` ends it.
+- In any case a timer ends a trial by a restart 2 minutes after the later of 20 minutes and `holdMin`, when the task that should judge it hangs.
 - Releases on GitHub: tag `esp32-v<version>` with `SHA256SUMS` and `segap_<version>_<board>-rev1.bin` (chips before v3.0) or `-rev3.bin`.
   `<board>` is the profile's id: the profile and the radio's pins are compiled in.
 - The radio's firmware lies in the partition `radiofw`, and is written only when the versions differ and
   the running one answers.
 
-## 11. Order of work
+## 11. When something goes wrong
+
+Nobody may be at the board. Three things keep it reachable; the rules are plain C (`guard_rules.c`) and tested on a PC.
+
+**The boot guard** (`bootguard.c`) keeps a record in RTC memory, which a crash, a watchdog and a restart leave alone, with a copy in NVS
+(written at each start, after 10 minutes, and when what it says changes).
+
+| | |
+|---|---|
+| A bad start | panic, watchdog or supervisor within 10 minutes of the start. Six restarts of that kind within 24 hours of running count as three, however long each run was |
+| 3 in a row | **safe mode 1**. A firmware confirmed less than 24 hours ago goes back to the one before it instead |
+| 3 more | the other firmware, if it can run; else **safe mode 2** |
+| 3 with the same optional driver (`segap_starting()`, or its task crashed) | only that driver stays off |
+| Counted from anew | after 10 minutes with the server (30 minutes online when not enrolled) |
+| What doesn't count | planned restarts, the power, and what another firmware did: a bad image on its trial leaves no trace in the old one's record |
+
+Safe mode 1 runs the Wi-Fi uplink, the hotspot, Tailscale, the agent, the setup page, and the part that last carried the connection to the
+server for a minute; HaLow boards get no other settings. Safe mode 2 also leaves out the hotspot and uses the configuration before the last
+change. Each start function asks `segap_safe_allows()` for its own part. It ends by `safe off` (console, setup page), by another firmware,
+and once by itself after 6 hours.
+
+**The supervisor** (`supervisor.c`) is a timer that only looks, notes down and restarts.
+- The start must be over after 120 s (120 more when the storage is formatted). The record names the part that hung.
+- `segap`, `sg_net`, `sg_check`, `sg_usb`, `sg_board`, `sg_ts`, `sg_agent` and lwIP's task say `segap_alive()`; one that is silent for 180 s
+  restarts the board. Longer work says `segap_busy()` first: the radio's check and update, Tailscale's stop, a new connection.
+- Behind it the chip's RTC watchdog, 300 s during the start and 60 s afterwards, for the case that the timer itself doesn't run.
+- `segap_restart_now()` runs no handler: `esp_restart()` would first ask the radio, which may be what is dead. A planned restart does run them,
+  after saving the log (3 s at most), and gets 20 s before the supervisor ends it.
+- Every start and every restart give the main USB port to the console and reset both USB controllers (`main_port.c`).
+
+**When the way is gone** (`guard_look()`, never during an update or a trial): internet but no server for 30 minutes → Tailscale starts again;
+2 hours → one restart, then at most one a day and only with nobody on the hotspot. No internet at all for 30 minutes → a restart only when
+there was some since the start and the fault is on our side (the radio is dead, the USB port hangs), at most every 6 hours. A hotspot
+without internet in a car or a field is never restarted.
+
+**What is left afterwards:** the core dump in its partition (16 tasks), what the panic handler noted in RTC memory (task, PC, RA, text: for
+when no dump could be written), the last 8 KB of the log after a crash or the last 64 KB after a planned restart (`log prev`), and the
+Wi-Fi network over which the server was last reached for 10 minutes: an enrolled board whose configuration is lost joins it.
+
+**From a distance:** `diag.console`, `diag.coredump`, `segapd.install`, `segapd.confirm`, `segapd.back`. The console lets only commands
+through that don't give out or take passwords (`console_rules.c`); those that interrupt the device need `dangerous`. The switch "Remote
+access for tests" turns the console, the dump's content and the install off. It is stored at the first start: **0.2.1 stores "on", so that
+a later version, which takes "off" when nothing is stored, doesn't lose these tools in the middle of its own trial**.
+
+## 12. Order of work
 
 1. `hwtest` on the FireBeetle: radio, Wi-Fi, HaLow board, memory.
 2. Radio firmware update, USB driver, uplinks.

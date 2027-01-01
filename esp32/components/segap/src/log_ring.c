@@ -44,6 +44,19 @@ void sg_log_put(log_ring_t *r, char level, const char *tag, int64_t uptime_ms, c
     copy_in(r, at + sizeof h, tag, h.tag_len);
     copy_in(r, at + sizeof h + h.tag_len, text, h.text_len);
     r->used += n;
+    r->total += n;
+}
+
+bool sg_log_ok(const log_ring_t *r) {
+    if (r->tail >= r->size || r->used > r->size) return false;
+    head_t h;
+    size_t off = 0;
+    for (; off < r->used; off += length(&h)) {
+        if (r->used - off < sizeof h) return false;
+        copy_out(r, r->tail + off, &h, sizeof h);
+        if (h.tag_len > LOG_TAG_MAX || h.text_len > LOG_TEXT_MAX || h.ms < 0 || !h.level || !strchr("EWID", h.level)) return false;
+    }
+    return off == r->used;
 }
 
 static bool wanted(const char *kind, const char *tag) {
@@ -63,6 +76,60 @@ static int stamp(char *out, size_t size, int64_t ms, int64_t clock_ms) {
     return strftime(out, size, "%Y-%m-%d %H:%M:%S ", &d);
 }
 
+// One line, "<when>W tag: text\n". Returns its length; out NULL: only that.
+static size_t print(const log_ring_t *r, size_t off, const head_t *h, const char *tag, int64_t clock_ms, char *out) {
+    char when[40];
+    size_t w = stamp(when, sizeof when, h->ms, clock_ms), n = w + 2 + h->tag_len + 2 + h->text_len + 1;
+    if (!out) return n;
+    memcpy(out, when, w);
+    out += w;
+    *out++ = h->level;
+    *out++ = ' ';
+    memcpy(out, tag, h->tag_len);
+    out += h->tag_len;
+    *out++ = ':';
+    *out++ = ' ';
+    copy_out(r, r->tail + off + sizeof *h + h->tag_len, out, h->text_len);
+    out[h->text_len] = '\n';
+    return n;
+}
+
+static void look(const log_ring_t *r, size_t off, head_t *h, char tag[LOG_TAG_MAX + 1]) {
+    copy_out(r, r->tail + off, h, sizeof *h);
+    copy_out(r, r->tail + off + sizeof *h, tag, h->tag_len);
+    tag[h->tag_len] = 0;
+}
+
+char *sg_log_since(const log_ring_t *r, uint64_t *cursor, size_t max, int64_t clock_ms, void *(*alloc)(size_t)) {
+    uint64_t oldest = r->total - r->used;
+    size_t from = *cursor > oldest ? (size_t)(*cursor - oldest) : 0, off = from, size = 0, n;
+    head_t h;
+    char tag[LOG_TAG_MAX + 1];
+    if (from > r->used) { *cursor = r->total; return NULL; }
+    for (; off < r->used; off += length(&h), size += n) {
+        look(r, off, &h, tag);
+        n = print(r, off, &h, tag, clock_ms, NULL);
+        if (size + n > max) break;
+    }
+    char *out = size ? alloc(size + 1) : NULL;
+    if (!out) return NULL;
+    size_t end = off, len = 0;
+    for (off = from; off < end; off += length(&h)) {
+        look(r, off, &h, tag);
+        len += print(r, off, &h, tag, clock_ms, out + len);
+    }
+    out[len] = 0;
+    *cursor = oldest + end;
+    return out;
+}
+
+char *sg_log_end(char *text, size_t max) {
+    size_t n = strlen(text);
+    if (n <= max) return text;
+    char *line = strchr(text + n - max - 1, '\n');
+    return line ? line + 1 : text + n;
+}
+
 char *sg_log_text(const log_ring_t *r, const char *kind, int lines, int64_t clock_ms, void *(*alloc)(size_t)) {
     if (strcmp(kind, "app") && strcmp(kind, "usb") && strcmp(kind, "radio")) return NULL;
     char *out = NULL, tag[LOG_TAG_MAX + 1];
@@ -72,26 +139,11 @@ char *sg_log_text(const log_ring_t *r, const char *kind, int lines, int64_t cloc
         int nr = 0;
         head_t h;
         for (size_t off = 0; off < r->used; off += length(&h)) {
-            copy_out(r, r->tail + off, &h, sizeof h);
-            copy_out(r, r->tail + off + sizeof h, tag, h.tag_len);
-            tag[h.tag_len] = 0;
+            look(r, off, &h, tag);
             if (!wanted(kind, tag) || nr++ < skip) continue;
             if (pass == 0) { found++; continue; }
-            char when[40];
-            int w = stamp(when, sizeof when, h.ms, clock_ms);
-            size_t n = w + 2 + h.tag_len + 2 + h.text_len + 1;      // "<when>W tag: text\n"
-            if (pass == 1) { size += n; continue; }
-            memcpy(out + len, when, w);
-            len += w;
-            out[len++] = h.level;
-            out[len++] = ' ';
-            memcpy(out + len, tag, h.tag_len);
-            len += h.tag_len;
-            out[len++] = ':';
-            out[len++] = ' ';
-            copy_out(r, r->tail + off + sizeof h + h.tag_len, out + len, h.text_len);
-            len += h.text_len;
-            out[len++] = '\n';
+            if (pass == 1) size += print(r, off, &h, tag, clock_ms, NULL);
+            else len += print(r, off, &h, tag, clock_ms, out + len);
         }
         if (pass == 0) skip = found > lines ? found - lines : 0;
         if (pass == 1 && !(out = alloc(size))) return NULL;
