@@ -3,6 +3,7 @@
  * and a 0.2 one's as before; names of radios, ports and uplinks; defaults; secrets; the device's rules (esp32Problems). And what
  * the server makes of its networks on several radios: sets, address plan, access policy, routes.
  */
+import { ownerPasswords } from "../src/services/configs.js";
 import { describe, expect, it } from "vitest";
 import {
   EMPTY_CONFIG_SET_DOC, EMPTY_MANAGED, ESP32_FACTS_UNKNOWN, allProblems, applySet, channels5g, esp32FactsOf, esp32Problems, esp32Warnings, isTrackPath, ownsPath,
@@ -383,5 +384,30 @@ describe("positions in a clients list", () => {
     expect(unit({ lat: 32.1, lon: 34.8, fix_s: 20 })).toEqual({ lat: 32.1, lon: 34.8, fixS: 20 });
     expect([unit({}), unit({ lat: 32.1, lon: 34.8, ps: 1 }), unit({ lat: 0, lon: 0 }), unit({ lat: 95, lon: 1 })]).toEqual([null, null, null, null]);
     expect([isTrackPath("/track/x.csv"), isTrackPath("TRACK"), isTrackPath("//Track/x"), isTrackPath("/logs/track")]).toEqual([true, true, true, false]);
+  });
+});
+
+describe("the passwords a device gives its HaLow boards", () => {
+  const device = (halow: unknown, g: Record<string, unknown> = {}) => ({
+    usbLinks: [{ id: "u9", serial: "02005E100009" }, { id: "u1", serial: "02005E100001", halow }],
+    groups: [{ id: "g2", on: ["radio0"], password: "another-one" }, { id: "g1", on: ["radio0", "wifi:u1", "halow:u1"], password: "network-pass", ...g }],
+  });
+  const of = (d: Record<string, unknown>, parts = ["usb", "wifi", "halow"]) => ownerPasswords(d, "02005E100001", parts);
+
+  it("are its network's, or the HaLow network's own", () => {
+    expect(of(device({ mode: "ap" }))).toEqual({ halow: "network-pass", wifi: "network-pass" });
+    expect(of(device({ mode: "ap", ssid: "Yard", password: "yard-password" }))).toEqual({ halow: "yard-password", wifi: "network-pass" });
+    expect(of(device({ mode: "sta", ssid: "Field", password: "field-password" }, { on: ["radio0"] }))).toEqual({ halow: "field-password" });
+  });
+  it("are unknown, not the ones from before, when the device keeps them to itself", () => {
+    expect(of(device({ mode: "ap", password: SECRET_MASK }))).toEqual({ halow: null, wifi: "network-pass" });
+    expect(of(device({ mode: "ap" }, { password: SECRET_MASK }))).toEqual({ halow: null, wifi: null });
+  });
+  it("are left alone where the device sets nothing", () => {
+    expect(of(device({ mode: "ap" }), ["usb", "wan.ifs.usb"])).toEqual({});
+    expect(of(device({ mode: "off" }, { on: ["radio0"] }))).toEqual({});
+    expect(of(device({ mode: "ap", open: true }, { on: ["radio0"] }))).toEqual({});
+    expect(of(device(null, { on: ["radio0"] }))).toEqual({});
+    expect(ownerPasswords(device({ mode: "ap" }), "02005E100002", ["wifi", "halow"])).toEqual({});
   });
 });

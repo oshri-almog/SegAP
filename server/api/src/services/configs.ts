@@ -4,7 +4,7 @@ import type {
 } from "@segap/shared";
 import {
   CONFIRM_S_DEFAULT, configChangeResultSchema, configGetResultSchema, configPutResultSchema, diffConfig, getPath, guardHits, partialDocument,
-  sendablePath, unacknowledged,
+  SECRET_MASK, sendablePath, unacknowledged,
 } from "@segap/shared";
 import { MGMT_SECRET_PATHS } from "@segap/shared/mgmt";
 import type { AgentHub } from "../agents/hub.js";
@@ -541,6 +541,44 @@ export function mergeKnown(base: Json, known: Json): Json {
 }
 
 /**
+ * The passwords the ESP32 device of a board gives it, out of that device's configuration: [parts] is what it says it sets
+ * there (`owns`). Without this the server would go on with the password from before, show it, and hand it to units that
+ * join. null: it sets one that the server doesn't know (the device keeps it to itself); absent: nothing is set.
+ */
+export function ownerPasswords(device: Json, serial: string, parts: readonly string[]): { halow?: string | null; wifi?: string | null } {
+  const list = (v: unknown): Json[] => (Array.isArray(v) ? v.filter((x): x is Json => !!x && typeof x === "object") : []);
+  const pass = (v: unknown): string | null => (typeof v === "string" && v !== "" && v !== SECRET_MASK ? v : null);
+  const link = list(device["usbLinks"]).find((l) => l["serial"] === serial);
+  if (!link) return {};
+  const network = (radio: string) => list(device["groups"]).find((g) => g["enabled"] !== false && Array.isArray(g["on"]) && g["on"].includes(`${radio}:${String(link["id"])}`));
+  const out: { halow?: string | null; wifi?: string | null } = {};
+  const halow = link["halow"] && typeof link["halow"] === "object" ? (link["halow"] as Json) : null;
+  const owned = (section: string) => parts.some((p) => p === section || p.startsWith(`${section}.`));
+  if (halow && halow["open"] !== true && halow["mode"] !== "off" && owned("halow")) {
+    out.halow = halow["password"] ? pass(halow["password"]) : pass(network("halow")?.["password"]);
+  }
+  const wifi = network("wifi");
+  if (wifi && owned("wifi")) out.wifi = pass(wifi["password"]);
+  return out;
+}
+
+/** [stored] (a unit's configuration with its secrets) with the passwords its ESP32 device gives it in place of older ones. */
+async function withOwnerPasswords(db: Queryable, ring: KeyRing, n: NodeRow, stored: Json | null): Promise<Json | null> {
+  const o = ownerOf(n);
+  const row = o && n.via_serial ? await latestRow(db, "device", o.deviceId) : null;
+  if (!o || !row) return stored;
+  const p = ownerPasswords(decryptSecrets(ring, row.config, SEGAP_SECRET_PATHS) as Json, n.via_serial!, o.parts);
+  const out = structuredClone(stored ?? {});
+  for (const [section, key, v] of [["halow", "pass", p.halow], ["wifi", "ap_pass", p.wifi]] as const) {
+    if (v === undefined) continue;
+    const at = { ...((out[section] as Json | undefined) ?? {}) };
+    if (v === null) delete at[key]; else at[key] = v;
+    out[section] = at;
+  }
+  return out;
+}
+
+/**
  * Keeps secrets the server learned without reading them from the unit ([known]: a new admin or AP password set over
  * USB) in the node's stored revision: read back from the unit with them carried in, else (the unit restarting, not
  * reachable) a revision of the stored configuration with them set (its unit rev unknown). Best effort.
@@ -608,7 +646,7 @@ export async function fetchNodeConfig(db: Queryable, ring: KeyRing, hub: AgentHu
       latest = (await one<RevRow>(db, `SELECT c.*, NULL AS username FROM node_configs c WHERE c.node_id = $1 AND c.unit_rev = $2 ORDER BY c.id DESC LIMIT 1`,
         [nodeId, cfg["rev"]])) ?? latest;
     }
-    const stored = latest ? (decryptSecrets(ring, latest.config, NODE_SECRET_PATHS) as Json) : null;
+    const stored = await withOwnerPasswords(db, ring, n, latest ? (decryptSecrets(ring, latest.config, NODE_SECRET_PATHS) as Json) : null);
     // secrets the server learned another way (a phone's "Prepare for management") win over the stored ones
     const prev = known ? mergeKnown(stored ?? {}, known) : stored;
     await storeUnitConfig(db, ring, nodeId, cfg, prev, "node", null, null);
