@@ -14,9 +14,8 @@ import (
 )
 
 const usage = `usage: segapd passwd [segapduser | segapmanaguser]
-         set the password of SegAP's web page and USB console (segapduser, also without a name), or the one for the
-         management server on the USB console (segapmanaguser). It is asked twice; without a terminal it is one line
-         of the input
+         set the password of SegAP's web page (segapduser, also without a name), or the one for a management server on
+         this board (segapmanaguser). It is asked twice; without a terminal it is one line of the input
        segapd passwd --status
          who set them and when
        segapd passwd --server on | off
@@ -83,9 +82,9 @@ func passwd(args []string, uid int, p *Passwords, in *os.File, out, prompt io.Wr
 		return err
 	}
 	if user == Segapd {
-		fmt.Fprintln(out, "Set. It is for SegAP's web page and its USB console, with the name segapduser.")
+		fmt.Fprintln(out, "Set. It is for SegAP's web page, with the name segapduser.")
 	} else {
-		fmt.Fprintln(out, "Set. It is for the management server on the USB console, with the name segapmanaguser.")
+		fmt.Fprintln(out, "Set. It is for the management server on this board, with the name segapmanaguser.")
 	}
 	return nil
 }
