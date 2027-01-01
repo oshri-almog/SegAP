@@ -26,6 +26,10 @@ and no `on...=` attributes, and text from outside only ever goes into `textConte
 `offline`, `trouble` (safe mode, crash, refused settings, firmware on trial), `locked` (a board refuses the login), `many` (50 devices), `c5` (5 GHz, several networks on
 the own radio, every port an uplink).
 
+What the pretended device answers stands in `device.js`, which needs neither node nor a browser. `node dev/demo.js <folder>` puts it into the page itself: the
+public demo, one `index.html` without a server (https://oshri-almog.github.io/SegAP/esp32-p4/, built by `.github/workflows/demo.yml`). `demo/inpage.js` answers in place of
+the network and makes values move, `demo/strip.*` is the strip above the page. A new call in `device.js` is in the demo as well.
+
 Tests (`esp32/test`): `run.sh page` packs the page, and sends what `doc.js` makes of a configuration (every answer to "What is this board for?" after every other) through
 the device's rules. `run.sh page_browser` needs Edge, Chrome or Chromium: every page at 320 and 1100 px, every field of every form, the rows of `SETTINGS.md`, the
 change on trial, the first start; `node test/page/browser.js <folder>` also takes pictures. A new setting needs its key in `test/page/keys.js`.
