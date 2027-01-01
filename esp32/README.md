@@ -245,7 +245,7 @@ Before another ESP-Hosted is taken (now 2.13.1) run `test/run.sh radio`: it comp
   - three hours without a pause, the setup page answering over Tailscale every minute
   - 0.2.1: console, crash dump and installing of images from the server; three firmware images that were bad on purpose (one crashes, one hangs
     in its start, one never reaches the server) were undone without anybody's help, after 10 s, 2 minutes and 15 minutes; three crashes lead to
-    safe mode 1 with the server connected, `safe 2` and `safe off` work; a hanging agent or supervisor restarts the board after 3 minutes, also
+    safe mode 1 with the server connected, or back to the other firmware when that one is good; `safe 2` and `safe off` work; a hanging agent or supervisor restarts the board after 3 minutes, also
     while the radio is dead; a crash dump read with the .elf names the line; installing an image twelve times in a row
 - **0.3, on the same board** with three RC32 (HaLowRouter 1.11), two of them and an RTL8153 adapter on a hub at the high-speed port, one on the main port:
   - one board gives internet over HaLow, two are access points: one Wi-Fi name on three 2.4 GHz channels (the board's own radio, both RC32), two HaLow
@@ -263,7 +263,7 @@ Before another ESP-Hosted is taken (now 2.13.1) run `test/run.sh radio`: it comp
   - Ethernet modules on the header and the boards' own PHYs; a GPS receiver, here or on a HaLow board (only played sentences); four HaLow boards at once
   - the main USB port as a network adapter; a USB Ethernet adapter as a LAN
   - several networks on the board's own radio (they come with 0.3.1)
-  - the chip's own watchdog behind the supervisor, the other firmware as the way out of safe mode
+  - the chip's own watchdog behind the supervisor
   - from the server: confirms while the server is away
   - both examples
 - **PlatformIO** itself was not run with `examples/arduino`.
