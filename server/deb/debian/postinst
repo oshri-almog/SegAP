@@ -1,0 +1,132 @@
+#!/bin/sh
+# Works when run twice, after a break-off and without a running systemd. It makes what the server needs to run, each thing
+# only if it isn't there: nobody's settings, key, data or other database cluster is changed.
+set -e
+
+case "$1" in
+configure | abort-upgrade | abort-deconfigure | abort-remove) ;;
+triggered) exit 0 ;;
+*)
+	echo "postinst called with unknown argument '$1'" >&2
+	exit 1
+	;;
+esac
+. /usr/lib/segap-mgmt/lib.sh
+NOTE=/run/segap-mgmt.was-active # prerm's
+
+# prerm refused before it changed anything: a restore or an import runs, and goes on.
+if [ "$1" != configure ] && ! only_one; then exit 0; fi
+# After a break-off a part of the run before may still be at work.
+only_one 120 || {
+	echo "SegAP management server: a restore or an import runs. When it is done: sudo dpkg --configure -a" >&2
+	exit 1
+}
+
+# The account. SegAP's own package has the same script; if it is there, its rules count.
+if [ ! -x /usr/lib/segap/account.sh ] || ! /usr/lib/segap/account.sh $ACCOUNT; then
+	$LIB/account.sh
+fi
+getent group $ACCOUNT >/dev/null || $LIB/account.sh
+
+install -d -o root -g root -m 755 $ETC $VAR
+if [ -d $BACKUPS ] && [ "$(stat -c %u $BACKUPS)" = 0 ]; then
+	# A purge left it, and made it root's. The key that belongs to these backups is there, too.
+	if [ ! -e $ETC/secret.env ] && [ -f $BACKUPS/secret.env ] && [ ! -L $BACKUPS/secret.env ]; then
+		put_file $ETC/secret.env 640 $ACCOUNT <$BACKUPS/secret.env
+		rm -f /var/backups/segap-mgmt/secret.env
+		echo "The backups of an earlier installation are still in $BACKUPS, and their key is used again."
+	fi
+	for f in $BACKUPS/segap-*.dump; do
+		[ ! -f "$f" ] || [ -L "$f" ] || chown $ACCOUNT:$ACCOUNT "$f"
+	done
+fi
+install -d -o $ACCOUNT -g $ACCOUNT -m 700 $BACKUPS $VAR/tailscale $VAR/backup
+
+if [ ! -e $ETC/secret.env ]; then
+	if [ "$(cat $VAR/cluster 2>/dev/null)" = ready ]; then
+		echo "The server's secret key is gone ($ETC/secret.env), and its data can't be read without it. A new one would hide that." >&2
+		echo "Put it back from your safe: two lines, MGMT_SECRET_KEY=... and MGMT_SECRET_KEYS_OLD=..., then: sudo dpkg --configure -a" >&2
+		exit 1
+	fi
+	{
+		echo "# The server's secret key. Without it the passwords in the database and in every backup can't be read."
+		echo "# Keep a copy in your safe (sudo segap-mgmt show-key), and never change it here by hand."
+		echo "MGMT_SECRET_KEY=$(head -c 32 /dev/urandom | base64 -w0)"
+		echo "MGMT_SECRET_KEYS_OLD="
+	} | put_file $ETC/secret.env 640 $ACCOUNT
+fi
+# Also after somebody copied it: no one else on the board may read it.
+chown root:$ACCOUNT $ETC/secret.env
+chmod 640 $ETC/secret.env
+
+$LIB/db-setup
+
+if [ ! -e $ETC/server.env ]; then
+	put_file $ETC/server.env 640 $ACCOUNT <<END
+# Settings of the SegAP management server. After a change: sudo segap-mgmt restart
+# The package never writes this file again; "segap-mgmt setup" and "segap-mgmt import" change the page's address in it.
+
+# The page's address, for the links it makes
+MGMT_PUBLIC_URL=http://127.0.0.1:8080
+MGMT_SERVER_NAME=SegAP management
+MGMT_LOG_LEVEL=info
+
+# What belongs together with the package's services. With another MGMT_PORT also set TSH_PAGE_PORT to it, which Tailscale
+# publishes, and run "sudo segap-mgmt setup" again.
+MGMT_INSTALL=deb
+DATABASE_URL=postgresql://segap@/segap?host=/run/postgresql&port=$(db_port)
+MGMT_HOST=127.0.0.1
+MGMT_PORT=8080
+MGMT_ALLOW_SOURCES=loopback
+MGMT_SECURE_COOKIES=true
+MGMT_LOCAL_HOST=127.0.0.1
+MGMT_LOCAL_PORT=8081
+MGMT_LOCAL_URL=http://127.0.0.1:8081
+MGMT_TS_HELPER=/run/segap-mgmt-tshelper/helper.sock
+MGMT_BACKUP_DIR=$BACKUPS
+END
+fi
+
+# Also in a system that isn't running (an image that is being made). Somebody's own "disable" stays.
+if deb-systemd-helper --quiet was-enabled $TARGET; then
+	deb-systemd-helper enable $TARGET >/dev/null || :
+else
+	deb-systemd-helper update-state $TARGET >/dev/null || :
+fi
+if ! booted; then
+	pg_ctlcluster --skip-systemctl-redirect 17 $CLUSTER stop >/dev/null 2>&1 || :
+	echo "The SegAP management server is installed. systemd doesn't run here: it starts at the next boot."
+	exit 0
+fi
+systemctl daemon-reload || :
+
+if [ -n "$2" ] && dpkg --compare-versions "$2" lt "$(dpkg-query -W -f '${Version}' segap-mgmt)" && [ "$(sql $ACCOUNT segap "select count(*) from pg_tables where schemaname = 'public' and tablename = 'schema_migrations'")" = 1 ]; then
+	# The new version may change the database, and the old one can't read that any more.
+	echo "Making a backup before the new version starts ..."
+	as_user timeout 1200 /usr/bin/node --max-old-space-size=48 $LIB/backup.mjs --local >/dev/null </dev/null ||
+		echo "SegAP management server: THE BACKUP BEFORE THE UPGRADE FAILED. See: sudo segap-mgmt status" >&2
+fi
+
+was=
+[ ! -f $NOTE ] || was=$(cat $NOTE)
+rm -f /run/segap-mgmt.was-active
+if [ -z "$was" ]; then
+	# A first installation, or one after a power cut: on, unless somebody has switched it off.
+	was=no
+	! systemctl is-enabled --quiet $TARGET || was=yes
+fi
+if [ "$was" = yes ]; then
+	systemctl reset-failed segap-mgmt.service >/dev/null 2>&1 || :
+	systemctl restart $TARGET || :
+	if wait_healthy 120; then
+		echo "The SegAP management server runs."
+	else
+		# A service that doesn't start must not leave the package half installed.
+		echo "The SegAP management server doesn't answer yet. See: sudo journalctl -u segap-mgmt" >&2
+	fi
+else
+	systemctl stop $PGUNIT || :
+	echo "The SegAP management server was not running and stays off. To start it: sudo segap-mgmt start"
+fi
+[ -n "$2" ] || echo "Next: sudo segap-mgmt setup"
+exit 0

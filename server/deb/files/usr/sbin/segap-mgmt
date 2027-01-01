@@ -1,0 +1,336 @@
+#!/bin/sh
+# The SegAP management server on this board, from the command line. Passwords and keys are never arguments: everyone on the
+# board can read those.
+set -u
+. /usr/lib/segap-mgmt/lib.sh
+. /usr/lib/segap-mgmt/data.sh
+
+usage() {
+	cat <<'END'
+sudo segap-mgmt <command>
+
+  setup [--name NAME]         connects the server to your Tailscale network and makes the first admin
+  status                      what runs, the page's address, the backups
+  start | stop | restart      now
+  enable | disable            at every boot
+
+  first-admin [USER]          the first admin of the page
+  reset-password [USER]       a new password for an admin
+
+  backup                      now (it is also made every night)
+  backups                     the list
+  backup-target USER@HOST:FOLDER [--port PORT]
+                              copies every backup to another computer, too (over SSH)
+  backup-target --test        tries it;  --off  ends it
+  restore NAME|FILE           the data of a backup instead of the present data
+  import FILE|-               takes over the server from another computer (export.sh makes the file)
+  show-key                    the secret key, for your safe: without it a backup's passwords can't be read
+
+Without a terminal: first-admin and reset-password read the password as one line of standard input, and --yes answers the
+questions of restore, import, backup-target and show-key.
+END
+}
+
+die() {
+	printf 'segap-mgmt: %s\n' "$*" >&2
+	exit 1
+}
+terminal() { (: </dev/tty) 2>/dev/null; }
+
+YES=''
+# ask <what will happen>: goes on only after "yes"
+ask() {
+	[ -z "$YES" ] || return 0
+	terminal || die "nobody to ask: add --yes. $1"
+	printf '%s\nGo on? Type yes: ' "$1" >/dev/tty
+	IFS= read -r answer </dev/tty || answer=''
+	[ "$answer" = yes ] || die "nothing was changed"
+}
+
+# read_hidden <question>: one line from the terminal into $answer, not shown
+read_hidden() {
+	old=$(stty -g </dev/tty) || return 1
+	trap 'stty "$old" </dev/tty; exit 130' INT TERM HUP
+	stty -echo </dev/tty || return 1
+	printf '%s' "$1" >/dev/tty
+	IFS= read -r answer </dev/tty || answer=''
+	stty "$old" </dev/tty
+	trap - INT TERM HUP
+	printf '\n' >/dev/tty
+}
+
+root() { [ "$(id -u)" = 0 ] || die "run it with sudo"; }
+runs_systemd() { booted || die "systemd doesn't run here"; }
+
+# begin_change: nothing else may change the server meanwhile. WAS: whether it is switched on; a restore that was cut off has
+# left the service itself off.
+begin_change() {
+	runs_systemd
+	only_one || die "another restore, import or upgrade runs. Try again when it is done"
+	WAS=$(systemctl is-active $TARGET)
+	cluster_on || die "the database doesn't start. See: sudo journalctl -u $PGUNIT"
+}
+
+# ------------------------------------------------------------------ on and off
+
+facts() {
+	on() { systemctl is-active "$1" 2>/dev/null | head -n 1; }
+	kept=false
+	database=$(on $PGUNIT)
+	[ "$database" != active ] || ! has_database segap_old 2>/dev/null || kept=true
+	tool facts "version=$(dpkg-query -W -f '${Version}' segap-mgmt 2>/dev/null)" "server=$(on segap-mgmt.service)" \
+		"database=$database" "tailscale=$(on segap-mgmt-tailscaled.service)" \
+		"enabled=$(systemctl is-enabled --quiet $TARGET && echo true || echo false)" \
+		"tailscaleInstalled=$(have tailscaled && echo true || echo false)" "rehearsal=$(rehearsal && echo true || echo false)" "kept=$kept"
+}
+cmd_status() {
+	runs_systemd
+	facts | tool show
+	healthy 2>/dev/null
+}
+
+cmd_start() {
+	systemctl reset-failed segap-mgmt.service $PGUNIT 2>/dev/null
+	systemctl "${1:-start}" $TARGET || die "systemd could not do it. See: systemctl status $TARGET"
+	wait_healthy 120 || die "the server doesn't answer yet. See: sudo journalctl -u segap-mgmt"
+	say "The server runs."
+}
+switch() {
+	runs_systemd
+	only_one || die "a restore, import or upgrade runs. Try again when it is done"
+	case "$1" in
+	start | restart) cmd_start "$1" ;;
+	stop) systemctl stop $TARGET $PGUNIT && say "The server is off. At the next boot it $(systemctl is-enabled --quiet $TARGET && echo "starts again: sudo segap-mgmt disable changes that" || echo "stays off")." ;;
+	enable) systemctl enable --quiet $TARGET && say "The server starts at every boot." ;;
+	disable) systemctl disable --quiet $TARGET && say "The server doesn't start at boot any more. What runs now goes on: sudo segap-mgmt stop ends it." ;;
+	esac
+}
+
+# ------------------------------------------------------------------ Tailscale
+
+cmd_setup() {
+	name=segap-mgmt
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--name) name=${2:-}; [ $# -lt 2 ] || shift ;;
+		*) die "unknown option $1" ;;
+		esac
+		shift
+	done
+	printf '%s\n' "$name" | grep -qxE '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?' || die "a machine's name has small letters, digits and dashes, 63 at most"
+	runs_systemd
+	rehearsal && die "this is a rehearsal of the move: it must not go online. Import the real one, or begin anew: sudo apt purge segap-mgmt"
+	if ! have tailscaled || ! have tailscale; then
+		die "Tailscale isn't installed on this board. Install it: curl -fsSL https://tailscale.com/install.sh | sh
+Then again: sudo segap-mgmt setup. (The board's own Tailscale can stay logged out: the server logs in by itself.)"
+	fi
+	cmd_start
+	n=0
+	until ts status --json >/dev/null 2>&1; do
+		n=$((n + 1))
+		[ $n -lt 30 ] || die "the server's Tailscale doesn't run. See: sudo journalctl -u segap-mgmt-tailscaled"
+		sleep 1
+	done
+	state() { ts status --json 2>/dev/null | tool get "$1"; }
+	if [ "$(state BackendState)" != Running ]; then
+		say "The server gets a machine of its own in your Tailscale network, named $name. Open the link on any device and log in:"
+		# In the background, as Ctrl-C reaches only this program: the other one has no terminal (as, lib.sh).
+		ts up --hostname="$name" --accept-dns=false --timeout=20m &
+		login=$!
+		trap 'kill $login 2>/dev/null; exit 130' INT TERM HUP
+		wait $login || die "the login wasn't finished. Once more: sudo segap-mgmt setup"
+		trap - INT TERM HUP
+	fi
+	domain=$(state CertDomains)
+	domain=${domain%%,*}
+	if [ -z "$domain" ]; then
+		say "Logged in. The page needs HTTPS, and that is off in your Tailscale network."
+		say "Open https://login.tailscale.com/admin/dns, go to \"HTTPS Certificates\" at the bottom and press \"Enable HTTPS\"."
+		die "then again: sudo segap-mgmt setup"
+	fi
+	ts serve --bg --https=443 "http://127.0.0.1:$(port)" >/dev/null || die "the page could not be published. The reason is above"
+	if [ "$(setting MGMT_PUBLIC_URL)" != "https://$domain" ]; then
+		set_setting MGMT_PUBLIC_URL "https://$domain"
+		set_setting MGMT_SECURE_COOKIES true
+		systemctl restart segap-mgmt.service
+		wait_healthy 120 || die "the server doesn't answer. See: sudo journalctl -u segap-mgmt"
+	fi
+	say "The page: https://$domain (from devices in your Tailscale network; the first time it takes up to a minute)"
+	users=$(sql $ACCOUNT segap "select count(*) from users")
+	if [ "$users" = 0 ]; then
+		if terminal; then cmd_first_admin; else say "Next, the first admin: sudo segap-mgmt first-admin"; fi
+	fi
+	say "Keep the secret key in your safe: sudo segap-mgmt show-key"
+}
+
+# ------------------------------------------------------------------ passwords
+
+# password_for <verb> <user>: asks for what is missing and hands it to mgmtctl, which has the rules
+password_for() {
+	verb=$1 user=${2:-}
+	runs_systemd
+	if [ -t 0 ] && terminal; then
+		if [ -z "$user" ]; then
+			printf 'User name: ' >/dev/tty
+			IFS= read -r user </dev/tty || user=''
+		fi
+		while :; do
+			read_hidden "Password (at least 10 characters): " || die "the terminal can't hide the password"
+			password=$answer
+			[ -n "$password" ] || die "nothing was changed"
+			read_hidden "The same again: " || die "the terminal can't hide the password"
+			[ "$password" != "$answer" ] || break
+			say "The two differ. Once more, or Enter to stop."
+		done
+	else
+		[ -n "$user" ] || die "which user? sudo segap-mgmt $verb USER, and the password on standard input"
+		IFS= read -r password || [ -n "$password" ] || die "the password is missing on standard input"
+	fi
+	# printf is part of the shell, so the password is in no process list.
+	reply=$(printf '%s\n%s\n' "$user" "$password" | tool pack username password | mgmtctl "$verb")
+	password='' answer=''
+	[ "$(printf '%s' "$reply" | tool get ok)" = true ] || die "$(printf '%s' "$reply" | tool get error)"
+}
+cmd_first_admin() {
+	password_for first-admin "${1:-}"
+	say "The admin $user can log in now."
+}
+cmd_reset_password() {
+	password_for reset-password "${1:-}"
+	say "$user has the new password. All of this user's sessions have ended."
+	[ "$(printf '%s' "$reply" | tool get disabled)" != true ] || say "But this user is switched off: another admin switches it on again on the page, under Admin, Users."
+}
+
+# ------------------------------------------------------------------ backups
+
+cmd_backup() {
+	runs_systemd
+	off=''
+	systemctl is-active --quiet $PGUNIT || off=1
+	done=0
+	systemctl start segap-mgmt-backup.service 2>/dev/null || done=1
+	[ -z "$off" ] || systemctl is-active --quiet segap-mgmt.service || systemctl stop $PGUNIT
+	last=$(as_user cat /var/lib/segap-mgmt/backup/last.json 2>/dev/null)
+	[ $done = 0 ] || die "$(printf '%s' "$last" | tool get error | grep . || echo "the backup failed. See: sudo journalctl -u segap-mgmt-backup")"
+	say "Made: $(printf '%s' "$last" | tool get file)$([ "$(printf '%s' "$last" | tool get copied)" != true ] || echo ", and copied to the second place")"
+}
+cmd_backups() {
+	say "In $BACKUPS, the newest first:"
+	as_user sh -c "cd $BACKUPS && ls -lt --time-style=long-iso -- *.dump 2>/dev/null" | awk '{ printf "  %-32s %s %s %8.1f MB\n", $8, $6, $7, $5 / 1048576; n++ } END { if (!n) print "  none" }'
+}
+
+cmd_backup_target() {
+	have sftp && have ssh-keygen || die "it needs the SSH programs: sudo apt install openssh-client"
+	where='' ssh_port=22 off='' try=''
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--port) ssh_port=${2:-}; [ $# -lt 2 ] || shift ;;
+		--off) off=1 ;;
+		--test) try=1 ;;
+		--yes | -y) YES=1 ;;
+		-*) die "unknown option $1" ;;
+		*) where=$1 ;;
+		esac
+		shift
+	done
+	if [ -n "$off" ]; then
+		rm -f /etc/segap-mgmt/backup-target /etc/segap-mgmt/backup_known_hosts
+		say "No second place any more. What is there stays there."
+		return
+	fi
+	if [ -n "$where" ]; then
+		dir=${where##*:} login=${where%:*}
+		user=${login%%@*} host=${login#*@}
+		host=${host#\[} host=${host%\]}
+		[ "$where" != "$login" ] && [ "$login" != "$user" ] || die "write it like this: sudo segap-mgmt backup-target USER@HOST:FOLDER"
+		printf '%s\n' "$user" | grep -qxE '[A-Za-z0-9_][A-Za-z0-9_.-]*' || die "'$user' isn't a user name"
+		printf '%s\n' "$host" | grep -qxE '[A-Za-z0-9][A-Za-z0-9.:-]*' || die "'$host' isn't a computer's name or address"
+		printf '%s\n' "$dir" | grep -qxE '[A-Za-z0-9_./][A-Za-z0-9_./-]*' || die "the folder may have letters, digits and . _ - / only"
+		printf '%s\n' "$ssh_port" | grep -qxE '[0-9]{1,5}' || die "'$ssh_port' isn't a port"
+		if [ ! -s $ETC/backup_key ]; then
+			# Made under another name, so that half a key never counts.
+			rm -f /etc/segap-mgmt/backup_key.new /etc/segap-mgmt/backup_key.new.pub
+			ssh-keygen -q -t ed25519 -N '' -C segap-mgmt-backup -f $ETC/backup_key.new || die "the key could not be made"
+			mv $ETC/backup_key.new.pub $ETC/backup_key.pub
+			put_file $ETC/backup_key 640 $ACCOUNT <$ETC/backup_key.new
+			rm -f /etc/segap-mgmt/backup_key.new
+		fi
+		keys=$(as_user ssh-keyscan -T 15 -t ed25519,ecdsa,rsa -p "$ssh_port" "$host" 2>/dev/null | grep -v '^#')
+		[ -n "$keys" ] || die "$host doesn't answer on port $ssh_port. Is it on, and does an SSH server run there?"
+		say "$host has these keys. On $host itself you see them with: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
+		printf '%s\n' "$keys" | ssh-keygen -lf - | sed 's/^/  /'
+		ask "If they are the same, it is the right computer."
+		printf '%s\n' "$keys" | put_file $ETC/backup_known_hosts 644 root
+		printf 'USER=%s\nHOST=%s\nPORT=%s\nDIR=%s\n' "$user" "$host" "$ssh_port" "$dir" | put_file $ETC/backup-target 644 root
+		say "On $host, as $user: make the folder $dir, and add this one line to the file .ssh/authorized_keys. It opens file transfer only:"
+		say ""
+		say "restrict,command=\"internal-sftp\" $(cat $ETC/backup_key.pub)"
+		say ""
+		say "Then try it here: sudo segap-mgmt backup-target --test"
+		return
+	fi
+	if [ ! -e $ETC/backup-target ]; then
+		say "No second place is set: if the card fails, the backups are lost with it."
+		say "Set one: sudo segap-mgmt backup-target USER@HOST:FOLDER"
+		return
+	fi
+	if [ -n "$try" ]; then
+		reply=$(as_user /usr/bin/node $LIB/backup.mjs --test)
+		[ "$(printf '%s' "$reply" | tool get ok)" = true ] || die "it doesn't work yet. $(printf '%s' "$reply" | tool get error)"
+		say "It works. Each backup goes there, too, from the next one on. To send the present ones now: sudo segap-mgmt backup"
+	else
+		sed 's/^/  /' $ETC/backup-target
+		say "Its key, for .ssh/authorized_keys there:"
+		say "restrict,command=\"internal-sftp\" $(cat $ETC/backup_key.pub)"
+	fi
+}
+
+# ------------------------------------------------------------------ the key
+
+# secret_file <key> <old keys>
+secret_file() {
+	echo "# The server's secret key. Without it the passwords in the database and in every backup can't be read."
+	echo "# Keep a copy in your safe (sudo segap-mgmt show-key), and never change it here by hand."
+	printf 'MGMT_SECRET_KEY=%s\nMGMT_SECRET_KEYS_OLD=%s\n' "$1" "$2"
+}
+cmd_show_key() {
+	case "${1:-}" in
+	--yes | -y) YES=1 ;;
+	'') ;;
+	*) die "unknown option $1" ;;
+	esac
+	ask "This shows the secret key on the screen. Whoever has it and a backup can read every stored password. Put it in your safe, not beside the backups."
+	grep -E '^MGMT_SECRET_KEY(S_OLD)?=.' $ETC/secret.env
+}
+
+# ------------------------------------------------------------------
+
+[ $# -gt 0 ] || { usage; exit 2; }
+verb=$1
+shift
+case "$verb" in
+help | --help | -h) usage; exit 0 ;;
+esac
+root
+umask 022
+case "$verb" in
+start | stop | restart | enable | disable | status | backup | backups) [ $# = 0 ] || die "$verb takes nothing else" ;;
+first-admin | reset-password) [ $# -le 1 ] || die "only the user's name goes here. The password is asked for" ;;
+esac
+case "$verb" in
+setup) cmd_setup "$@" ;;
+status) cmd_status ;;
+start | stop | restart | enable | disable) switch "$verb" ;;
+first-admin) cmd_first_admin "$@" ;;
+reset-password) cmd_reset_password "$@" ;;
+backup) cmd_backup ;;
+backups) cmd_backups ;;
+backup-target) cmd_backup_target "$@" ;;
+restore) cmd_restore "$@" ;;
+import) cmd_import "$@" ;;
+show-key) cmd_show_key "$@" ;;
+*)
+	usage >&2
+	die "there is no command $verb"
+	;;
+esac
