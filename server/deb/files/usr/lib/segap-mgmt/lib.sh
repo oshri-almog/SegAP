@@ -59,13 +59,14 @@ db_port() {
 	echo "${port:-5433}"
 }
 # pg <user> <program> [arguments]: one of PostgreSQL's programs at the server's own cluster.
-# As segapmanaguser it is the role segap, which owns the data; as postgres the superuser.
+# As segapmanaguser it is the role segap, which owns the data; as postgres the superuser. That one doesn't look into the
+# schema public: with an operator or a function there a dump could slip its own code into the superuser's statements.
 pg() (
 	who=$1 program=$2
 	shift 2
-	role=postgres
-	[ "$who" = postgres ] || role=segap
-	as "$who" env PGHOST=/run/postgresql PGPORT="$(db_port)" PGUSER=$role PGOPTIONS="-c search_path=pg_catalog,public -c client_min_messages=warning" PGAPPNAME=segap-mgmt $PGBIN/"$program" "$@"
+	role=postgres path=pg_catalog
+	[ "$who" = postgres ] || role=segap path=pg_catalog,public
+	as "$who" env PGHOST=/run/postgresql PGPORT="$(db_port)" PGUSER=$role PGOPTIONS="-c search_path=$path -c client_min_messages=warning" PGAPPNAME=segap-mgmt $PGBIN/"$program" "$@"
 )
 # sql <user> <database> <statement...>: each in a transaction of its own; values without decoration
 sql() (

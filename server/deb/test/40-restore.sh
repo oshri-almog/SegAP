@@ -76,6 +76,16 @@ DB=evil db "create table public.armed (n int)" >/dev/null
 (cd /; runuser -u postgres -- pg_dump -p 5434 -Fc evil 2>/dev/null) >/root/evil.dump
 no_ "code in the dump" env SEGAP_MGMT_WAIT=5 segap-mgmt restore /root/evil.dump --yes; tail -n 4 /tmp/out | sed 's/^/     /'
 no_ "  has not run as the superuser" test -e /tmp/evil-was-here
+# An operator that fits the superuser's statements after the loading better than PostgreSQL's own.
+DB=evil db "drop materialized view public.m; drop table public.armed" >/dev/null
+DB=evil db "create function public.eq(oid, regclass) returns boolean language plpgsql as \$\$ begin
+	if pg_catalog.current_setting('is_superuser') = 'on' then copy (select 1) to program 'touch /tmp/evil-was-here'; end if;
+	return \$1 operator(pg_catalog.=) \$2::oid; end \$\$" >/dev/null
+DB=evil db "create operator public.= (leftarg = oid, rightarg = regclass, function = public.eq)" >/dev/null
+(cd /; runuser -u postgres -- pg_dump -p 5434 -Fc evil 2>/dev/null) >/root/evil.dump
+no_ "an operator in the dump" env SEGAP_MGMT_WAIT=5 segap-mgmt restore /root/evil.dump --yes; tail -n 4 /tmp/out | sed 's/^/     /'
+says "  it was loaded to the end" "Changing over"
+no_ "  has not run as the superuser" test -e /tmp/evil-was-here
 DB=postgres db "drop database evil with (force)" >/dev/null
 is "after all that" "$(until_ 60 healthy; sites) $(databases)" "3 postgres segap"
 is "the user's cluster is as it was" "$(users_cluster)" "$CLUSTER_BEFORE"

@@ -25,13 +25,14 @@ if [ ! -e $PGCONF/postgresql.conf ]; then
 		--data-checksums --auth-local=peer --auth-host=scram-sha-256 >/dev/null
 fi
 
-# own <file>: standard input becomes it, if it is another text
+# own <file>: standard input becomes it, if it is another text. The folder is the user postgres's: a link there could lead
+# root's writing anywhere, so that user writes it.
 changed=''
 own() {
 	cat >/var/lib/segap-mgmt/new
 	if cmp -s /var/lib/segap-mgmt/new "$1"; then return; fi
-	install -o postgres -g postgres -m 640 /var/lib/segap-mgmt/new "$1.segap-new"
-	mv "$1.segap-new" "$1"
+	# shellcheck disable=SC2016
+	as postgres sh -c 'umask 027; rm -f "$1.segap-new" && cat >"$1.segap-new" && mv -T "$1.segap-new" "$1"' sh "$1" </var/lib/segap-mgmt/new
 	changed=1
 }
 own $PGCONF/conf.d/segap-mgmt.conf <$LIB/postgresql.conf

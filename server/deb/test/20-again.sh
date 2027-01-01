@@ -24,6 +24,15 @@ is "  no backup for that" "$(ls /var/backups/segap-mgmt | wc -l)" 0
 yes_ "configured again, as after a break-off" dpkg-reconfigure segap-mgmt
 yes_ "  it runs" healthy
 
+section "a trick of a broken-in PostgreSQL"
+# root puts the cluster's settings right in a folder of the user postgres.
+H=/etc/postgresql/17/segap/pg_hba.conf
+as postgres sh -c "ln -s /etc/apt/apt.conf.d $H.segap-new; echo '# changed' >>$H"
+yes_ "the package again, with a link where it writes" dpkg -i "$PKG"
+no_ "  nothing is written where the link leads" test -e /etc/apt/apt.conf.d/new
+is "  the settings are right again" "$(grep -c changed $H) $(stat -c '%F %a %U' $H) $(ls -d $H.segap-new 2>/dev/null)" "0 regular file 640 postgres "
+yes_ "  it runs" healthy
+
 section "an upgrade"
 later_version "$PKG" /tmp/b.deb
 yes_ "the later version" dpkg -i /tmp/b.deb; sed 's/^/     /' /tmp/out
