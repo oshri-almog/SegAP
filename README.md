@@ -87,9 +87,10 @@ Details, notes per device and what other hardware needs: [Hardware](https://gith
 | Android app | [1.5](https://github.com/oshri-almog/SegAP/releases/tag/v1.5); beta: [1.6-beta1](https://github.com/oshri-almog/SegAP/releases/tag/v1.6-beta1) | [Install the Android app](https://github.com/oshri-almog/SegAP/wiki/Install-the-Android-app) |
 | OpenWrt routers | [0.9.4-1](https://github.com/oshri-almog/SegAP/releases/tag/openwrt-v0.9.4-1) (pre-release) | [Install SegAP on OpenWrt](https://github.com/oshri-almog/SegAP/wiki/Install-SegAP-on-OpenWrt) |
 | Raspberry Pi, Debian 13 boards | [test versions](https://github.com/oshri-almog/SegAP/releases?q=linux&expanded=true) (pre-release) | [Install SegAP on a Raspberry Pi](https://github.com/oshri-almog/SegAP/wiki/Install-SegAP-on-a-Raspberry-Pi) |
+| ESP32-P4 boards | [0.3.0-1](https://github.com/oshri-almog/SegAP/releases/tag/esp32-v0.3.0-1) (pre-release) | [SegAP on ESP32-P4](https://github.com/oshri-almog/SegAP/wiki/SegAP-on-ESP32-P4) |
 | Management server | built from `master` | [Install the management server](https://github.com/oshri-almog/SegAP/wiki/Install-the-management-server) |
 | Management server without Docker | no release yet: build it from `master` | [Management server on a small board](https://github.com/oshri-almog/SegAP/wiki/Management-server-on-a-small-board) |
-| HaLowRouter firmware | [1.10.1](https://github.com/oshri-almog/HaLowRouter/releases/tag/v1.10.1) | [HaLowRouter](https://github.com/oshri-almog/HaLowRouter) |
+| HaLowRouter firmware | [1.11.0](https://github.com/oshri-almog/HaLowRouter/releases/tag/v1.11.0) | [HaLowRouter](https://github.com/oshri-almog/HaLowRouter) |
 
 ## Documentation
 
