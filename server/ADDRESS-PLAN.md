@@ -45,6 +45,10 @@ the tailnet without another device's network shadowing it, and what lets access-
   reports them (`router.segments`). They aren't in the configuration. The server shows them with their network, counts them in
   overlaps with other devices, and gives a renumbered network one of their `/24`s only when nothing else is free (the device then
   moves them).
+- **What a device reports is checked** before the access policy names it in the tailnet's rules: at most a `/24` each, inside the
+  device's block or the firmware's own ranges (`10.49.0.0/16`, `172.29.0.0/16`), and nothing another device has too. So a device that
+  somebody has taken over can't widen anybody's rights.
+- **Two devices that share a HaLow board with the same address** are named here; the server approves neither route until one link is changed.
 - **Not covered yet:** USB link subnets (a phone's link to a board, `10.48.x`) and the boards' own LAN subnets.
 
 ## API

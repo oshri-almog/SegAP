@@ -71,7 +71,9 @@ auto-approver only acts on routes advertised after it. It needs the credential's
 
 An ESP32 device offers its shared networks through its own machine: its whole block, or one by one. A HaLow board it offers
 (`usbLinks[].shareBoard`) is a route of its own, the board's `/32` on the USB link; those lie outside the pool, in `10.48.0.0/16`. The
-server approves one when the device's stored configuration offers that board.
+server approves one when the device's stored configuration offers that board, and no other device offers a board with the same address:
+Tailscale would take either of them, and a rule for one board would cover the other. Such a pair stands in the address plan as a problem. New
+links get their number from the board's serial number, so this is rare.
 
 ## Protocol
 

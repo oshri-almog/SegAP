@@ -477,10 +477,14 @@ export function suggestUsbLink(c: PhoneConfig, serial: string, name: string, mod
     ...c.groups.map((g) => [parseIpv4(g.gateway), g.prefix] as const).filter((x): x is [number, number] => x[0] !== null),
     ...usbSubnets(c),
   ];
-  let k = 1;
-  for (let i = 1; i <= 254; i++) {
-    if (taken.every(([a, p]) => !overlaps(parseIpv4(`10.48.${i}.0`)!, 24, a, p))) {
-      k = i;
+  // from the board's serial number on, as the ESP32 firmware does it (number_links): two devices that share a board each with the tailnet
+  // need different addresses for them
+  const first = parseInt((normalizeSerial(serial) ?? "").slice(-2), 16) || 0;
+  const at = (i: number) => ((first + i + 253) % 254) + 1;
+  let k = at(0);
+  for (let i = 0; i < 254; i++) {
+    if (taken.every(([a, p]) => !overlaps(parseIpv4(`10.48.${at(i)}.0`)!, 24, a, p))) {
+      k = at(i);
       break;
     }
   }

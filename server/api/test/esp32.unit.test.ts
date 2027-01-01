@@ -12,7 +12,7 @@ import {
   telSchema, unmaskEsp32Secrets, uplinkName,
 } from "@segap/shared";
 import { defaultP4Config } from "../../tools/agent-sim/src/esp32.js";
-import { fleetIssues, nextFreeSubnet, renumber } from "../src/addressing/plan.js";
+import { fleetIssues, nextFreeSubnet, renumber, soundSegments } from "../src/addressing/plan.js";
 import { clearSecretsSql, encryptSecrets, maskSecrets, SEGAP_SECRET_PATHS, unmaskSecrets, type KeyRing } from "../src/crypto.js";
 import { parseClients } from "../src/halow.js";
 import { compile, type Fleet, type FleetDevice } from "../src/policy/compile.js";
@@ -345,6 +345,28 @@ describe("its networks' further subnets", () => {
     const nets = [{ deviceId: "a", name: "P4", block: null, networks: [{ id: "g1", name: "Home", cidr: "10.192.8.0/24", enabled: true, segments: [{ on: "wifi:u2", cidr: seg }] }] },
       { deviceId: "b", name: "Van", block: null, networks: [{ id: "g1", name: "Crew", cidr: "10.192.15.0/24", enabled: true }] }];
     expect(fleetIssues(nets).map((i) => i.message)).toEqual([`Home on P4 (${seg}) overlaps Crew on Van (10.192.15.0/24)`, `Crew on Van (10.192.15.0/24) overlaps Home on P4 (${seg})`]);
+  });
+
+  it("count in the tailnet's rules only where a device may have them", () => {
+    const at = (cidr: string) => ({ cidr });
+    const a = { id: "a", block: "10.192.8.0/21", networks: ["10.192.8.0/24"], segments: ["0.0.0.0/0", "10.192.8.0/21", "10.192.15.192/26", "10.49.130.0/26", "172.29.130.0/26", "192.168.1.0/26", "100.64.0.0/26", "10.192.17.0/26", "10.49.131.0/26"].map(at) };
+    const b = { id: "b", block: "10.192.16.0/21", networks: ["10.192.17.0/24"], segments: [at("10.49.131.0/26")] };
+    const r = soundSegments([a, b]);
+    expect(r.get("a")!.map((x) => x.cidr)).toEqual(["10.192.15.192/26", "10.49.130.0/26", "172.29.130.0/26"]);
+    expect(r.get("b")).toEqual([]);                     // who is right can't be told
+    expect(soundSegments([{ ...a, block: null }]).get("a")!.map((x) => x.cidr)).toEqual(["10.49.130.0/26", "172.29.130.0/26", "10.49.131.0/26"]);
+  });
+
+  it("aren't approved for a board's address that two devices share, and that is named", () => {
+    const m = (n: string, enabledRoutes: string[] = []) => ({ nodeId: n, name: n, tags: ["tag:segap-node"], online: true, lastSeen: null, owner: null, enabledRoutes, advertisedRoutes: ["10.48.1.2/32", "10.192.8.0/21"] });
+    const c = (n: string, deviceId = n) => ({ nodeId: n, deviceId, deviceName: n, kind: "device" as const, network: null, name: n, boards: ["10.48.1.2/32"] });
+    expect(planMachines([c("p1"), c("p2")], [m("p1"), m("p2")], "10.192.0.0/12", 0).approvals.map((x) => x.routes)).toEqual([["10.192.8.0/21"], ["10.192.8.0/21"]]);
+    expect(planMachines([c("p1"), c("p2")], [m("p1"), m("p2")], null, 0).approvals).toEqual([]);
+    expect(planMachines([c("p1", "d"), c("p2", "d")], [m("p1"), m("p2")], null, 0).approvals).toHaveLength(2);         // an old and a new machine of one device
+    const dev = (id: string, ip: string) => ({ deviceId: id, name: id, block: null, networks: [], boards: [{ name: `RC32 ${id}`, ip }] });
+    expect(fleetIssues([dev("A", "10.48.1.2"), dev("B", "10.48.1.2"), dev("C", "10.48.3.2")]).map((i) => [i.deviceId, i.kind, i.message])).toEqual([
+      ["A", "same-board", "RC32 A on A and RC32 B on B are both shared with the tailnet as 10.48.1.2: give one of the two USB links other addresses"],
+      ["B", "same-board", "RC32 B on B and RC32 A on A are both shared with the tailnet as 10.48.1.2: give one of the two USB links other addresses"]]);
   });
 
   it("are approved as routes, with the boards it shares", () => {

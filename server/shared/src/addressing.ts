@@ -46,12 +46,14 @@ export interface AddressPlanDevice {
   /** The device keeps `addressing` (cap) and takes new networks from its block itself. */
   managesItself: boolean;
   networks: AddressPlanNetwork[];
+  /** What is wrong beside its networks: a HaLow board shared with the tailnet has the address of one on another device. */
+  issues?: string[];
 }
 
 export interface AddressPlanView {
   settings: AddressPlanSettings;
   devices: AddressPlanDevice[];
-  /** Networks with a problem (outside their block, overlapping another SegAP network). */
+  /** Networks with a problem (outside their block, overlapping another SegAP network), and shared boards with one. */
   issues: number;
 }
 

@@ -118,6 +118,8 @@ export function RenumberResultView({ result }: { result: RenumberResult }) {
   );
 }
 
+const problems = (d: AddressPlanDevice) => d.networks.filter((n) => n.issues.length).length + (d.issues?.length ?? 0);
+
 /** A network and what is wrong with it. */
 function NetworkLine({ n }: { n: AddressPlanDevice["networks"][number] }) {
   return (
@@ -345,7 +347,7 @@ function DevicesCard({ view, isAdmin, onResult }: { view: AddressPlanView; isAdm
             key: "networks",
             header: "Networks",
             render: (d) =>
-              d.networks.length === 0 ? (
+              d.networks.length === 0 && !d.issues?.length ? (
                 <Text size="sm" c="dimmed">
                   none
                 </Text>
@@ -354,15 +356,20 @@ function DevicesCard({ view, isAdmin, onResult }: { view: AddressPlanView; isAdm
                   {d.networks.map((n) => (
                     <NetworkLine key={n.id} n={n} />
                   ))}
+                  {d.issues?.map((i) => (
+                    <Text key={i} size="xs" c="red">
+                      {i}
+                    </Text>
+                  ))}
                 </Stack>
               ),
           },
           {
             key: "issues",
             header: "Issues",
-            sort: (d) => d.networks.filter((n) => n.issues.length).length,
-            render: (d) => <IssuesBadge count={d.networks.filter((n) => n.issues.length).length} />,
-            filter: (d) => (d.networks.some((n) => n.issues.length) ? "with issues" : "no issues"),
+            sort: (d) => problems(d),
+            render: (d) => <IssuesBadge count={problems(d)} />,
+            filter: (d) => (problems(d) ? "with issues" : "no issues"),
           },
           ...(isAdmin && on
             ? [
@@ -416,7 +423,7 @@ export function AddressPlanPanel() {
           )}
           {view.issues > 0 && view.settings.enabled && (
             <Alert color="yellow" variant="light" icon={<IconInfoCircle size={18} />}>
-              {view.issues} network{view.issues === 1 ? " has" : "s have"} a problem below.{" "}
+              {view.issues} network{view.issues === 1 ? " or shared board has" : "s or shared boards have"} a problem below.{" "}
               {isAdmin ? "Renumber now moves a connected device's networks into its block; an offline device moves when it connects." : ""}
             </Alert>
           )}

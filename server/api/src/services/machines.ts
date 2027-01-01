@@ -12,7 +12,7 @@ import { autoApproverPool, spliceAutoApprover } from "../policy/hujson.js";
 import { cidrContains } from "../policy/ipv4.js";
 import { planMachines, SEGAP_NODE_TAG, type Claim, type MachineRow } from "../tailscale/machines.js";
 import { TsApiError } from "../tailscale/tsapi.js";
-import { planSettings } from "./addressing.js";
+import { planSettings, sharedBoards } from "./addressing.js";
 
 type Json = Record<string, unknown>;
 
@@ -30,10 +30,7 @@ interface ClaimRow {
 const LINK_NETS = "10.48.0.0/16";
 
 /** The addresses of the boards [config] offers to the tailnet. */
-const boardRoutes = (config: Json | null): string[] =>
-  (Array.isArray(config?.["usbLinks"]) ? (config!["usbLinks"] as Json[]) : [])
-    .filter((l) => l["enabled"] !== false && l["shareBoard"] === true && l["mode"] === "PHONE_ROUTER" && typeof l["peerIp"] === "string")
-    .map((l) => `${l["peerIp"] as string}/32`).filter((r) => cidrContains(LINK_NETS, r));
+const boardRoutes = (config: Json | null): string[] => sharedBoards(config).map((b) => `${b.ip}/32`).filter((r) => cidrContains(LINK_NETS, r));
 
 /** What SegAP devices claim: each device's own machine and its networks' nodes (from their last reports). */
 export async function claims(ctx: Ctx): Promise<Claim[]> {

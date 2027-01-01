@@ -65,6 +65,12 @@ export function segmentsOf(tel: Json | null | undefined): { group: string; on: s
     .map((x) => ({ group: x.group, on: x.on, cidr: normCidr(x.cidr)! }));
 }
 
+/** The HaLow boards [config] shares with the tailnet, with their addresses on their USB links. */
+export const sharedBoards = (config: Json | null | undefined): { name: string; ip: string }[] =>
+  (Array.isArray(config?.["usbLinks"]) ? (config!["usbLinks"] as Json[]) : [])
+    .filter((l) => l["enabled"] !== false && l["shareBoard"] === true && l["mode"] === "PHONE_ROUTER" && typeof l["peerIp"] === "string")
+    .map((l) => ({ name: String(l["name"] ?? "") || String(l["serial"] ?? ""), ip: l["peerIp"] as string }));
+
 /** Renumbers one device into its block. */
 async function renumberOne(ctx: Ctx, d: DevRow, s: AddressPlanSettings, userId: string | null): Promise<RenumberResult["devices"][number]> {
   const base = { deviceId: d.id, name: d.name };
@@ -194,6 +200,7 @@ export async function planView(ctx: Ctx): Promise<AddressPlanView> {
       id: String(g["id"] ?? ""), name: String(g["name"] ?? ""), cidr: groupCidr(g), enabled: g["enabled"] !== false,
       ...segmentsFor(r, String(g["id"] ?? "")),
     })),
+    boards: sharedBoards(r.config),
   }));
   const issues = fleetIssues(fleet);
   const devices: AddressPlanDevice[] = rows.map((r, i) => ({
@@ -206,6 +213,7 @@ export async function planView(ctx: Ctx): Promise<AddressPlanView> {
     networks: fleet[i]!.networks.map((n) => ({
       ...n, issues: issues.filter((x) => x.deviceId === r.id && x.groupId === n.id).map((x) => x.message),
     })),
+    issues: issues.filter((x) => x.deviceId === r.id && x.groupId === "").map((x) => x.message),
   }));
-  return { settings, devices, issues: devices.reduce((a, d) => a + d.networks.filter((n) => n.issues.length > 0).length, 0) };
+  return { settings, devices, issues: devices.reduce((a, d) => a + d.networks.filter((n) => n.issues.length > 0).length + (d.issues?.length ?? 0), 0) };
 }

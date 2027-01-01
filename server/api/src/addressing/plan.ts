@@ -165,12 +165,15 @@ export interface FleetNetworks {
   name: string;
   block: string | null;
   networks: { id: string; name: string; cidr: string | null; enabled: boolean; segments?: { on: string; cidr: string }[] }[];
+  /** HaLow boards it shares with the tailnet: each is a /32 route of its own. */
+  boards?: { name: string; ip: string }[];
 }
 
 export interface NetworkIssue {
   deviceId: string;
+  /** "" = a shared board's. */
   groupId: string;
-  kind: "outside-block" | "overlap" | "no-subnet";
+  kind: "outside-block" | "overlap" | "no-subnet" | "same-board";
   message: string;
 }
 
@@ -202,7 +205,35 @@ export function fleetIssues(devices: readonly FleetNetworks[]): NetworkIssue[] {
       }
     }
   }
+  for (const d of devices) {
+    for (const b of d.boards ?? []) {
+      for (const o of devices) {
+        const same = o === d ? undefined : o.boards?.find((x) => x.ip === b.ip);
+        if (same) {
+          out.push({ deviceId: d.deviceId, groupId: "", kind: "same-board", message: `${b.name} on ${d.name} and ${same.name} on ${o.name} are both shared with the tailnet as ${b.ip}: give one of the two USB links other addresses` });
+        }
+      }
+    }
+  }
   return out;
+}
+
+/** Where an ESP32 device puts a network's further subnets when it has no block, or its block is full (plan_build.c). */
+const DEVICE_RANGES = ["10.49.0.0/16", "172.29.0.0/16"];
+
+/**
+ * The subnets devices report for their networks, as far as a rule for the tailnet may name them: a device that somebody
+ * has taken over must not widen anybody's rights. Each at most a /24, in the device's own block or in the ranges the
+ * firmware uses, and nothing that is also another device's network or is reported by another one.
+ */
+export function soundSegments<S extends { cidr: string }>(
+  devices: readonly { id: string; block: string | null; networks: readonly string[]; segments: readonly S[] }[],
+): Map<string, S[]> {
+  return new Map(devices.map((d) => [d.id, d.segments.filter((s) => {
+    const c = parseCidr(s.cidr);
+    return !!c && c.prefix >= 24 && [...(d.block ? [d.block] : []), ...DEVICE_RANGES].some((r) => cidrContains(r, s.cidr))
+      && !devices.some((o) => o.id !== d.id && [...o.networks, ...o.segments.map((x) => x.cidr)].some((x) => cidrOverlaps(x, s.cidr)));
+  })]));
 }
 
 /** Whether a configuration needs renumbering into [block] (a network outside it, or two in one subnet). */

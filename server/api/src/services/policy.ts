@@ -18,6 +18,7 @@ import { compile, testAccess, type Compiled, type Fleet, type FleetDevice } from
 import { findBlock, policyGroups, policyTags, removeBlock, renderBlock, restoreBlock, spliceBlock } from "../policy/hujson.js";
 import { TsApiError } from "../tailscale/tsapi.js";
 import { normCidr } from "../policy/ipv4.js";
+import { groupCidr, soundSegments } from "../addressing/plan.js";
 import { segmentsOf } from "./addressing.js";
 import { latestRow, pushDeviceConfig } from "./configs.js";
 
@@ -143,6 +144,8 @@ export async function rollbackPolicy(ctx: Ctx, userId: string, rev: number, comm
 
 /* ---------------------------------------------------------------- the fleet */
 
+type Segment = ReturnType<typeof segmentsOf>[number];
+
 interface FleetRow {
   id: string;
   name: string;
@@ -158,12 +161,11 @@ const arr = (v: unknown): Json[] => (Array.isArray(v) ? v.filter((x): x is Json 
 const str = (v: unknown, d = "") => (typeof v === "string" ? v : d);
 const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
 
-function fleetDevice(r: FleetRow): FleetDevice {
+function fleetDevice(r: FleetRow, segments: readonly Segment[]): FleetDevice {
   const c = r.config ?? {};
   const phone = (r.last_tel?.["phone"] ?? null) as Json | null;
   const engine = (phone?.["engine"] ?? null) as Json | null;
   const acl = (c["acl"] ?? null) as Json | null;
-  const segments = segmentsOf(r.last_tel);
   const status = aclStatusSchema.safeParse(r.last_tel?.["acl"]);
   return {
     id: r.id,
@@ -197,16 +199,21 @@ function fleetDevice(r: FleetRow): FleetDevice {
 
 /** The fleet as the compiler sees it: every SegAP device with its latest configuration, and the tailnet. */
 export async function buildFleet(ctx: Ctx): Promise<{ fleet: Fleet; policyText: string | null; tailnetError: string | null }> {
-  const rows = await many<FleetRow & { share_rev: string | null }>(ctx.db, `SELECT d.id, d.name, d.platform, d.caps, d.online, d.last_tel, d.tailnet_ip,
+  const rows = await many<FleetRow & { share_rev: string | null; block: string | null }>(ctx.db, `SELECT b.block, d.id, d.name, d.platform, d.caps, d.online, d.last_tel, d.tailnet_ip,
       c.config, a.share_rev
     FROM devices d
     LEFT JOIN LATERAL (SELECT config FROM device_configs WHERE device_id = d.id ORDER BY id DESC LIMIT 1) c ON true
     LEFT JOIN device_acl a ON a.device_id = d.id
+    LEFT JOIN device_address_blocks b ON b.device_id = d.id
     WHERE d.deleted_at IS NULL ORDER BY d.name`);
+  const segments = soundSegments(rows.map((r) => ({
+    id: r.id, block: r.block, segments: segmentsOf(r.last_tel),
+    networks: arr(r.config?.["groups"]).map(groupCidr).filter((c): c is string => c !== null),
+  })));
   const fleet: Fleet = {
     // a device that doesn't enforce shares never holds one: compare with the share it was last given instead
     devices: rows.map((r) => {
-      const d = fleetDevice(r);
+      const d = fleetDevice(r, segments.get(r.id) ?? []);
       return d.caps.includes(CAP_ACL) ? d : { ...d, aclRev: r.share_rev };
     }),
     tailnet: { machines: [], groups: {} },
