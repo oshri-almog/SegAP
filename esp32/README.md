@@ -182,6 +182,10 @@ at most what was really left. After heavy load the log has a line with all the v
 
 0.1.0-1 fell to 4 KB under load; the received frames that caused it are now in PSRAM.
 
+From the images: 0.2.1 takes 9 KB more internal memory than 0.2.0-5 (fixed: 167 KB instead of 157; the crash dump's own stack, more sockets and
+ARP entries, the supervisor), 9 KB of the slow RTC memory for the log's end and the guard's record, and 44 KB of flash (1.83 of 4 MB). Not yet measured
+on the board.
+
 ## Tests
 
 On a PC, in Linux or WSL, with gcc and ESP-IDF's sources (`IDF=<path>`), after `apps/segap` was configured once:
