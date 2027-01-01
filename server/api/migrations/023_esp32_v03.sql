@@ -20,3 +20,8 @@ ALTER TABLE nodes ADD COLUMN IF NOT EXISTS position_from text;
 -- A device's position: "gps" its own receiver, "board" a HaLow board's on its USB (location_from: its serial), "fixed" a
 -- typed place; null on phones.
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS location_source text, ADD COLUMN IF NOT EXISTS location_from text;
+
+-- 022 as some server ran it before its release had no "used" (the server's own calls to a unit went through the device):
+-- each of these calls would fail there. The old server runs with the wider check.
+ALTER TABLE node_login_holders DROP CONSTRAINT IF EXISTS node_login_holders_how_check;
+ALTER TABLE node_login_holders ADD CONSTRAINT node_login_holders_how_check CHECK (how IN ('click', 'marked', 'approved', 'prepared', 'used'));

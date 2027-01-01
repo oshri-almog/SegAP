@@ -66,7 +66,9 @@ describe("the device and its configuration", () => {
     const c = (await config()).config;
     expect([c.esp32.wifi[0].password, c.usbLinks[0].halow.password]).toEqual([SECRET_MASK, SECRET_MASK]);
     const [row] = await rows("SELECT config FROM device_configs WHERE device_id = $1 ORDER BY id DESC LIMIT 1", [id]);
-    expect(row!.config.esp32.wifi[0].password).toEqual({ $enc: expect.any(String) });
+    // as it is: an older server, which would not decrypt it, still sends the device its mask
+    expect([row!.config.esp32.wifi[0].password, row!.config.usbLinks[0].halow.password]).toEqual([SECRET_MASK, SECRET_MASK]);
+    expect(row!.config.groups[0].password).toEqual({ $enc: expect.any(String) });
     // a new one goes there once; what comes back, and stays here, is the mask
     const r = await put((x) => { x.esp32.wifi.push({ ssid: "Cafe", password: "cafe-pass-1" }); });
     expect(r.status).toBe(200);

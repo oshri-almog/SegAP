@@ -108,9 +108,12 @@ function mapAtPaths(value: Json, paths: SecretPath[], fn: (v: Json, path: string
 const isEnc = (v: Json): v is { [ENC_KEY]: string } =>
   !!v && typeof v === "object" && !Array.isArray(v) && typeof (v as Record<string, unknown>)[ENC_KEY] === "string";
 
-/** Secrets in clear → `{"$enc": "…"}` (empty strings stay empty: "no password" is not a secret). */
+/**
+ * Secrets in clear → `{"$enc": "…"}`. Empty strings stay empty ("no password" is not a secret), and so does the mask of what
+ * an ESP32 device keeps to itself: an older server, which doesn't know these places, hands a stored value back as it is.
+ */
 export function encryptSecrets(ring: KeyRing, config: Json, paths: SecretPath[]): Json {
-  return mapAtPaths(config, paths, (v) => (typeof v === "string" && v !== "" ? { [ENC_KEY]: encrypt(ring, v) } : v));
+  return mapAtPaths(config, paths, (v) => (typeof v === "string" && v !== "" && v !== SECRET_MASK ? { [ENC_KEY]: encrypt(ring, v) } : v));
 }
 
 export function decryptSecrets(ring: KeyRing, config: Json, paths: SecretPath[]): Json {
