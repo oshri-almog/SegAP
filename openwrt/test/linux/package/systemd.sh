@@ -96,6 +96,7 @@ files() {
 	mkdir -p /run/segap/wifi
 	printf 'port=10053\nbind-dynamic\npid-file=/run/segap/dnsmasq-dns.pid\ninterface=lo\nno-hosts\n' > /run/segap/dnsmasq-dns.conf
 	printf 'interface=wire0\ndriver=wired\nctrl_interface=/run/segap/hostapd\nieee8021x=0\n' > /run/segap/wifi/hostapd-5g.conf
+	chown -R segapduser: /run/segap
 }
 files
 systemctl start segap-dnsmasq@dns.service; sleep 1
