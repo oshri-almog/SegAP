@@ -16,7 +16,12 @@ npm run build -w pi-web >/dev/null
 (cd "$T/browser" && npm init -y >/dev/null && PUPPETEER_SKIP_DOWNLOAD=1 npm i --no-audit --no-fund --silent puppeteer-core@24)
 cp pi-web/mock/pictures.mjs "$T/browser/"
 (cd pi-web && exec npx vite preview --mode mock --host 127.0.0.1) >"$T/log" 2>&1 &
-sleep 4
+n=0
+until wget -q -O /dev/null http://127.0.0.1:5611/mock; do
+	n=$((n + 1))
+	[ $n -lt 60 ] || { cat "$T/log"; exit 1; }
+	sleep 1
+done
 (cd "$T/browser" && node pictures.mjs http://127.0.0.1:5611 "$T/out" "$(head -n 1 "$SRC/openwrt/package/VERSION")") || { cat "$T/log"; exit 1; }
 for f in "$T"/out/*.png; do pngquant --quality=70-95 --force --output "$SRC/docs/screenshots/${f##*/}" "$f"; done
 ls -l "$SRC"/docs/screenshots/linux-*.png
