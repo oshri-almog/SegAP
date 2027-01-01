@@ -109,8 +109,9 @@ console, or on the setup page.
 - **The board restarts by itself** when a task hangs for 3 minutes, when its start doesn't come to an end, and when the internet works but the
   server has been away for two hours. Why stands in the log (`log prev`: the lines before the last start) and in `status`.
 - **Safe mode** after three crashes soon after the start: Wi-Fi, hotspot, Tailscale, server and setup page work, the rest stays off, except the
-  way over which the server was last reached. Install another firmware, or leave it: button on the setup page, `safe off` on the console. It tries
-  a normal start once by itself after 6 hours. The rules: [DESIGN.md](DESIGN.md), section 11.
+  way over which the server was last reached (that one too, in every second start, when the crashes go on). After three more the other firmware
+  runs, or the configuration before the last change is used; what you change then counts after safe mode. Install another firmware, or leave it:
+  button on the setup page, `safe off` on the console. It tries a normal start once by itself after 6 hours. The rules: [DESIGN.md](DESIGN.md), section 11.
 - **After a crash** the dump of its memory lies in the flash. Setup page: **Diagnostics**, **Download the dump**. Or `GET /api/v1/crash`. With
   ESP-IDF's tools and the .elf of the same image (the first 16 digits of its SHA-256 stand in `crash show`):
   ```
@@ -120,7 +121,7 @@ console, or on the setup page.
 - **From a distance:** the console's commands `status`, `log`, `tasks`, `mem`, `net`, `usb`, `crash show` and some for the HaLow boards also run on the
   setup page and for the server's administrators; those that interrupt the device (`restart`, `safe`, `fw back`, `crash panic`, `uplink fault`) after
   a confirmation. Nothing that shows or takes a password does. The switch **Remote access for tests** (setup page, **This board**; console `remote off`)
-  takes the console, the dump and the installing of images away from the server. In 0.2.1 it is on from the first start.
+  takes the console, the dump and the installing of images away from the server. In 0.2.1 it is on from the first start, and off after a reset.
 
 ## In a project of your own
 
@@ -142,7 +143,7 @@ void app_main(void) {
   components and `COMPONENTS main` are named there. The components bring their own dependencies from the registry.
 - Copy `partitions_16MB.csv` and set `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME` in your `sdkconfig.defaults` (the path is relative to
   your project). The partitions `nvs`, `otadata`, `ota_0`, `ota_1` and `storage` are needed, `radiofw` only for the radio's update.
-- The name in `project()` counts too: an update is accepted only from an image with the same one.
+- The name in `project()` counts too: an update is accepted only from an image with the same one, built for the same `CONFIG_SEGAP_BOARD`.
 - A start function or a handler that blocks for 2 minutes restarts the board (section "When something goes wrong"). The chip's RTC watchdog
   belongs to SegAP.
 - Don't call `esp_wifi_*`, `esp_netif_set_default_netif()` or `nvs_flash_erase()`: SegAP does. Don't write flash or NVS from

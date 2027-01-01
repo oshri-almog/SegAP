@@ -201,4 +201,5 @@ A board can go back from 0.3 to this version, for ten minutes or for good, and m
 - **HaLow boards are left as the newer version set them up:** no automatic "the board is the router again", no new link for a board without
   one, and a board that is this device's client already gets no other settings.
 - `network.enable` leaves the other networks on.
-- Safe mode 2 (DESIGN.md) uses the document before the last change, in memory only. The next change is made to that one and is stored.
+- Safe mode 2 (DESIGN.md) runs with the document before the last change, in memory only. Changes are made to the last one, which the server and the
+  page go on seeing; they are stored without a trial and count after safe mode. `SEGAP_BY_BOARD` changes nothing meanwhile.
