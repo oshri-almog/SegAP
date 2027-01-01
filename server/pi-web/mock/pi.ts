@@ -67,7 +67,7 @@ interface Waiting {
   confirmed: boolean;
 }
 
-export function createPi({ scenario = "normal", now = Date.now }: { scenario?: Scenario; now?: () => number } = {}): Pi {
+export function createPi({ scenario = "normal", now = Date.now, version: installed = VERSION }: { scenario?: Scenario; now?: () => number; version?: string } = {}): Pi {
   const start = now();
   /** The manual shows no device that calls itself a piece of HTML. */
   const tidy = (t: string) => (scenario === "manual" ? t.replaceAll(world.NASTY, "kitchen-radio") : t);
@@ -99,7 +99,7 @@ export function createPi({ scenario = "normal", now = Date.now }: { scenario?: S
   let board = world.boardConfig();
   let firmware = { installed: "1.9.1", state: "idle", latest: "", newer: false };
   let upgrade: { to: string; at: number } | null = null;
-  let version = VERSION;
+  let version = installed;
   const usbPort = createUsbPort({ board: scenario === "usbport" ? "mangopi" : "pi3", now });
 
   const put = (next: Json) => {
@@ -280,9 +280,9 @@ export function createPi({ scenario = "normal", now = Date.now }: { scenario?: S
     const base = { current: version, edition: "linux" };
     if (!upgrade) return { ...base, running: false };
     const t = now() - upgrade.at;
-    const fetch = { phase: t < 4000 ? "fetching" : "started", version: upgrade.to, from: VERSION, files: [{}], done: t < 3000 ? 0 : 1 };
+    const fetch = { phase: t < 4000 ? "fetching" : "started", version: upgrade.to, from: installed, files: [{}], done: t < 3000 ? 0 : 1 };
     if (t < 12_000) return { ...base, running: true, fetch, log: ["Reading package lists...", `Unpacking segap (${upgrade.to})`] };
-    return { ...base, running: false, fetch, result: { ok: true, from: VERSION, to: upgrade.to, message: `SegAP ${upgrade.to} is installed` } };
+    return { ...base, running: false, fetch, result: { ok: true, from: installed, to: upgrade.to, message: `SegAP ${upgrade.to} is installed` } };
   };
 
   const rpc = (method: Method, p: Json): Answer => {

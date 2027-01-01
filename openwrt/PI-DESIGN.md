@@ -888,6 +888,9 @@ networks, profiles, USB links, fixed IPs, blocked devices, validation, tables, d
 No charts, no MapLibre, no xyflow: the map is a tree. All files are local, since a Pi may be offline. The bundle is built in a
 Node container, gzipped, and embedded with the build tag `webui`. It is not committed.
 
+The [live demo](https://oshri-almog.github.io/SegAP/raspberry-pi/) is the same page with the pretend Pi of `mock/` inside it (`demo/`,
+`npm run build:demo -w pi-web`, built by `.github/workflows/demo.yml`). Nothing of it is in the page that goes into segapd.
+
 Chosen over running the LuCI pages through a shim (fixed light colours, poor on phones, about 20 LuCI functions to
 imitate) and over a new app without a framework (a third copy of every form and rule).
 

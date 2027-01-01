@@ -8,6 +8,7 @@
     "dev": "vite",
     "dev:mock": "vite --mode mock",
     "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "build:demo": "tsc --noEmit -p tsconfig.json && vite build --mode demo",
     "preview:mock": "vite preview --mode mock",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"
