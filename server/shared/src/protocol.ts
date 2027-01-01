@@ -282,7 +282,7 @@ export const routerTelemetrySchema = z.object({
   gps: gpsStateSchema.nullish(),
   /** 1, 2: it runs without its optional parts after repeated crashes; 0 or absent: normally. */
   safeMode: z.number().int().nullish(),
-  /** The last crash in one line, while its dump is there. */
+  /** The last crash in one line, until it is erased. */
   crash: z.string().max(200).nullish(),
 });
 export type RouterTelemetry = z.infer<typeof routerTelemetrySchema>;

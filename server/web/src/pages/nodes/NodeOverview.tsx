@@ -178,7 +178,8 @@ function PositionCard({ node }: { node: NodeSummary }) {
   );
 }
 
-const HOW: Record<LoginHolder["how"], string> = { click: "an admin gave it", marked: "the device gets logins by itself", approved: "an admin approved the device", prepared: "the device set it over USB" };
+const HOW: Record<LoginHolder["how"], string> = { click: "an admin gave it", marked: "the device gets logins by itself", approved: "an admin approved the device", prepared: "the device set it over USB",
+  used: "the server reached the unit through it" };
 
 /** Admins: which devices know the unit's login. One that has a new login since isn't a problem any more. */
 function LoginHolders({ holders }: { holders: LoginHolder[] }) {

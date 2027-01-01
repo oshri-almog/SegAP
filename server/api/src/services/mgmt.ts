@@ -21,6 +21,7 @@ import { exec, type Queryable } from "../db.js";
 import { HttpError } from "../http.js";
 import { normMac, parseMgmtAnswer, type MgmtAnswer } from "../halow.js";
 import { answerMgmtPatch, type MgmtState } from "./manage.js";
+import { loginUsed } from "./loginHolders.js";
 import { nodeRoute, type NodeRow } from "./nodes.js";
 import { chooseRoute, dropLease, notOpened, recordRelay, tunnelFor, tunnelRefusal, tunnelTarget, type ChosenRoute } from "./routing.js";
 
@@ -514,6 +515,7 @@ export async function pairUnit(db: Queryable, ring: KeyRing, hub: AgentHub, n: N
     res = await basicPair();
   }
   async function basicPair() {
+    if (login && hub.isOnline(route.deviceId)) await loginUsed(db, n.id, route.deviceId);
     const r = await relay(hub, route, {
       method: "POST", path: "/api/mgmt/pair", body, contentType: "application/json", timeoutMs: 20_000, ...(login ? { auth: login } : {}),
     });

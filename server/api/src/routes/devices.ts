@@ -49,8 +49,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post("/api/v1/login-requests/:id", async (req) => {
     const me = requireRole(req, "admin");
     const b = parse(loginAnswerSchema, req.body);
-    await answerLoginRequest(ctx, idParam(req), b.answer, me.id, req.ip);
-    return {};
+    return answerLoginRequest(ctx, idParam(req), b.answer, me.id, req.ip);
   });
 
   app.put("/api/v1/devices/:id/board-logins", async (req) => {

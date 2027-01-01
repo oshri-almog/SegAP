@@ -23,7 +23,7 @@ import { exec, iso, many, one, tx, type Queryable } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../http.js";
 import { pool } from "../pool.js";
 import { keepAddressing, planSettings, reapplyPolicy } from "./addressing.js";
-import { latestRow, liveEngineState, pushDeviceConfig, storeChangeResult } from "./configs.js";
+import { deviceBusy, latestRow, liveEngineState, pushDeviceConfig, storeChangeResult, waitsText } from "./configs.js";
 import { keepShare } from "./policy.js";
 import * as setunits from "./setunits.js";
 
@@ -206,14 +206,12 @@ async function stateRow(db: Queryable, deviceId: string): Promise<StateRow | nul
 const managedOf = (st: StateRow | null): SetManaged => ({ ...EMPTY_MANAGED, ...(st?.managed ?? {}) });
 
 /**
- * An ESP32 device answers `busy` while its setup page tries settings: what the set wants waits until they are kept or undone
- * (the device then sends `config.changed`, and its next hello or the round looks again).
+ * Whether the device answered `busy` to what the set wants (its setup page tries settings, or it is in safe mode). It waits
+ * until the device sends `config.changed` (kept or undone), its next hello, or the next round.
  */
-const TRIAL = "waits: somebody is trying settings on the device's setup page";
-const isBusy = (e: unknown) => e instanceof HttpError && (e.details as { agentCode?: unknown } | undefined)?.agentCode === "busy";
-export async function waitsForTrial(db: Queryable, deviceId: string): Promise<boolean> {
+export async function waitsForDevice(db: Queryable, deviceId: string): Promise<boolean> {
   const st = await stateRow(db, deviceId);
-  return st?.status === "pending" && st.message === TRIAL;
+  return st?.status === "pending" && !!st.message?.startsWith("waits: ");
 }
 
 interface StatePatch {
@@ -415,10 +413,11 @@ async function syncNow(ctx: Ctx, deviceId: string, opts: SyncOptions, attempt: n
       void ctx.live.pushDevice(deviceId);
       return { ...base, result: "pending", message };
     }
-    if (isBusy(e)) {
-      await saveState(ctx.db, deviceId, { setId: set.id, status: "pending", message: TRIAL, desiredHash: hash });
+    if (deviceBusy(e)) {
+      const message = waitsText(e);
+      await saveState(ctx.db, deviceId, { setId: set.id, status: "pending", message, desiredHash: hash });
       void ctx.live.pushDevice(deviceId);
-      return { ...base, result: "pending", message: TRIAL };
+      return { ...base, result: "pending", message };
     }
     // the configuration changed on the device meanwhile (its current one is stored now): merged again, once
     if (e instanceof HttpError && e.status === 409 && attempt === 1) return syncNow(ctx, deviceId, opts, 2);
@@ -463,8 +462,9 @@ async function leaveNow(ctx: Ctx, d: MemberRow, st: StateRow | null, opts: SyncO
     if (l.summary.some((x) => NETWORK_CHANGE.test(x))) reapplyPolicySoon(ctx, opts.userId);
     return { ...base, result: "pushed", message: null };
   } catch (e) {
-    const offline = (e instanceof HttpError && e.code === "offline") || isBusy(e);
-    const message = isBusy(e) ? TRIAL : offline ? "offline: the set's items become its own when it connects" : `the device refused the configuration: ${errText(e)}`;
+    const busy = deviceBusy(e);
+    const offline = busy || (e instanceof HttpError && e.code === "offline");
+    const message = busy ? waitsText(e) : offline ? "offline: the set's items become its own when it connects" : `the device refused the configuration: ${errText(e)}`;
     await saveState(ctx.db, d.id, { setId: oldSet, status: offline ? "pending" : "failed", message: message.slice(0, 2000), ...(offline ? {} : { failedHash: hash }) });
     return { ...base, result: offline ? "pending" : "failed", message };
   }

@@ -14,7 +14,7 @@ import { canonicalJson, decryptSecrets, SEGAP_SECRET_PATHS } from "../crypto.js"
 import { normCidr } from "../policy/ipv4.js";
 import { exec, many, one, tx, type Db, type Queryable } from "../db.js";
 import { HttpError } from "../http.js";
-import { latestRow, liveEngineState, pushDeviceConfig } from "./configs.js";
+import { deviceBusy, latestRow, liveEngineState, pushDeviceConfig, waitsText } from "./configs.js";
 import { applyPolicy } from "./policy.js";
 
 type Json = Record<string, unknown>;
@@ -98,9 +98,7 @@ async function renumberOne(ctx: Ctx, d: DevRow, s: AddressPlanSettings, userId: 
   } catch (e) {
     // it went away between the check and the push: it is renumbered when it connects again
     if (e instanceof HttpError && e.code === "offline") return pending;
-    if (e instanceof HttpError && (e.details as { agentCode?: unknown } | undefined)?.agentCode === "busy") {
-      return { ...pending, message: "waits: somebody is trying settings on the device's setup page" };
-    }
+    if (deviceBusy(e)) return { ...pending, message: waitsText(e) };
     return { ...base, result: "failed", moves: r.moves, message: e instanceof Error ? e.message : String(e) };
   }
   await audit(ctx.db, {

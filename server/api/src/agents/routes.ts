@@ -17,7 +17,7 @@ import { onLoginWanted, onReport } from "../services/boardLogins.js";
 import { phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
 import { deliverShare } from "../services/policy.js";
 import { atHello } from "../services/addressing.js";
-import { atHello as setAtHello, noteDeviceConfig, reapplyPolicySoon, syncDevice, waitsForTrial } from "../services/configsets.js";
+import { atHello as setAtHello, noteDeviceConfig, reapplyPolicySoon, syncDevice, waitsForDevice } from "../services/configsets.js";
 import { atHello as schedulesAtHello } from "../services/schedules.js";
 import { getSettings } from "../services/settings.js";
 import { onBoardEvent } from "../services/usbprep.js";
@@ -195,7 +195,7 @@ class AgentSession {
             const stored = await storeRevision(ctx.db, ctx.ring, "device", this.deviceId, rev, config as Record<string, unknown>, "device", null, null);
             await exec(ctx.db, "UPDATE devices SET config_rev = $2 WHERE id = $1", [this.deviceId, rev]);
             // the trial of its setup page that kept it from taking its set is over
-            const waited = await waitsForTrial(ctx.db, this.deviceId);
+            const waited = await waitsForDevice(ctx.db, this.deviceId);
             if (stored) {
               await audit(ctx.db, { userId: null, action: "device.config.local", targetType: "device", targetId: this.deviceId,
                 summary: `configuration changed on the ${this.word}` });

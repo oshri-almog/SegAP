@@ -247,10 +247,12 @@ export interface LoginRequest {
 }
 /** POST /login-requests/:id. give: this unit; always: this unit, and the device is marked; no: nothing, until the board is plugged in again. */
 export const loginAnswerSchema = z.object({ answer: z.enum(["give", "always", "no"]) }).strict();
+/** The answer to it. Not confirmed: the login went out, but the device didn't say that it has it; `message` says what now. */
+export interface LoginAnswerResult { confirmed: boolean; message: string | null }
 export const boardLoginsSchema = z.object({ on: z.boolean() }).strict();
 
-/** How a device came to know a unit's login: an admin's click, as a marked device, approved before, or it made it (usb.pair). */
-export const LOGIN_HOW = ["click", "marked", "approved", "prepared"] as const;
+/** How a device came to know a unit's login: an admin's click, as a marked device, approved before, it made it (usb.pair), or the server's own calls to the unit went through it. */
+export const LOGIN_HOW = ["click", "marked", "approved", "prepared", "used"] as const;
 export type LoginHow = (typeof LOGIN_HOW)[number];
 /** GET /nodes/:id `loginHolders` (admins): who was given the unit's login; `renewedAt`: it has a new one since. */
 export interface LoginHolder {
@@ -282,7 +284,7 @@ export const consoleSchema = z.object({
   dangerous: z.boolean().optional(),
 }).strict();
 export interface ConsoleResult { output: string; truncated: boolean }
-/** GET /devices/:id/crash. size 0: no crash dump is stored. elfSha: the start of the hash that names the image's .elf file. */
+/** GET /devices/:id/crash. size 0: no dump is stored; with `task` or `reason` it crashed all the same, and only that was noted. elfSha: the start of the hash that names the image's .elf file. */
 export interface CrashInfo { size: number; version: string | null; elfSha: string | null; task: string | null; pc: string | null; reason: string | null }
 
 /** POST /devices/:id/software/image: the image is the body (`application/octet-stream`). */
@@ -291,7 +293,7 @@ export const softwareImageQuerySchema = z.object({
   /** Minutes after the start during which only "Keep this firmware" ends the trial; 0: the server's connection does, after a minute. */
   holdMin: z.coerce.number().int().min(0).max(60).default(0),
 });
-export interface SoftwareImageResult { version: string; sha256: string; elfSha: string }
+export interface SoftwareImageResult { version: string; sha256: string; elfSha: string; warnings: string[] }
 
 /* ---------------------------------------------------------------- actions on ESP32 devices (routes/esp32.ts) */
 

@@ -2,11 +2,13 @@
  * The logins of HaLow boards for the devices they are plugged into (services/boardLogins.ts), end to end: an unmarked
  * device asks and an admin clicks (give, always, no), a marked one gets the login of a paired unit that signs through it,
  * and nobody gets one for claiming a serial: not with a wrong signature, not while the unit is on another device, not
- * past the limits. Also who holds which login, and what a removed device still knows.
+ * past the limits. A login that went out counts whatever the device answers. Also who holds which login, and what a
+ * removed device still knows.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeviceSummary, LoginRequest, NodeSummary } from "@segap/shared";
 import { SimAgent } from "../../tools/agent-sim/src/sim.js";
+import { HttpError } from "../src/http.js";
 import { resetBoardLogins } from "../src/services/boardLogins.js";
 import { openSocket, sleep, startServer, waitFor, type TestServer } from "./harness.js";
 
@@ -140,7 +142,8 @@ describe("a device that isn't marked", () => {
   it("give: the login goes out once, the click approves the device for this unit", async () => {
     const r = await requestOf(b);
     b.refuses = false;
-    expect((await answer(r.id, "give")).status).toBe(200);
+    const given = await answer(r.id, "give");
+    expect([given.status, given.json]).toEqual([200, { confirmed: true, message: null }]);
     expect(b.logins).toEqual([{ serial: USB, user: "admin", pass: PASS }]);
     expect(await trust(b)).toBe("admin");
     expect(await rows("SELECT how, renewed_at FROM node_login_holders WHERE device_id = $1", [b.id])).toEqual([{ how: "click", renewed_at: null }]);
@@ -158,6 +161,52 @@ describe("a device that isn't marked", () => {
     const r = await t.api("DELETE", `/api/v1/devices/${b.id}`);
     expect(r.json.logins).toEqual([expect.objectContaining({ nodeId: unitId, paired: true })]);
     expect(r.json.networks.length).toBeGreaterThan(0);
+  });
+});
+
+describe("a device that doesn't confirm the login", () => {
+  const b = new Board();
+  beforeAll(async () => { await b.start("P4 C"); });
+  afterAll(() => b.sim.close());
+  const last = async () => (await rows("SELECT action, summary, user_id FROM audit_log WHERE action LIKE 'node.login.%' ORDER BY id DESC LIMIT 2")).reverse();
+
+  it("answers late: the click counts, the device is approved, and the admin is told", async () => {
+    const r = await requestOf(b);
+    const real = t.ctx.agents.request.bind(t.ctx.agents);
+    let waited = 0;
+    t.ctx.agents.request = (async (d: string, op: any, args: any, ms: number) => {
+      const out = await real(d, op, args, ms);
+      if (op !== "rc32.login.set") return out;
+      waited = ms;
+      throw new HttpError(504, "device_timeout", "late");
+    }) as typeof real;
+    const a = await answer(r.id, "give").finally(() => { t.ctx.agents.request = real; });
+    expect(a.status).toBe(200);
+    expect(a.json).toEqual({ confirmed: false, message: expect.stringMatching(/^P4 C got the login of .* but hasn't confirmed it\. The server sends it once more in 10 minutes/) });
+    // an ESP32 board can be at a change for a minute
+    expect(waited).toBe(60_000);
+    expect(await trust(b)).toBe("admin");
+    expect(await rows("SELECT how FROM node_login_holders WHERE device_id = $1", [b.id])).toEqual([{ how: "click" }]);
+    expect(await last()).toEqual([
+      { action: "node.login.given", summary: expect.stringMatching(/^gave P4 C the login of /), user_id: expect.any(String) },
+      { action: "node.login.unconfirmed", summary: expect.stringMatching(/^P4 C got the login of .* but hasn't confirmed it$/), user_id: expect.any(String) },
+    ]);
+    await b.reports();
+    expect([await requests(), b.logins.length]).toEqual([[], 1]);
+  });
+
+  it("can't keep it: the same, with its reason for the admin but not in the audit log", async () => {
+    await t.ctx.db.query("DELETE FROM node_trust WHERE device_id = $1", [b.id]);
+    resetBoardLogins();
+    b.sim.received = [];
+    b.sim.opHook = (op) => (op === "rc32.login.none" ? { ok: {} } : op === "rc32.login.set" ? { err: { code: "failed", message: `no room for ${PASS}` } } : null);
+    const a = await answer((await requestOf(b)).id, "give");
+    expect(a.json).toEqual({ confirmed: false, message: expect.stringContaining("couldn't keep it (no room for") });
+    expect(await trust(b)).toBe("admin");
+    expect((await last()).map((x) => x["action"])).toEqual(["node.login.given", "node.login.unconfirmed"]);
+    expect(JSON.stringify(await last())).not.toContain(PASS);
+    await b.reports();
+    expect(b.logins).toHaveLength(1);
   });
 });
 
@@ -269,6 +318,21 @@ describe("a marked device", () => {
     const { onLoginWanted } = await import("../src/services/boardLogins.js");
     await Promise.all(serials.map((serial) => onLoginWanted(t.ctx, b.id, { serial, tried: "none" })));
     expect(b.logins).toHaveLength(6);
+    // the same device says "failed" to every login it gets: they count all the same, and each goes out once
+    await t.ctx.db.query("DELETE FROM node_login_holders WHERE device_id = $1", [b.id]);
+    await t.ctx.db.query("DELETE FROM audit_log WHERE action LIKE 'node.login.%'");
+    resetBoardLogins();
+    b.sim.received = [];
+    const ops = b.sim.opHook;
+    b.sim.opHook = (op) => (op === "rc32.login.none" ? { ok: {} } : op === "rc32.login.set" ? { err: { code: "failed", message: "no" } } : null);
+    b.sim.telHook = (snap) => ({ ...snap, rc32: serials.map((serial, i) => ({ linkId: `u${i}`, serial, up: true, error: WRONG })) });
+    await waitFor(() => b.told.includes("limit"), "limit");
+    await b.reports(4);
+    expect(new Set(b.logins.map((a) => a["serial"])).size).toBe(6);
+    expect(b.logins).toHaveLength(6);
+    expect((await rows("SELECT 1 FROM node_login_holders WHERE device_id = $1", [b.id])).length).toBe(6);
+    expect((await audits("node.login.given")).length).toBe(6);
+    b.sim.opHook = ops;
     await t.ctx.db.query("DELETE FROM nodes WHERE hostname LIKE 'many-%'");
     b.sim.telHook = hook;
   });
@@ -300,5 +364,32 @@ describe("a marked device", () => {
     expect(await loginsHeldBy(t.ctx.db, b.id)).toHaveLength(1);
     await loginRenewed(t.ctx.db, unitId);
     expect(await loginsHeldBy(t.ctx.db, b.id)).toEqual([]);
+  });
+
+  it("a device knows a login too when the server's own calls took it there, or when it didn't confirm a new one", async () => {
+    const { adoptBoardLogin, nodeHttp } = await import("../src/services/configs.js");
+    const { loginsHeldBy } = await import("../src/services/loginHolders.js");
+    const { getNodeRow } = await import("../src/services/nodes.js");
+    const { db, agents, ring } = t.ctx;
+    const login = (await rows("SELECT credentials_enc FROM nodes WHERE id = $1", [unitId]))[0]!["credentials_enc"];
+    // a unit that isn't paired, reached over HaLow through the approved device
+    const id = (await rows(`INSERT INTO nodes (hostname, ip, credentials_enc, via_device_id) VALUES ('over-halow', '192.168.99.7', $1, $2) RETURNING id`, [login, b.id]))[0]!["id"];
+    await t.ctx.db.query("INSERT INTO node_trust (node_id, device_id, source) VALUES ($1, $2, 'admin')", [id, b.id]);
+    b.sim.httpHook = () => ({ status: 200, body: "{}" });
+    const held = async () => (await loginsHeldBy(db, b.id)).map((x) => x.nodeId);
+    expect(await held()).not.toContain(id);
+    await nodeHttp(agents, ring, (await getNodeRow(db, id))!, { method: "GET", path: "/api/status" }, { db });
+    expect(b.sim.received.filter((m) => m["op"] === "node.http").at(-1)!["args"]["auth"]).toEqual({ user: "admin", pass: PASS });
+    expect(await held()).toContain(id);
+    expect(await rows("SELECT how FROM node_login_holders WHERE node_id = $1", [id])).toEqual([{ how: "used" }]);
+    b.sim.httpHook = null;
+    // the same unit on its USB gets a new login, which the device doesn't confirm
+    await t.ctx.db.query("UPDATE nodes SET via_serial = $2 WHERE id = $1", [id, USB]);
+    const ops = b.sim.opHook;
+    b.sim.opHook = (op) => (op === "rc32.login.set" ? { err: { code: "failed", message: "no" } } : null);
+    await adoptBoardLogin(db, ring, agents, (await getNodeRow(db, id))!, { user: "admin", pass: "another-login" });
+    b.sim.opHook = ops;
+    expect(await rows("SELECT how, renewed_at FROM node_login_holders WHERE node_id = $1", [id])).toEqual([{ how: "prepared", renewed_at: null }]);
+    await t.ctx.db.query("DELETE FROM nodes WHERE id = $1", [id]);
   });
 });

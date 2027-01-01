@@ -256,7 +256,7 @@ describe("a config set", () => {
     const cur = (await api("GET", `/config-sets/${setId}`)).json.set as J;
     expect((await saveSet(cur["doc"].networks.map((n: J) => ({ ...n, leaseHours: 6 })))).status).toBe(200);
     await waitFor(async () => (await state())["status"] === "pending", "the set waiting");
-    expect((await state())["message"]).toBe("waits: somebody is trying settings on the device's setup page");
+    expect((await state())["message"]).toBe("waits: New settings are being tried out on the device's own page");
     sim.trial = false;
     // undone there: the revision is the one the server has
     sim.changeHere(() => {});

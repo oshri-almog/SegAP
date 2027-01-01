@@ -125,8 +125,9 @@ export interface RouterInfo {
   segments: Segment[];
   ports: NetPort[];
   gps: GpsReceiver | null;
-  /** More than 0: it runs without its optional parts after repeated crashes. */
+  /** 1 or 2 after repeated crashes, without its optional parts; 0: normally. */
   safeMode: number;
+  /** The last crash in one line. */
   crash: string | null;
 }
 

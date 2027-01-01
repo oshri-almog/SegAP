@@ -333,7 +333,7 @@ export class Esp32Sim extends SimAgent {
   protected override answer(op: string, args: J): OpAnswer | null {
     const no = (code: string, message: string, details?: unknown): OpAnswer => ({ err: { code, message, details } });
     const changes = ["config.put", "profile.select", "network.enable"].includes(op);
-    if (changes && this.trial) return no("busy", "Somebody is trying settings on the setup page: the server's changes wait until they are kept or undone");
+    if (changes && this.trial) return no("busy", "New settings are being tried out on the device's own page: try again in 120 s");
     switch (op) {
       case "config.put": {
         if (args["baseRev"] !== this.configRev) return no("conflict", "changed on the device", { config: this.config, rev: this.configRev });
