@@ -1,5 +1,6 @@
 // test/run.sh wifi
 #include "wifi_rules.h"
+#include "net_rules.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -99,34 +100,45 @@ static void test_wifi(void) {
     net_scan_sort(NULL, 0);
     assert(net_scan_add(l, 0, 0, &x) == 0);
 
-    net_uplink_cfg_t c = { .n_wifi = 4, .wifi = { { "Far", "12345678" }, { "Office", "12345678" }, { "Home", "12345678" }, { "Cafe", "12345678" } } };
-    net_try_t t[NET_WIFI_MAX] = { 0 };
+    net_known_t c[NET_KNOWN] = { { "Far", "12345678" }, { "Office", "12345678" }, { "Home", "12345678" }, { "Cafe", "12345678" } };
+    int known = 4;
+    net_try_t t[NET_KNOWN] = { 0 };
     net_ap_t f[] = { ap("Cafe", -30, 1, true), ap("Home", -40, 6, false), ap("Office", -84, 1, false), ap("Far", -90, 1, false) };
     int a;
-    assert(net_pick_wifi(&c, t, f, 4, 0, 0, &a) == 1 && a == 2);        // the config's order, not the signal
+    assert(net_pick_wifi(c, known, t, f, 4, 0, 0, false, &a) == 1 && a == 2);        // the config's order, not the signal
     net_try_failed(&t[1], true, 0);
-    assert(t[1].not_before == 10000 && t[1].blind_before == 0 && net_pick_wifi(&c, t, f, 4, 0, 0, &a) == 2 && a == 1);
+    assert(t[1].not_before == 10000 && t[1].blind_before == 0 && net_pick_wifi(c, known, t, f, 4, 0, 0, false, &a) == 2 && a == 1);
     net_try_failed(&t[2], true, 0);
-    assert(net_pick_wifi(&c, t, f, 4, 0, 0, &a) == 0 && a == 3);        // the weak one last
+    assert(net_pick_wifi(c, known, t, f, 4, 0, 0, false, &a) == 0 && a == 3);        // the weak one last
     net_try_failed(&t[0], true, 0);
-    assert(net_pick_wifi(&c, t, f, 4, 0, 0, &a) == -1 && a == -1);      // Cafe is an open network: not ours
-    assert(net_pick_wifi(&c, t, f, 4, 10000, 0, &a) == 1);
-    c.wifi[3].password[0] = 0;
-    assert(net_pick_wifi(&c, t, f, 4, 0, 0, &a) == 3 && a == 0);
+    assert(net_pick_wifi(c, known, t, f, 4, 0, 0, false, &a) == -1 && a == -1);      // Cafe is an open network: not ours
+    assert(net_pick_wifi(c, known, t, f, 4, 10000, 0, false, &a) == 1);
+    c[3].password[0] = 0;
+    assert(net_pick_wifi(c, known, t, f, 4, 0, 0, false, &a) == 3 && a == 0);
     for (int i = 0; i < 3; i++) net_try_failed(&t[i], false, 0);
-    assert(net_pick_wifi(&c, t, f, 0, 0, 5, &a) == 3 && a == -1);       // nothing seen, one is due: blind
-    assert(net_pick_wifi(&c, t, f, 0, 99999, 5, &a) == 1 && net_pick_wifi(&c, t, f, 0, 99999, 6, &a) == 2);
+    assert(net_pick_wifi(c, known, t, f, 0, 0, 5, false, &a) == 3 && a == -1);       // nothing seen, one is due: blind
+    assert(net_pick_wifi(c, known, t, f, 0, 99999, 5, false, &a) == 1 && net_pick_wifi(c, known, t, f, 0, 99999, 6, false, &a) == 2);
     for (int i = 0; i < 9; i++) net_try_failed(&t[1], false, 99999);    // long missed, then back: joined at once
-    assert(net_pick_wifi(&c, t, f, 0, 99999, 1, &a) == 2 && net_pick_wifi(&c, t, f, 4, 99999, 0, &a) == 1 && a == 2);
-    c.n_wifi = 0;
-    assert(net_pick_wifi(&c, t, f, 4, 0, 1, &a) == -1);
+    assert(net_pick_wifi(c, known, t, f, 0, 99999, 1, false, &a) == 2 && net_pick_wifi(c, known, t, f, 4, 99999, 0, false, &a) == 1 && a == 2);
+    known = 0;
+    assert(net_pick_wifi(c, known, t, f, 4, 0, 1, false, &a) == -1);
     for (int i = 0; i < 400; i++) net_try_failed(&t[0], true, 0);
     assert(t[0].fails == 255 && t[0].not_before == 300000);
     assert(net_search_delay(0, false) == 1000 && net_search_delay(4000000000u, false) == 120000 && net_search_delay(0, true) == 60000);
 
-    assert(net_auto_channel(NULL, 0) == 6);
-    net_ap_t q[] = { ap("a", -40, 6, false), ap("b", -40, 1, false), ap("c", -80, 11, false) };
-    assert(net_auto_channel(q, 3) == 11 && net_auto_channel(q, 1) == 1);
+    // One name on both bands: the hotspot's band first, unless it is weak there; an open one of the same name is never taken
+    net_known_t both = { "Both", "12345678" };
+    net_try_t none = { 0 };
+    net_ap_t g[] = { ap("Both", -40, 6, false), ap("Both", -60, 44, false), ap("Both", -30, 1, true) };
+    assert(net_pick_wifi(&both, 1, &none, g, 3, 0, 0, false, &a) == 0 && a == 0);
+    assert(net_pick_wifi(&both, 1, &none, g, 3, 0, 0, true, &a) == 0 && a == 1);
+    g[1].rssi = -88;
+    assert(net_pick_wifi(&both, 1, &none, g, 3, 0, 0, true, &a) == 0 && a == 0);
+    assert(net_pick_wifi(&both, 1, &none, g + 2, 1, 0, 0, true, &a) == -1);         // seen, but somebody else's: not tried blind either
+    n = 0;
+    for (int i = 0; i < 3; i++) n = net_scan_add(l, n, 4, &g[i]);
+    assert(n == 2);
+
     char s[96];
     for (int r = -1; r < 260; r++) {
         net_join_problem(r, "12345678901234567890123456789012", s, sizeof s);
@@ -136,6 +148,81 @@ static void test_wifi(void) {
     }
     net_join_problem(15, "Office", s, sizeof s);
     assert(!strcmp(s, "The password for \"Office\" is probably wrong"));
+}
+
+// ---------------------------------------------------------------- channels
+
+static void test_channels(void) {
+    net_channel_t t[NET_CHANNELS];
+    size_t n = 0;
+    assert(net_auto_channel(NULL, 0, false, false, NULL, 0, NULL, 0) == 6);
+    n = net_channel_add(t, n, NET_CHANNELS, 6, -40);
+    assert(net_auto_channel(t, n, false, false, NULL, 0, NULL, 0) == 1);
+    n = net_channel_add(t, n, NET_CHANNELS, 1, -40);
+    n = net_channel_add(t, n, NET_CHANNELS, 11, -80);
+    n = net_channel_add(t, n, NET_CHANNELS, 11, -120);
+    assert(n == 3 && t[2].networks == 2 && t[2].strongest == -80 && t[2].load == 15);
+    assert(net_auto_channel(t, n, false, false, NULL, 0, NULL, 0) == 11);
+    assert(net_channel_add(t, n, NET_CHANNELS, 0, -40) == n && net_channel_add(t, 3, 3, 9, -40) == 3);
+    uint8_t own[] = { 11 };                                     // a radio of ours counts more than a full house
+    for (int i = 0; i < 200; i++) n = net_channel_add(t, n, NET_CHANNELS, (uint8_t)(1 + i % 8), -40);
+    assert(net_auto_channel(t, n, false, false, NULL, 0, own, 1) != 11);
+    for (int i = 0; i < 400; i++) n = net_channel_add(t, n, NET_CHANNELS, 200, -30);
+    assert(t[n - 1].networks == 255);
+
+    const uint8_t us[] = { 36, 40, 44, 48, 149, 153, 157, 161, 165 }, jp[] = { 36, 40, 44, 48 };
+    assert(net_auto_channel(NULL, 0, true, false, us, 9, NULL, 0) == 36 && net_auto_channel(NULL, 0, true, true, us, 9, NULL, 0) == 36);
+    assert(net_auto_channel(NULL, 0, true, false, NULL, 0, NULL, 0) == 0);
+    n = net_channel_add(t, 0, NET_CHANNELS, 40, -50);
+    assert(net_auto_channel(t, n, true, false, jp, 4, NULL, 0) == 36 && net_auto_channel(t, n, true, true, jp, 4, NULL, 0) == 44);
+    for (int c = 36; c < 49; c += 4) n = net_channel_add(t, n, NET_CHANNELS, (uint8_t)c, -50);
+    assert(net_auto_channel(t, n, true, true, us, 9, NULL, 0) == 149 && net_auto_channel(t, n, true, false, us, 9, NULL, 0) == 149);
+    n = net_channel_add(t, n, NET_CHANNELS, 149, -30);
+    n = net_channel_add(t, n, NET_CHANNELS, 161, -30);
+    assert(net_auto_channel(t, n, true, false, us, 9, NULL, 0) == 153);
+    for (int i = 1; i < 9; i++) assert(net_auto_channel(t, n, true, true, us, (size_t)i, NULL, 0) != 165);     // 165 has no partner
+}
+
+static void test_spread(void) {
+    net_board_t b[NET_BOARDS] = { { "wifi:a", 0, 0 }, { "wifi:b", 0, 0 }, { "wifi:c", 0, 0 } }, had[NET_BOARDS];
+    assert(net_spread(b, 2, NULL, 0, 6, NULL, 0) && b[0].chosen == 1 && b[1].chosen == 11);     // beside our own radio on 6
+    memcpy(had, b, sizeof b);
+    assert(!net_spread(b, 2, had, 2, 6, NULL, 0) && b[0].chosen == 1 && b[1].chosen == 11);     // stays
+    b[2] = (net_board_t){ "wifi:c", 9, 0 };                                                     // one set by hand in the way of the second
+    assert(net_spread(b, 3, had, 2, 6, NULL, 0) && b[0].chosen == 1 && b[2].chosen == 9 && b[1].chosen == 11);     // 11 is still the least bad
+    memcpy(had, b, sizeof b);
+    had[1].chosen = 11;
+    b[2].channel = 6;
+    assert(net_spread(b, 3, had, 3, 0, NULL, 0) && b[0].chosen == 1 && b[1].chosen == 11 && b[2].chosen == 6);
+    net_board_t four[NET_BOARDS] = { { "wifi:a", 3, 0 }, { "wifi:b", 9, 0 }, { "wifi:c", 0, 0 }, { "wifi:d", 0, 0 } };
+    assert(net_spread(four, 4, NULL, 0, 0, NULL, 0) && four[0].chosen == 3 && four[1].chosen == 9 && four[2].chosen && four[3].chosen);
+    assert(four[2].chosen != four[3].chosen && !net_spread(b, 0, NULL, 0, 6, NULL, 0));
+}
+
+// ---------------------------------------------------------------- another DHCP server
+
+static void test_discover(void) {
+    const uint8_t mac[6] = { 2, 0, 0, 0, 0, 1 };
+    uint8_t f[NET_DISCOVER_SIZE], g[sizeof f];
+    assert(net_discover(f, mac, 0x12345678) == sizeof f && f[0] == 0xFF && !memcmp(f + 6, mac, 6) && f[12] == 8 && !f[13]);
+    uint32_t sum = 0;
+    for (int i = 14; i < 34; i += 2) sum += (uint32_t)(f[i] << 8 | f[i + 1]);
+    assert((sum & 0xFFFF) + (sum >> 16) == 0xFFFF && (f[16] << 8 | f[17]) == NET_DISCOVER_SIZE - 14);
+    assert(!net_dhcp_answer(f, sizeof f, 0x12345678) && !net_dhcp_answer(f, sizeof f, 0));      // ours isn't an answer
+    memcpy(g, f, sizeof g);
+    g[34] = 0; g[35] = 67; g[36] = 0; g[37] = 68; g[42] = 2;
+    assert(net_dhcp_answer(g, sizeof g, 0x12345678) && net_dhcp_answer(g, sizeof g, 0) && !net_dhcp_answer(g, sizeof g, 0x12345679));
+    for (size_t n = 0; n < 14 + 20 + 8 + 236; n++) assert(!net_dhcp_answer(g, n, 0));
+    g[14] = 0x4F;                       // options in the IP header: the rest lies further back
+    assert(!net_dhcp_answer(g, sizeof g, 0));
+    g[14] = 0x45; g[20] = 1;            // a later fragment
+    assert(!net_dhcp_answer(g, sizeof g, 0));
+    srand(2);
+    for (int i = 0; i < 200000; i++) {
+        memcpy(f, g, sizeof f);
+        for (int k = 0; k < 4; k++) f[12 + rand() % 60] = (uint8_t)rand();
+        net_dhcp_answer(f, (size_t)rand() % (sizeof f + 1), (uint32_t)rand());
+    }
 }
 
 // ---------------------------------------------------------------- load
@@ -168,6 +255,10 @@ int main(void) {
     test_dhcp_range_bad();
     test_hotspot();
     test_wifi();
+    test_channels();
+    test_spread();
+    test_discover();
+    for (int i = -1; i < 300; i++) assert(net_leave_reason(i) && strlen(net_leave_reason(i)) < 60);
     test_load();
     puts("wifi: all tests passed");
 }

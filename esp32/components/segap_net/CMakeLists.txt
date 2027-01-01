@@ -5,7 +5,7 @@ idf_component_register(
          "src/net_old.c"        # 0.2: this goes
     PRIV_INCLUDE_DIRS "src" "lwip"
     REQUIRES segap
-    PRIV_REQUIRES segap_radio esp_wifi esp_wifi_remote esp_hosted esp_netif esp_event esp_timer lwip mdns json)
+    PRIV_REQUIRES segap_radio esp_wifi esp_wifi_remote esp_hosted esp_netif esp_event esp_timer lwip mdns json nvs_flash)
 
 # lwIP itself is built with our forwarding (lwip/segap_lwip_hooks.h, src/hooks.c). Its own translation is never used.
 idf_component_get_property(lwip lwip COMPONENT_LIB)

@@ -1,8 +1,11 @@
-// The memory's lowest values, and a line in the log about them after heavy load. In sg_net.
+// The memory's lowest values, and a line in the log about them after heavy load; the hourly traffic for the card. In sg_net.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
 #include "esp_heap_caps.h"
 #include "esp_hosted_misc.h"
-#include "net_int.h"
-#include "wifi_rules.h"
+#include "ap_int.h"
 
 // ESP-IDF sets the lowest value of the pool it reserves for DMA (CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL) to 0 for good, so all
 // totals read up to 64 KB too low. This starts every pool's lowest value again at what is free now. Never to be "stopped": that
@@ -27,4 +30,70 @@ void net_load_tick(int64_t now) {
     segap_log(ESP_LOG_INFO, SEGAP_LOG_NET, "frames to the radio since the start: Wi-Fi uplink %lu sent, %lu dropped; hotspot %lu sent, %lu dropped; the radio has %u KB free, largest block %u",
         (unsigned long)f[0].sent, (unsigned long)f[0].dropped, (unsigned long)f[1].sent, (unsigned long)f[1].dropped,
         KB(radio.curr_internal.cap_dma.free_size), KB(radio.curr_internal.cap_dma.largest_free_block));
+}
+
+// ---------------------------------------------------------------- traffic (esp32.storage.traffic)
+
+#define HOUR_MS 3600000
+static struct { char id[17], name[49]; uint64_t rx, tx; } nets[SEGAP_NETS];     // of this device's own radio and ports
+static struct { char name[SEGAP_NAME]; uint64_t rx, tx; } ups[SEGAP_UPLINKS];
+static int n_nets;
+static bool write_traffic;
+
+void net_traffic_plan(const segap_plan_t *p) {
+    write_traffic = p->storage.enabled && p->storage.traffic;
+    for (int i = 0; i < p->n_net && i < SEGAP_NETS; i++) {
+        if (i >= n_nets || strcmp(nets[i].id, p->net[i].id)) { memset(&nets[i], 0, sizeof nets[i]); strlcpy(nets[i].id, p->net[i].id, sizeof nets[i].id); }
+        strlcpy(nets[i].name, p->net[i].name, sizeof nets[i].name);
+    }
+    n_nets = p->n_net;
+}
+
+static uint64_t more(uint64_t now, uint64_t *before) {      // a counter that started again counts from 0
+    uint64_t d = now >= *before ? now - *before : now;
+    *before = now;
+    return d;
+}
+
+static void line(const char *kind, const char *name, uint64_t rx, uint64_t tx) {
+    time_t t = (time_t)(segap_time_ms() / 1000);
+    struct tm u;
+    char text[160], plain[49];
+    size_t n = 0;
+    for (; *name && n < sizeof plain - 1; name++) plain[n++] = *name == ',' || *name == '"' || (unsigned char)*name < ' ' ? ' ' : *name;
+    plain[n] = 0;
+    gmtime_r(&t, &u);
+    size_t k = strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &u);
+    snprintf(text + k, sizeof text - k, ",%s,%s,%llu,%llu", kind, plain, (unsigned long long)rx, (unsigned long long)tx);
+    segap_store_line("traffic", text);
+}
+
+void net_traffic_tick(int64_t now) {
+    static int64_t next = HOUR_MS;
+    if (now < next) return;
+    next = now + HOUR_MS;
+    bool write = write_traffic && segap_time_ms();
+    enum { MAX = 64 };
+    net_count_t *c = heap_caps_malloc(MAX * sizeof *c, MALLOC_CAP_SPIRAM);
+    segap_uplink_t *u = heap_caps_malloc(SEGAP_UPLINKS * sizeof *u, MALLOC_CAP_SPIRAM);
+    int n = c ? net_fwd_counts(c, MAX) : 0;
+    for (int k = 0; k < n_nets && c; k++) {
+        uint64_t rx = 0, tx = 0;
+        char id[17];
+        for (int i = 0; i < n; i++) if (net_lan_of(c[i].ip, NULL, NULL, id) && !strcmp(id, nets[k].id)) { rx += c[i].rx; tx += c[i].tx; }
+        rx = more(rx, &nets[k].rx);
+        tx = more(tx, &nets[k].tx);
+        if (write && (rx || tx)) line("network", nets[k].name, rx, tx);
+    }
+    size_t m = u ? segap_net_uplinks(u, SEGAP_UPLINKS) : 0;
+    for (size_t i = 0; i < m; i++) {
+        size_t k = 0;
+        while (k < SEGAP_UPLINKS && ups[k].name[0] && strcmp(ups[k].name, u[i].name)) k++;
+        if (k == SEGAP_UPLINKS) continue;
+        strlcpy(ups[k].name, u[i].name, sizeof ups[k].name);
+        uint64_t rx = more(u[i].rx, &ups[k].rx), tx = more(u[i].tx, &ups[k].tx);
+        if (write && (rx || tx)) line("uplink", u[i].name, rx, tx);
+    }
+    free(c);
+    free(u);
 }

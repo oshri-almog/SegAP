@@ -1,10 +1,9 @@
-// What the radio's part of segap_net decides (package AP): DHCP range, when the hotspot runs, scans, channels, joining, load. Plain C,
-// tested on a PC (test/test_wifi.c). Addresses are in host byte order.
+// What the radio's part of segap_net and the ports decide (package AP): DHCP range, when the hotspot runs, scans, channels, joining, a
+// router on a LAN's cable, load. Plain C, tested on a PC (test/test_wifi.c). Addresses are in host byte order.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include "net_old.h"     // net_uplink_cfg_t, until net_pick_wifi takes the plan's networks
 
 // The addresses lwIP's DHCP server is given: it takes at most 100, compares only their last number (so they must share the
 // first three), and wants two or more. false: let it choose by itself.
@@ -21,24 +20,52 @@ typedef struct {
 } net_ap_in_t;
 bool net_hotspot_wanted(const net_ap_in_t *in, const char **why_not);
 
+// Why the radio says a device left (wifi_err_reason_t), for the log.
+const char *net_leave_reason(int reason);
+
 // ---------------------------------------------------------------- Wi-Fi
 
 typedef struct { char ssid[33]; uint8_t bssid[6]; int8_t rssi; uint8_t channel; bool open; } net_ap_t;
-// Adds one found network: one entry per name (the strongest), nameless ones left out. Returns the new count.
+static inline bool net_band5(uint8_t channel) { return channel > 14; }
+// Adds one found network: one entry per name and band (the strongest), nameless ones left out. Returns the new count.
 size_t net_scan_add(net_ap_t *list, size_t n, size_t max, const net_ap_t *ap);
 void net_scan_sort(net_ap_t *list, size_t n);
-uint8_t net_auto_channel(const net_ap_t *list, size_t n);       // the quietest of 1, 6 and 11
 
+#define NET_KNOWN 8
+typedef struct { char ssid[33], password[65]; } net_known_t;    // a saved network; password "" = open
 // Failures of a network that was there, and of tries without having seen it: one that comes back is joined at once.
 typedef struct { uint8_t fails, missed; int64_t not_before, blind_before; } net_try_t;
 // The saved network to join, and the access point for it: the first in the config's order that is there, is due and has the
 // right kind of protection; weak ones only when nothing else is. *ap < 0: try without having seen it (hidden name), one per
-// `blind` round. -1: none.
-int net_pick_wifi(const net_uplink_cfg_t *c, const net_try_t *tries, const net_ap_t *found, size_t n, int64_t now, unsigned blind, int *ap);
+// `blind` round. Of a name on both bands the one on `band5` (the hotspot's band, for both share a channel) unless it is weak. -1: none.
+int net_pick_wifi(const net_known_t *known, int n_known, const net_try_t *tries, const net_ap_t *found, size_t n, int64_t now, unsigned blind, bool band5, int *ap);
 void net_try_failed(net_try_t *t, bool seen, int64_t now);
 int64_t net_search_delay(unsigned round, bool gentle);          // ms; gentle: devices are on the hotspot and another uplink works
 // The user's words for a refused or lost connection (reason: wifi_err_reason_t).
 void net_join_problem(int reason, const char *ssid, char *out, size_t size);
+
+// ---------------------------------------------------------------- channels
+
+#define NET_CHANNELS 45
+typedef struct { uint8_t channel, networks; int8_t strongest; uint32_t load; } net_channel_t;      // what a scan found there; load: sum of the signals
+size_t net_channel_add(net_channel_t *t, size_t n, size_t max, uint8_t channel, int rssi);          // one access point; returns the new count
+// The quietest channel for a hotspot: of 1, 6 and 11, or on 5 GHz of those in `may` (wide: 40 MHz, pairs). own: the channels of this
+// device's other radios, which stand beside this one: they count more than anything found. 0: none is allowed.
+uint8_t net_auto_channel(const net_channel_t *t, size_t n, bool band5, bool wide, const uint8_t *may, size_t n_may, const uint8_t *own, size_t n_own);
+
+// The 2.4 GHz hotspots on HaLow boards. channel: as configured, 0 = automatic; chosen: what it gets.
+#define NET_BOARDS 4
+typedef struct { char name[24]; uint8_t channel, chosen; } net_board_t;
+// Gives the automatic ones a channel. One that had a channel (`before`) keeps it unless one that is set by hand now stands in its way: a
+// board restarts for a new one. own: the channel of this device's own radio, 0 = none or 5 GHz. Returns whether anything changed.
+bool net_spread(net_board_t *b, size_t n, const net_board_t *before, size_t n_before, uint8_t own, const net_channel_t *t, size_t n_t);
+
+// ---------------------------------------------------------------- another DHCP server on a LAN's cable
+
+#define NET_DISCOVER_SIZE 342
+size_t net_discover(uint8_t frame[NET_DISCOVER_SIZE], const uint8_t mac[6], uint32_t xid);      // an Ethernet frame that asks for one
+// An Ethernet frame in which a DHCP server speaks to somebody; xid 0: to anybody
+bool net_dhcp_answer(const uint8_t *frame, size_t n, uint32_t xid);
 
 // ---------------------------------------------------------------- load
 

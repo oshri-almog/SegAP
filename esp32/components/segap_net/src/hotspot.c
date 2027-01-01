@@ -1,38 +1,49 @@
-// The hotspot: one network on the radio's access point, its addresses, DHCP, address translation and devices. In sg_net.
+// The hotspot: one network on the radio's access point, and its devices. Addresses and DHCP are in lan.c. In sg_net.
 #include <stdio.h>
 #include <string.h>
-#include "dhcpserver/dhcpserver.h"
+#include "esp_heap_caps.h"
 #include "esp_netif.h"
-#include "esp_netif_net_stack.h"
 #include "esp_random.h"
 #include "esp_wifi.h"
 #include "esp_wifi_ap_get_sta_list.h"
 #include "esp_wifi_netif.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "lwip/lwip_napt.h"
-#include "mdns.h"
+#include "lwip/def.h"
 #include "ap_int.h"
 
 static volatile int8_t net_ap_forced = -1;  // segap_net_hotspot_set: 1 on, 0 off, -1 not used
 
+typedef struct {
+    bool enabled, band5, hidden;
+    uint8_t channel, width, max_clients, tx_dbm, security;
+    char ssid[33], password[65];
+} air_t;                                // all zero but for what is set: compared byte by byte
+
 static esp_netif_t *netif;
 static wifi_netif_driver_t driver;
-static net_hotspot_cfg_t c;
+static segap_plan_t *plan;              // our copy of the one in force
+static int seg = -1;                    // its network on "radio0"
+static air_t air;
+static net_lan_cfg_t lan;
 static uint8_t mac[6];
-static bool on, started;                // on: on the air; started: esp_netif_start was done
-static unsigned todo;                   // NET_AP_...: what of c isn't in force yet
-static int64_t retry_at, clash_at, look_at;
-static char clash_text[120], fail_text[120];
+static bool on, started;                // on: on the air; started: the interface was started
+enum { AIR = 1, ADDRESSES = 2 };        // new settings for the radio: every device is thrown out; devices need a new address
+static unsigned todo;                   // what isn't in force yet
+static int64_t retry_at, look_at;
+static net_lan_clash_t clash;
+static char fail_text[120];
 static uint32_t auto_scan;              // the scan that finds the quietest channel
-static net_filter_t filter;
-static bool own_dns;                    // the board itself is the devices' DNS server (hotspot_dns.c)
+static uint8_t picked, radio_channel;   // the channel asked for; the one the radio is on, 0 = unknown
+static bool fixed_new;                  // other fixed addresses: devices with the wrong one have to ask again
 
 // Shown to others: under net_lock
 static segap_hotspot_t shown;
 static segap_client_t clients[SEGAP_CLIENTS];
 static int64_t since[SEGAP_CLIENTS];
 static int n_clients;
+
+static bool safe(void) { return !segap_safe_allows("hotspot"); }
 
 void segap_net_hotspot(segap_hotspot_t *out) {
     net_lock();
@@ -46,30 +57,41 @@ size_t segap_net_clients(segap_client_t *out, size_t max) {
     size_t n = (size_t)n_clients < max ? (size_t)n_clients : max;
     for (size_t i = 0; i < n; i++) { out[i] = clients[i]; out[i].connected_s = (uint32_t)((now - since[i]) / 1000); }
     net_unlock();
-    return n;
+    return n + net_ports_clients(out + n, max - n);
+}
+
+void net_client_bytes(segap_client_t *list, size_t n) {
+    enum { MAX = 64 };
+    net_count_t *c = n ? heap_caps_malloc(MAX * sizeof *c, MALLOC_CAP_SPIRAM) : NULL;
+    int k = c ? net_fwd_counts(c, MAX) : 0;
+    for (size_t i = 0; i < n; i++) for (int j = 0; j < k; j++) if (!memcmp(c[j].mac, list[i].mac, 6)) { list[i].rx += c[j].rx; list[i].tx += c[j].tx; }
+    free(c);
 }
 
 int net_ap_clients(void) { return n_clients; }
+uint8_t net_ap_dbm(void) { return air.tx_dbm; }
+bool net_ap_band5(void) { return air.band5 && net_radio_band5(); }
 
-// Said one by one: who loses the hotspot again and again, and why, can't be seen otherwise.
-void net_ap_device(const uint8_t m[6], bool came, int reason) {
-    char name[33], text[40] = "";
-    net_client_name(m, name);
-    if (!came) snprintf(text, sizeof text, " (reason %d)", reason);
-    segap_log(ESP_LOG_INFO, SEGAP_LOG_NET, "hotspot: %02x:%02x:%02x:%02x:%02x:%02x%s%s %s%s", m[0], m[1], m[2], m[3], m[4], m[5], *name ? " " : "", name, came ? "joined" : "left", text);
-    look_at = 0;
+uint8_t net_ap_channel_now(void) {
+    net_lock();
+    uint8_t c = shown.channel;
+    net_unlock();
+    return c;
 }
 
 void net_ap_channel(uint8_t channel) {
-    if (on && shown.channel && channel && channel != shown.channel)
-        segap_log(ESP_LOG_INFO, SEGAP_LOG_NET, "hotspot: the radio moved from channel %u to %u%s", shown.channel, channel, net_sta_channel() ? ", the Wi-Fi uplink's" : "");
+    bool uplink = net_sta_channel() != 0;
+    if (radio_channel && channel && channel != radio_channel && (on || uplink))
+        segap_log(ESP_LOG_INFO, SEGAP_LOG_NET, "Wi-Fi: the radio moved from channel %u to %u%s%s", radio_channel, channel, uplink ? ", the uplink's" : "",
+            on && n_clients ? ": the hotspot's devices have to follow" : "");
+    radio_channel = channel;
     net_lock();
     shown.channel = on ? channel : 0;
     net_unlock();
 }
 
 bool net_ap_settled(bool *ok) {
-    *ok = shown.state == SEGAP_AP_RUNNING || (shown.state == SEGAP_AP_STOPPED && !clash_at);
+    *ok = shown.state == SEGAP_AP_RUNNING || (shown.state == SEGAP_AP_STOPPED && !clash.at);
     return shown.state != SEGAP_AP_STARTING;
 }
 
@@ -84,41 +106,56 @@ static void show(segap_ap_state_t state, const char *reason) {
     net_unlock();
     if (!changed || state == SEGAP_AP_STARTING) return;
     static const char *const words[] = { "stopped", "starting", "running", "failed" };
-    segap_log(state == SEGAP_AP_FAILED ? ESP_LOG_ERROR : ESP_LOG_INFO, SEGAP_LOG_NET, "hotspot %s%s%s", words[state], *reason ? ": " : "", reason);
+    char where[64] = "";
+    if (state == SEGAP_AP_RUNNING) snprintf(where, sizeof where, ", \"%s\" on channel %u", air.ssid, radio_channel);
+    segap_log(state == SEGAP_AP_FAILED ? ESP_LOG_ERROR : ESP_LOG_INFO, SEGAP_LOG_NET, "hotspot %s%s%s%s", words[state], where, *reason ? ": " : "", reason);
     segap_emit(SEGAP_EVENT_HOTSPOT, words[state], 0, true);
 }
 
 // ---------------------------------------------------------------- the radio's side
 
-static uint8_t pick_channel(const net_hotspot_cfg_t *n) {
-    uint8_t sta = net_sta_channel();
-    if (sta || n->channel) return sta ? sta : n->channel;
-    net_ap_t *list = net_room();
-    return net_auto_channel(list, net_found(list, NET_FOUND_MAX));
+static uint8_t pick_channel(void) {
+    uint8_t sta = net_sta_channel(), may[NET_CHANNELS], boards[NET_BOARDS];
+    if (sta) return sta;
+    bool band5 = net_ap_band5();
+    if (air.channel && air.band5 == band5) return air.channel;
+    static net_channel_t t[NET_CHANNELS];       // only in sg_net
+    size_t n = net_air(t, NULL), n_may = segap_net_channels(band5, may, sizeof may), n_boards = band5 ? 0 : net_board_channels(boards);
+    uint8_t c = net_auto_channel(t, n, band5, air.width == 40, may, n_may, boards, n_boards);
+    return c ? c : band5 ? 36 : 6;
 }
 
-bool net_ap_write(const net_hotspot_cfg_t *n) {
+static bool width_write(bool wide) {        // 40 MHz exists only without 802.11ax
+    const uint8_t b = WIFI_PROTOCOL_11B, g = WIFI_PROTOCOL_11G, n = WIFI_PROTOCOL_11N, ax = wide ? 0 : WIFI_PROTOCOL_11AX;
+    const wifi_bandwidth_t width = wide ? WIFI_BW_HT40 : WIFI_BW_HT20;
+    if (!net_radio_band5()) return net_rpc("hotspot's protocol", esp_wifi_set_protocol(WIFI_IF_AP, b | g | n | ax))
+        && net_rpc("hotspot's width", esp_wifi_set_bandwidth(WIFI_IF_AP, width));
+    // A radio with both bands refuses these two. Untested: there is no board with an ESP32-C5 here
+    wifi_protocols_t p = { .ghz_2g = b | g | n | ax, .ghz_5g = WIFI_PROTOCOL_11A | n | (wide ? 0 : WIFI_PROTOCOL_11AC) | ax };
+    wifi_bandwidths_t w = { .ghz_2g = width, .ghz_5g = width };
+    return net_rpc("hotspot's protocols", esp_wifi_set_protocols(WIFI_IF_AP, &p)) && net_rpc("hotspot's widths", esp_wifi_set_bandwidths(WIFI_IF_AP, &w));
+}
+
+// The settings on the radio. real false: a hidden name nobody can join
+static bool air_write(bool real) {
     wifi_config_t w = { 0 };
     w.ap.beacon_interval = 100;
     w.ap.pairwise_cipher = WIFI_CIPHER_TYPE_CCMP;
     w.ap.pmf_cfg.capable = true;
     w.ap.authmode = WIFI_AUTH_WPA2_PSK;
-    if (n) {
-        w.ap.ssid_len = (uint8_t)strlen(n->ssid);
-        memcpy(w.ap.ssid, n->ssid, w.ap.ssid_len);
-        memcpy(w.ap.password, n->password, strnlen(n->password, 63));
-        w.ap.channel = pick_channel(n);
-        w.ap.ssid_hidden = n->hidden;
-        w.ap.max_connection = n->max_clients;
-        if (n->security != NET_WPA2) {
-            w.ap.authmode = n->security == NET_WPA3 ? WIFI_AUTH_WPA3_PSK : WIFI_AUTH_WPA2_WPA3_PSK;
+    if (real) {
+        w.ap.ssid_len = (uint8_t)strlen(air.ssid);
+        memcpy(w.ap.ssid, air.ssid, w.ap.ssid_len);
+        memcpy(w.ap.password, air.password, strnlen(air.password, 63));
+        w.ap.channel = picked = pick_channel();
+        w.ap.ssid_hidden = air.hidden;
+        w.ap.max_connection = air.max_clients;
+        if (air.security) {
+            w.ap.authmode = air.security == 2 ? WIFI_AUTH_WPA3_PSK : WIFI_AUTH_WPA2_WPA3_PSK;
             w.ap.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
-            w.ap.pmf_cfg.required = n->security == NET_WPA3;
+            w.ap.pmf_cfg.required = air.security == 2;
         }
-        // 40 MHz exists only without 802.11ax
-        uint8_t modes = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N | (n->ht40 ? 0 : WIFI_PROTOCOL_11AX);
-        net_rpc("hotspot's protocol", esp_wifi_set_protocol(WIFI_IF_AP, modes));
-        net_rpc("hotspot's width", esp_wifi_set_bandwidth(WIFI_IF_AP, n->ht40 ? WIFI_BW_HT40 : WIFI_BW_HT20));
+        width_write(air.width == 40);
     } else {
         w.ap.ssid_len = (uint8_t)snprintf((char *)w.ap.ssid, sizeof w.ap.ssid, "off");
         snprintf((char *)w.ap.password, sizeof w.ap.password, "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
@@ -131,81 +168,88 @@ bool net_ap_write(const net_hotspot_cfg_t *n) {
     return ok;
 }
 
+void net_ap_radio(const uint8_t m[6]) { memcpy(mac, m, 6); }
+void net_ap_first(void) { if (!air.enabled || safe() || !air_write(true)) air_write(false); }
+
+void net_ap_power(uint8_t dbm) {
+    static int set = -1;
+    if (dbm != set) net_rpc("transmit power", esp_wifi_set_max_tx_power((int8_t)((dbm ? dbm : 20) * 4)));      // in quarter dBm
+    set = dbm;
+}
+
 // ---------------------------------------------------------------- addresses
 
-static esp_err_t napt_on(void *arg) {   // in lwIP's task. esp_netif_napt_enable() would switch it off on all other interfaces
-    return ip_napt_enable_netif(arg, 1) ? ESP_OK : ESP_FAIL;
-}
-
-static esp_err_t napt_off(void *arg) { ip_napt_enable_netif(arg, 0); return ESP_OK; }
-
-static esp_err_t dhcp_options(void) {
-    uint32_t first = 0, last = 0;
-    dhcps_lease_t range = { .enable = net_dhcp_range(c.ip, c.mask, c.dhcp_start, c.dhcp_end, &first, &last) };
-    range.start_ip.addr = lwip_htonl(first);
-    range.end_ip.addr = lwip_htonl(last);
-    uint32_t lease = c.lease_min * 60 / DHCPS_LEASE_UNIT;
-    uint8_t yes = 1;
-    own_dns = net_hotspot_dns();
-    esp_netif_dns_info_t d = { .ip = { .type = ESP_IPADDR_TYPE_V4, .u_addr.ip4.addr = lwip_htonl(own_dns ? c.ip : c.dns1) } };
-    esp_err_t e = esp_netif_dhcps_option(netif, ESP_NETIF_OP_SET, ESP_NETIF_REQUESTED_IP_ADDRESS, &range, sizeof range);
-    if (e == ESP_OK) e = esp_netif_dhcps_option(netif, ESP_NETIF_OP_SET, ESP_NETIF_IP_ADDRESS_LEASE_TIME, &lease, sizeof lease);
-    if (e == ESP_OK) e = esp_netif_dhcps_option(netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &yes, sizeof yes);
-    if (e == ESP_OK) e = esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &d);
-    if (c.dns2 && !own_dns) d.ip.u_addr.ip4.addr = lwip_htonl(c.dns2);      // none: the first again, since 0 can't be set
-    if (e == ESP_OK) e = esp_netif_set_dns_info(netif, ESP_NETIF_DNS_BACKUP, &d);
-    return e;
-}
-
-static void filter_step(bool force) {
-    net_filter_t f = { .on = on, .hotspot_if = (uint8_t)esp_netif_get_netif_impl_index(netif), .ip = c.ip, .mask = c.mask, .internet = c.internet, .tailscale = c.tailscale };
-    static segap_usb_board_t b[SEGAP_USB_BOARDS];       // only in sg_net
-    size_t n = on ? segap_usb_boards(b, SEGAP_USB_BOARDS) : 0;
-    for (size_t i = 0; i < n && f.n < NET_REACH_MAX; i++) {
-        esp_netif_t *u = segap_usb_netif(b[i].serial);
-        esp_netif_ip_info_t ip;
-        if (!u || esp_netif_get_ip_info(u, &ip) != ESP_OK || !ip.ip.addr) continue;
-        f.board[f.n].ip = lwip_ntohl(ip.ip.addr);
-        f.board[f.n].mask = lwip_ntohl(ip.netmask.addr);
-        for (int k = 0; k < c.n_reach; k++) f.board[f.n].allow |= b[i].link_id[0] && !strcmp(c.reach[k], b[i].link_id);
-        f.n++;
-    }
-    if (!memcmp(&f, &filter, sizeof f) && !force) return;
-    filter = f;
-    net_filter_set(&f, (const uint8_t (*)[6])c.blocked, c.n_blocked);
-}
-
 static esp_err_t addresses_up(void) {
-    esp_netif_ip_info_t ip = { .ip.addr = lwip_htonl(c.ip), .gw.addr = lwip_htonl(c.ip), .netmask.addr = lwip_htonl(c.mask) };
-    esp_netif_dhcps_stop(netif);        // it only takes settings while stopped; its leases go with it
-    esp_err_t e = esp_netif_set_ip_info(netif, &ip);
-    if (e == ESP_OK && !started) {
-        esp_netif_set_mac(netif, mac);
-        esp_netif_action_start(netif, WIFI_EVENT, WIFI_EVENT_AP_START, NULL);
-        e = esp_wifi_register_if_rxcb(driver, esp_netif_receive, netif);
-        started = true;
-    }
-    if (e == ESP_OK) e = dhcp_options();
-    if (e == ESP_OK) e = esp_netif_dhcps_start(netif);
-    if (e == ESP_OK) e = esp_netif_tcpip_exec(napt_on, esp_netif_get_netif_impl(netif));
-    // ESP-Hosted may swallow the event mDNS waits for
-    if (e == ESP_OK) mdns_netif_action(netif, MDNS_EVENT_ENABLE_IP4 | MDNS_EVENT_ANNOUNCE_IP4);
+    if (!started) esp_netif_set_mac(netif, mac);
+    esp_err_t e = net_lan_up(netif, plan, seg);
+    if (e == ESP_OK && !started) e = esp_wifi_register_if_rxcb(driver, esp_netif_receive, netif);
+    started = true;
+    if (e == ESP_OK) net_fwd_lan("radio0", plan->net[plan->seg[seg].net].id, netif);
     return e;
 }
 
 static void addresses_down(void) {
     if (!started) return;
-    mdns_netif_action(netif, MDNS_EVENT_DISABLE_IP4);
-    esp_netif_tcpip_exec(napt_off, esp_netif_get_netif_impl(netif));
-    esp_netif_action_stop(netif, WIFI_EVENT, WIFI_EVENT_AP_STOP, NULL);
+    net_fwd_lan("radio0", "", NULL);
+    net_lan_down(netif);
     started = false;
 }
 
 // ---------------------------------------------------------------- devices
 
 static bool is_blocked(const uint8_t m[6]) {
-    for (int i = 0; i < c.n_blocked; i++) if (!memcmp(c.blocked[i], m, 6)) return true;
+    for (int i = 0; plan && i < plan->n_blocked; i++) if (!memcmp(plan->blocked[i], m, 6)) return true;
     return false;
+}
+
+static int client_at(const uint8_t m[6]) {
+    for (int i = 0; i < n_clients; i++) if (!memcmp(clients[i].mac, m, 6)) return i;
+    return -1;
+}
+
+static void log_device(const uint8_t m[6], const char *text) {
+    char name[33];
+    net_client_name(m, name);
+    segap_log(ESP_LOG_INFO, SEGAP_LOG_NET, "hotspot: %s%s%02x:%02x:%02x:%02x:%02x:%02x%s %s", name, *name ? " (" : "", m[0], m[1], m[2], m[3], m[4], m[5], *name ? ")" : "", text);
+}
+
+// Said one by one: who loses the hotspot again and again, and why, can't be seen otherwise.
+void net_ap_device(const uint8_t m[6], bool came, int reason) {
+    look_at = 0;
+    if (is_blocked(m)) return;              // it tries for ever
+    int i = client_at(m);
+    int64_t now = net_ms();
+    if (came) {
+        if (i >= 0 && now - since[i] < 3000) return;        // the list named it before this event came
+        log_device(m, i < 0 ? "joined" : "joined again");
+        net_lock();
+        if (i < 0 && n_clients < SEGAP_CLIENTS) {           // the list fills in the rest
+            i = n_clients++;
+            memset(&clients[i], 0, sizeof clients[i]);
+            memcpy(clients[i].mac, m, 6);
+            strcpy(clients[i].on, "radio0");
+            strlcpy(clients[i].net_id, shown.group_id, sizeof clients[i].net_id);
+        }
+        if (i >= 0) since[i] = now;
+        net_unlock();
+        return;
+    }
+    char text[120], after[48] = "";
+    const char *why = net_leave_reason(reason);
+    if (i >= 0) snprintf(after, sizeof after, " after %lld s, signal %d dBm", (long long)(now - since[i]) / 1000, clients[i].rssi);
+    snprintf(text, sizeof text, "left%s: reason %d%s%s%s", after, reason, *why ? " (" : "", why, *why ? ")" : "");
+    log_device(m, text);
+    if (i < 0) return;
+    net_lock();
+    n_clients--;
+    memmove(&clients[i], &clients[i + 1], (size_t)(n_clients - i) * sizeof clients[0]);
+    memmove(&since[i], &since[i + 1], (size_t)(n_clients - i) * sizeof since[0]);
+    net_unlock();
+}
+
+static void throw_out(const uint8_t m[6], const char *what) {
+    uint16_t aid = 0;
+    if (net_rpc(what, esp_wifi_ap_get_sta_aid(m, &aid)) && aid) net_rpc(what, esp_wifi_deauth_sta(aid));
 }
 
 static void find_ip(segap_client_t *k) {
@@ -215,7 +259,7 @@ static void find_ip(segap_client_t *k) {
     k->ip = p.ip;       // a device that kept its address over our restart is known by its ARP entry only
 }
 
-// Also asked regularly: ESP-Hosted reports no devices whose MAC starts with 00.
+// Also asked regularly: ESP-Hosted reports no devices whose MAC starts with 00, and its events may be lost.
 static void clients_step(int64_t now) {
     if (now < look_at) return;
     look_at = now + 5000;
@@ -229,21 +273,31 @@ static void clients_step(int64_t now) {
     for (int i = 0; i < list.num && i < ESP_WIFI_MAX_CONN_NUM && n < SEGAP_CLIENTS; i++) {
         const wifi_sta_info_t *d = &list.sta[i];
         if (is_blocked(d->mac)) {
-            uint16_t aid = 0;
-            if (net_rpc("blocked device", esp_wifi_ap_get_sta_aid(d->mac, &aid)) && aid) net_rpc("blocked device", esp_wifi_deauth_sta(aid));
+            if (client_at(d->mac) >= 0) log_device(d->mac, "is blocked now: sent away");
+            throw_out(d->mac, "blocked device");
             continue;
         }
         segap_client_t *k = &next[n];
         memcpy(k->mac, d->mac, 6);
         strcpy(k->on, "radio0");
-        strlcpy(k->net_id, c.group_id, sizeof k->net_id);
+        strlcpy(k->net_id, shown.group_id, sizeof k->net_id);
         k->rssi = (int8_t)d->rssi;
         find_ip(k);
         net_client_name(k->mac, k->hostname);
-        next_since[n] = now;
-        for (int j = 0; j < n_clients; j++) if (!memcmp(clients[j].mac, k->mac, 6)) next_since[n] = since[j];
-        n++;
+        int had = client_at(k->mac);
+        next_since[n++] = had < 0 ? now : since[had];
+        if (had < 0) log_device(k->mac, "joined");
+        if (fixed_new && net_lan_wrong(k)) { log_device(k->mac, "is sent away once: it gets another IP address now"); throw_out(k->mac, "new address"); }
     }
+    for (int i = 0; i < n_clients; i++) {
+        bool there = is_blocked(clients[i].mac);
+        for (int j = 0; j < n && !there; j++) there = !memcmp(next[j].mac, clients[i].mac, 6);
+        if (there) continue;
+        if (now - since[i] >= 3000) log_device(clients[i].mac, "is gone: the radio gave no reason");
+        else if (n < SEGAP_CLIENTS) { next[n] = clients[i]; next_since[n++] = since[i]; }      // joined while the list was on its way
+    }
+    fixed_new = false;
+    net_client_bytes(next, (size_t)n);
     net_lock();
     memcpy(clients, next, sizeof clients);
     memcpy(since, next_since, (size_t)n * sizeof *since);
@@ -259,43 +313,67 @@ static void clients_gone(void) {
 
 // ---------------------------------------------------------------- on and off
 
-void net_ap_radio(const uint8_t m[6]) { memcpy(mac, m, 6); }
+static bool same_networks(const segap_plan_t *a, const segap_plan_t *b) {
+    return a->n_net == b->n_net && a->n_seg == b->n_seg && a->security == b->security && !memcmp(a->net, b->net, sizeof a->net) && !memcmp(a->seg, b->seg, sizeof a->seg);
+}
 
-void net_ap_config(const net_hotspot_cfg_t *n) {
-    todo |= net_ap_changes(&c, n);
-    c = *n;
-    retry_at = clash_at = 0;
-    net_ap_forced = -1;
+void net_ap_plan(const segap_plan_t *p) {
+    segap_plan_t *n = net_plan_copy(p);
+    if (!n) { segap_log(ESP_LOG_ERROR, SEGAP_LOG_NET, "no memory for the new configuration: the hotspot stays as it is"); return; }
+    int at = segap_plan_seg_by_name(n, "radio0");
+    air_t a;
+    memset(&a, 0, sizeof a);
+    if (at >= 0) {
+        const segap_plan_seg_t *s = &n->seg[at];
+        a.enabled = s->ssid[0] != 0;
+        a.band5 = s->band5;
+        a.hidden = s->hidden;
+        a.channel = s->channel;
+        a.width = s->width;
+        a.max_clients = s->max_clients ? s->max_clients : 10;
+        a.tx_dbm = s->tx_dbm;
+        a.security = n->security;
+        strlcpy(a.ssid, s->ssid, sizeof a.ssid);
+        strlcpy(a.password, n->net[s->net].password, sizeof a.password);
+    }
+    const net_lan_cfg_t l = net_lan_cfg(n, at);
+    const char *id = at < 0 ? "" : n->net[n->seg[at].net].id;
+    uint8_t dbm = air.tx_dbm;
+    air.tx_dbm = a.tx_dbm;              // takes effect without throwing anybody out
+    if (memcmp(&a, &air, sizeof a)) todo |= AIR;
+    if (memcmp(&l, &lan, sizeof l) || strcmp(shown.group_id, id)) todo |= ADDRESSES;
+    if (plan && (plan->n_fixed != n->n_fixed || memcmp(plan->fixed, n->fixed, sizeof n->fixed))) { fixed_new = true; look_at = 0; }
+    if (!plan || todo || dbm != a.tx_dbm || (strcmp(plan->rev, n->rev) && !same_networks(plan, n))) { net_ap_forced = -1; retry_at = clash.at = 0; }
+    segap_plan_free(plan);
+    plan = n;
+    seg = at;
+    air = a;
+    lan = l;
+    net_lan_fixed(n);
     net_lock();
-    strlcpy(shown.ssid, c.ssid, sizeof shown.ssid);
-    strlcpy(shown.group_id, c.group_id, sizeof shown.group_id);
-    strlcpy(shown.profile_id, c.profile_id, sizeof shown.profile_id);
-    shown.ip.addr = c.enabled ? lwip_htonl(c.ip) : 0;
-    shown.mask.addr = c.enabled ? lwip_htonl(c.mask) : 0;
+    strlcpy(shown.ssid, a.ssid, sizeof shown.ssid);
+    strlcpy(shown.group_id, id, sizeof shown.group_id);
+    strlcpy(shown.profile_id, n->profile_id, sizeof shown.profile_id);
+    shown.ip.addr = lwip_htonl(l.ip);
+    shown.mask.addr = lwip_htonl(l.mask);
     net_unlock();
 }
 
-void net_ap_power(uint8_t dbm) {
-    static int set = -1;
-    if (dbm != set) net_rpc("transmit power", esp_wifi_set_max_tx_power((int8_t)((dbm ? dbm : 20) * 4)));      // in quarter dBm
-    set = dbm;
-}
-
 static bool switch_on(void) {
-    esp_err_t e = !on || (todo & NET_AP_ADDRESSES) ? addresses_up() : ESP_OK;
+    esp_err_t e = !on || (todo & ADDRESSES) ? addresses_up() : ESP_OK;
     if (e != ESP_OK) {
         snprintf(fail_text, sizeof fail_text, "The hotspot's addresses don't work (%s)", esp_err_to_name(e));
         return false;
     }
     bool ok = on || net_rpc("hotspot on", esp_wifi_set_mode(WIFI_MODE_APSTA));
-    if (ok && (!on || (todo & NET_AP_AIR))) ok = net_ap_write(&c);
+    if (ok && (!on || (todo & AIR))) ok = air_write(true);
     if (!ok) { strlcpy(fail_text, "The radio refused the hotspot's settings", sizeof fail_text); return false; }
-    if (on && (todo & NET_AP_ADDRESSES)) net_rpc("new addresses", esp_wifi_deauth_sta(0));      // all: they come back and ask for one
+    if (on && (todo & ADDRESSES)) net_rpc("new addresses", esp_wifi_deauth_sta(0));      // all: they come back and ask for one
+    if (!on && !net_sta_channel()) radio_channel = 0;       // where it was while nobody used it says nothing
     on = true;
-    filter_step(true);
     todo = 0;
     look_at = 0;
-    net_ap_channel(pick_channel(&c));
+    net_ap_channel(picked);
     return true;
 }
 
@@ -304,61 +382,53 @@ static void switch_off(void) {
     on = false;
     addresses_down();
     clients_gone();
-    filter_step(false);
 }
 
 void net_ap_lost(void) {
     on = false;
+    radio_channel = 0;
     addresses_down();
     clients_gone();
-    filter_step(false);
-}
-
-// The hotspot steps aside for an uplink with the same addresses, and stays so for 5 minutes after that one is gone: it must
-// not come and go with a weak uplink.
-static void clash_step(int64_t now) {
-    net_subnet_t list[NET_SUBNETS];
-    int n = net_subnets(list);
-    const net_subnet_t *k = c.enabled ? net_clash(c.ip, c.mask, netif, list, n) : NULL;
-    if (k) {
-        esp_ip4_addr_t net = { lwip_htonl(c.ip & c.mask) };
-        snprintf(clash_text, sizeof clash_text, "%.24s has the same addresses (" IPSTR "/%d): change this network's gateway", k->what, IP2STR(&net), net_prefix(c.mask));
-        if (clash_text[0] == 't') clash_text[0] = 'T';
-        clash_at = now;
-    } else if (clash_at && now - clash_at > 300000) clash_at = 0;
 }
 
 static bool wait_for_scan(void) {       // for the quietest channel: once, before the first start
-    if (c.channel || net_sta_channel() || auto_scan == UINT32_MAX) return false;
+    if ((air.channel && air.band5 == net_ap_band5()) || net_sta_channel() || auto_scan == UINT32_MAX) return false;
     if (!auto_scan) auto_scan = net_scan_ask();
     if (!net_scan_done(auto_scan, NULL)) return true;
     auto_scan = UINT32_MAX;
     return false;
 }
 
-void net_ap_step(int64_t now, bool fallback, segap_radio_state_t radio, const char *radio_why) {
-    clash_step(now);
-    bool safe = !segap_safe_allows("hotspot");
-    net_ap_in_t in = { .enabled = c.enabled && !safe, .was_on = on, .forced = net_ap_forced, .fallback = fallback, .clash = clash_at != 0, .clients = n_clients };
+static const char *note(void) {         // it runs, but not as it is set
+    static char text[120];
+    if (!air.band5 || net_band5(radio_channel)) return "";
+    if (!net_radio_band5()) return "This device's radio has 2.4 GHz only: the hotspot runs there. Choose 2.4 GHz in the profile";
+    snprintf(text, sizeof text, "The hotspot is on 2.4 GHz, channel %u: it has to share the channel of the Wi-Fi uplink", radio_channel);
+    return text;
+}
+
+void net_ap_step(int64_t now, segap_radio_state_t radio, const char *radio_why) {
+    if (!plan) { show(SEGAP_AP_STARTING, ""); return; }
+    net_ap_in_t in = { .enabled = air.enabled && !safe(), .was_on = on, .forced = net_ap_forced, .fallback = plan->fallback,
+                       .clash = net_lan_clash(&clash, plan, seg, netif, now), .clients = n_clients };
     net_uplink_times(&in.offline_ms, &in.online_ms);
     const char *why;
     bool want = net_hotspot_wanted(&in, &why);
-    if (safe) why = "Off in safe mode 2";
+    if (safe()) why = "Off in safe mode";
+    else if (!air.enabled && plan->n_net) why = "No network that is switched on uses this device's own radio";
     if (radio != SEGAP_RADIO_UP) {
         if (want && radio == SEGAP_RADIO_STARTING) show(SEGAP_AP_STARTING, "The radio is starting");
         else if (want && radio == SEGAP_RADIO_FAILED) show(SEGAP_AP_FAILED, radio_why);
-        else show(SEGAP_AP_STOPPED, want ? radio_why : why ? why : clash_text);
+        else show(SEGAP_AP_STOPPED, want ? radio_why : why ? why : clash.text);
         return;
     }
-    net_ap_power(c.tx_dbm);
+    net_ap_power(air.tx_dbm);
     if (!want) {
         if (on) switch_off();
-        show(SEGAP_AP_STOPPED, why ? why : clash_text);
+        show(SEGAP_AP_STOPPED, why ? why : clash.text);
         return;
     }
-    // The web server came up later than the radio, or our DNS server didn't start
-    bool dns = on && net_hotspot_dns();
-    if (on && ((dns && !own_dns && !n_clients) || (!dns && own_dns && segap_web_in_setup()))) todo |= NET_AP_ADDRESSES;
+    if (on && net_lan_dns_stale(netif, n_clients)) todo |= ADDRESSES;
     if (!on || todo) {
         if (now < retry_at) return;
         show(SEGAP_AP_STARTING, "");
@@ -371,33 +441,35 @@ void net_ap_step(int64_t now, bool fallback, segap_radio_state_t radio, const ch
         }
     }
     clients_step(now);
-    filter_step(false);
-    show(SEGAP_AP_RUNNING, "");
+    show(SEGAP_AP_RUNNING, note());
 }
 
-esp_err_t segap_net_hotspot_set(bool on, uint32_t timeout_ms, segap_why_t *why) {
-    segap_why_t radio = { 0 };
-    segap_radio_state_t r = segap_net_radio(NULL, &radio);
-    if (r == SEGAP_RADIO_NONE) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "This board has no Wi-Fi radio");
-    net_ap_forced = on;
+// Stop and start mean every 2.4 GHz hotspot of this device: segap_usb looks at segap_net_hotspot_wanted() for those on boards.
+esp_err_t segap_net_hotspot_set(bool want, uint32_t timeout_ms, segap_why_t *why) {
+    segap_plan_t *p = segap_plan_get();
+    bool own = p && segap_plan_seg_by_name(p, "radio0") >= 0, boards = false;
+    for (int i = 0; p && i < p->n_seg; i++) boards |= p->seg[i].on == SEGAP_ON_BOARD_WIFI;
+    segap_plan_free(p);
+    segap_radio_state_t r = segap_net_radio(NULL, NULL);
+    if (r == SEGAP_RADIO_NONE && !boards) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "This device has no Wi-Fi radio");
+    net_ap_forced = want;
     uint32_t ticket = net_poke(false);
+    if (boards) segap_emit(SEGAP_EVENT_HOTSPOT, want ? "running" : "stopped", 0, true);
+    if (boards && (!own || r == SEGAP_RADIO_NONE)) return ESP_OK;
     int64_t end = net_ms() + timeout_ms;
     segap_hotspot_t h;
     for (;;) {
         bool looked = net_poked(ticket);
         segap_net_hotspot(&h);
         if (looked && h.state != SEGAP_AP_STARTING) break;
-        if (net_ms() >= end) return segap_fail(why, ESP_ERR_TIMEOUT, "The hotspot is still %s", on ? "starting" : "stopping");
+        if (net_ms() >= end) return segap_fail(why, ESP_ERR_TIMEOUT, "The hotspot is still %s", want ? "starting" : "stopping");
         vTaskDelay(pdMS_TO_TICKS(50));
     }
-    if (h.state == SEGAP_AP_FAILED || on != (h.state == SEGAP_AP_RUNNING)) return segap_fail(why, ESP_FAIL, "%s", h.reason);
+    if (h.state == SEGAP_AP_FAILED || want != (h.state == SEGAP_AP_RUNNING)) return segap_fail(why, ESP_FAIL, "%s", h.reason);
     return ESP_OK;
 }
 
-bool segap_net_hotspot_wanted(void) { return net_ap_forced != 0; }
-
-// stub: AP. Takes the place of net_ap_config
-void net_ap_plan(const segap_plan_t *p) { }
+bool segap_net_hotspot_wanted(void) { return net_ap_forced != 0 && !safe(); }
 
 void net_ap_start(void) {
     esp_netif_config_t nc = ESP_NETIF_DEFAULT_WIFI_AP();
@@ -406,4 +478,5 @@ void net_ap_start(void) {
     if (netif && driver) esp_netif_attach(netif, driver);
     if (netif) esp_netif_set_hostname(netif, segap_ident()->hostname);
     shown.state = SEGAP_AP_STARTING;
+    net_lan_start();
 }
