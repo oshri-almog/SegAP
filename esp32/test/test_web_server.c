@@ -263,6 +263,7 @@ segap_radio_state_t segap_net_radio(char version[20], segap_why_t *w) { (void)w;
 esp_err_t segap_usb_enable_network(const char *s, segap_why_t *w) { (void)s; (void)w; enabled_usb++; return ESP_OK; }
 esp_err_t segap_usb_login_set(const char *s, const char *u, const char *p, segap_why_t *w) { (void)w; snprintf(last, sizeof last, "%s|%s|%s", s, u, p); return ESP_OK; }
 cJSON *segap_cfg_get(char rev[SEGAP_REV_SIZE]) { if (rev) strcpy(rev, "abc"); return cJSON_Duplicate(config, true); }
+cJSON *segap_cfg_stored(char rev[SEGAP_REV_SIZE]) { return segap_cfg_get(rev); }
 esp_err_t segap_cfg_edit(segap_cfg_edit_fn fn, void *arg, segap_by_t by, segap_cfg_result_t *res) {
     assert(by == SEGAP_BY_PAGE);
     segap_why_t w = { 0 };

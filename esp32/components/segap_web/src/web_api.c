@@ -277,7 +277,7 @@ static esp_err_t get_status(httpd_req_t *r) {
 
 static esp_err_t get_settings(httpd_req_t *r) {
     char rev[SEGAP_REV_SIZE];
-    cJSON *doc = segap_cfg_get(rev), *j = doc ? web_doc_settings(doc) : NULL;
+    cJSON *doc = segap_cfg_stored(rev), *j = doc ? web_doc_settings(doc) : NULL;
     drop(doc);
     cJSON_AddStringToObject(j, "rev", rev);
     return ok(r, j);

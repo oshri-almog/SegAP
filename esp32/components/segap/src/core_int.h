@@ -49,7 +49,7 @@ void core_guard_doing(char part[24]);
 void core_guard_second(void);                           // once a second, from the timer
 void core_guard_tick(void);                             // once a second, in the task segap: writes the copy, looks after server and uplinks
 void core_guard_confirmed(void);                        // the running firmware
-void core_guard_note(const char *why);                  // segap_restart_now(): why. Waits for nobody
+void core_guard_note(const char *why, guard_by_t by);   // the restart that comes now; why NULL = as it stands. Waits for nobody
 void core_guard_mode(int mode);                         // from the next start on: 0 normal, 1, 2
 void core_guard_forget(void);                           // a new board
 void core_guard_no_crash(void);                         // forgets the last one
@@ -61,6 +61,7 @@ esp_err_t core_supervisor_start(void);                  // the first line of seg
 void core_supervisor_more(uint32_t seconds);            // the start may take that much longer
 void core_supervisor_started(void);                     // everything has started: from here on tasks are watched
 void core_supervisor_trial(uint32_t end_s);             // restart that long after the start, 0 = no more
+void core_restart_now(const char *why, guard_by_t by) __attribute__((noreturn));   // segap_restart_now() is one by GUARD_BY_FAULT
 bool core_supervisor_test(const char *task);            // "crash hang-<task>": stops it for good. False: no such task
 size_t core_supervisor_text(char *out, size_t size);    // what is watched and since when it is silent
 
@@ -72,4 +73,4 @@ esp_err_t core_main_port_start(void);
 void core_crash_start(void);                            // after core_guard_flash(): what is stored
 
 // console.c
-void core_remote_start(void);                           // reads the switch
+void core_remote_start(bool after_reset);               // reads the switch; a board that was reset has it off

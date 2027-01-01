@@ -17,6 +17,7 @@ typedef struct {
     int mode, backs;
     bool left;                      // it asked to leave safe mode
     bool cut;                       // the power goes off at the next write of the copy
+    int early;                      // so many starts crash before the copy can be read
 } board_t;
 static const uint8_t images[2][8] = { { 1, 2, 3 }, { 9, 8, 7 } };
 static const char *const versions[2] = { "0.2.1-1", "0.2.1-2" };
@@ -34,28 +35,48 @@ static bool save(board_t *b) {      // false: the power went off
     return true;
 }
 
+static bool other_runs(board_t *b, guard_start_t what) {        // act()
+    if (what == GUARD_BACK) {
+        if (b->valid[!b->slot]) {
+            guard_given_up(&b->rtc);
+            b->valid[b->slot] = false;
+            b->slot = !b->slot;
+            b->backs++;
+            b->rtc.by = GUARD_BY_FAULT;                 // segap_restart_now()
+            guard_seal(&b->rtc);
+            return true;
+        }
+        guard_stay(&b->rtc);
+    }
+    b->mode = b->rtc.mode;
+    return false;
+}
+
 // As bootguard.c does it
 static void boot(board_t *b, guard_reset_t reset, bool power_was_off) {
     for (int round = 0; ; round++) {
-        assert(round < 4);
+        assert(round < 20);
         if (power_was_off || !b->rtc_lives) memset(&b->rtc, rand(), sizeof b->rtc);
-        if (!guard_valid(&b->rtc)) memcpy(&b->rtc, &b->nvs, sizeof b->rtc);
+        bool survived = guard_valid(&b->rtc);
+        const uint8_t *image = images[b->slot];
+        const char *version = versions[b->slot];
         memset(&b->run, 0, sizeof b->run);
-        b->left = false;
-        if (guard_start(&b->rtc, images[b->slot], versions[b->slot], reset) == GUARD_BACK) {
-            if (b->valid[!b->slot]) {
-                guard_given_up(&b->rtc);
-                b->valid[b->slot] = false;
-                b->slot = !b->slot;
-                b->backs++;
-                reset = GUARD_RESET_RESTART;
-                b->rtc.by_supervisor = 1;               // segap_restart_now()
-                guard_seal(&b->rtc);
-                power_was_off = false;
-                continue;
-            }
-            guard_stay(&b->rtc);
+        b->left = power_was_off = false;
+        if (!survived) {
+            memset(&b->rtc, 0, sizeof b->rtc);
+            guard_start(&b->rtc, image, version, GUARD_RESET_OTHER);
+            b->rtc.early = 1;
+            guard_seal(&b->rtc);
+        } else if (other_runs(b, guard_start(&b->rtc, image, version, reset))) { reset = GUARD_RESET_RESTART; continue; }
+        if (b->early) { b->early--; reset = GUARD_RESET_CRASH; continue; }
+        if (b->rtc.early) {
+            guard_rec_t c;
+            memcpy(&c, &b->nvs, sizeof c);
+            guard_start_t what = guard_merge(&c, &b->rtc, image, version, survived ? GUARD_RESET_OTHER : reset);
+            memcpy(&b->rtc, &c, sizeof c);
+            if (other_runs(b, what)) { reset = GUARD_RESET_RESTART; continue; }
         }
+        assert(!b->rtc.early);
         b->mode = b->rtc.mode;
         if (save(b)) return;
         reset = GUARD_RESET_OTHER;
@@ -76,11 +97,12 @@ static void crash(board_t *b, const char *task) {
     guard_seal(&b->rtc);
     boot(b, GUARD_RESET_CRASH, false);
 }
-static void silent(board_t *b) {    // segap_restart_now()
-    b->rtc.by_supervisor = 1;
+static void restart_by(board_t *b, guard_by_t by, guard_reset_t reset) {
+    b->rtc.by = by;
     guard_seal(&b->rtc);
-    boot(b, GUARD_RESET_RESTART, false);
+    boot(b, reset, false);
 }
+static void silent(board_t *b) { restart_by(b, GUARD_BY_FAULT, GUARD_RESET_RESTART); }      // segap_restart_now()
 
 // ---------------------------------------------------------------- bad starts
 
@@ -146,6 +168,93 @@ static void test_many(void) {       // six in a day, however long each run was a
     for (int i = 1; i <= 20; i++) { live(&b, 5 * 3600, true, true, "wifi"); crash(&b, ""); assert(b.mode == 0); }
     // the supervisor's own rhythm, once a day or every 6 hours, never ends there
     for (int i = 1; i <= 20; i++) { live(&b, 6 * 3600, true, false, "wifi"); silent(&b); assert(b.mode == 0); }
+}
+
+// What nobody can call a fault of the firmware's: restarts because the server or every uplink is away, and those that somebody asked for, also
+// when only a watchdog could end them.
+static void test_wishes(void) {
+    board_t b = new_board(true);
+    boot(&b, GUARD_RESET_OTHER, true);
+    guard_confirmed(&b.rtc);
+    for (int i = 0; i < 20; i++) { live(&b, 30, true, false, "wifi"); restart_by(&b, GUARD_BY_WISH, GUARD_RESET_RESTART); restart_by(&b, GUARD_BY_PLAN, GUARD_RESET_RESTART); restart_by(&b, GUARD_BY_PLAN, GUARD_RESET_CRASH); }
+    assert(!b.rtc.bad && !b.mode && !b.backs);
+    // a server that is there for 11 minutes and away for two hours, for three days, with devices on the hotspot: one restart a day
+    guard_look_state_t s = { 0 };
+    int restarts = 0;
+    for (uint32_t t = 0; t < 3 * 86400; t++) {
+        bool there = t % 7900 < 660;
+        guard_second(&b.rtc, &b.run, true, there, true, "wifi");
+        guard_look_t in = { .enrolled = true, .connected = there, .online = true, .clients = 3 };
+        if (guard_look(&b.rtc, &s, &in) != LOOK_SERVER) continue;
+        restarts++;
+        memset(&s, 0, sizeof s);
+        restart_by(&b, GUARD_BY_WISH, GUARD_RESET_RESTART);
+        assert(!b.mode && !b.backs && !b.rtc.bad);
+    }
+    assert(restarts == 3);
+}
+
+// Crashes months apart are no row, also on a board that never sees its server (a car, a field) or whose power goes off every evening
+static void test_rare(void) {
+    board_t b = new_board(true);
+    boot(&b, GUARD_RESET_OTHER, true);
+    for (int i = 0; i < 20; i++) {
+        boot(&b, GUARD_RESET_OTHER, true);
+        live(&b, 120, true, false, "");
+        crash(&b, "");
+        assert(b.rtc.bad == 1 && !b.mode);
+        live(&b, 7 * 3600, true, false, "");
+        assert(!b.rtc.bad && !b.nvs.bad);
+    }
+    boot(&b, GUARD_RESET_OTHER, true);
+    for (int i = 0; i < 5; i++) {
+        crash(&b, "");
+        assert(b.rtc.bad == 1 && !b.mode);
+        for (int day = 0; day < 4; day++) { live(&b, 7300, true, false, ""); boot(&b, GUARD_RESET_OTHER, true); }
+        assert(!b.rtc.bad);
+    }
+    // it has left safe mode by itself: after such a time it may do that again
+    for (int i = 0; i < 3; i++) crash(&b, "");
+    live(&b, 6 * 3600, true, false, "");
+    assert(b.left);
+    guard_mode(&b.rtc, 0);
+    boot(&b, GUARD_RESET_RESTART, false);
+    assert(b.rtc.left);
+    live(&b, 6 * 3600, true, false, "");
+    assert(!b.rtc.left);
+    // but one that crashes at each start never gets there, however long that goes on
+    for (int i = 0; i < 400; i++) { live(&b, 599, true, false, ""); crash(&b, ""); }
+    assert(b.backs == 1 && b.mode == 2);
+}
+
+// The board crashes before it can read the copy: what stands there isn't lost, and those crashes count, too
+static void test_early(void) {
+    board_t b = new_board(true);
+    boot(&b, GUARD_RESET_OTHER, true);
+    live(&b, 61, true, true, "usb:u1");
+    for (int i = 0; i < 3; i++) crash(&b, "sg_net");
+    assert(b.mode == 1 && !strcmp(b.nvs.way, "usb:u1"));
+    b.early = 1;
+    boot(&b, GUARD_RESET_OTHER, true);
+    assert(b.mode == 1 && b.rtc.bad == 4 && !strcmp(b.rtc.way, "usb:u1") && !strcmp(b.nvs.way, "usb:u1"));
+    // two in normal mode and one before the copy make three
+    b = new_board(true);
+    boot(&b, GUARD_RESET_OTHER, true);
+    crash(&b, ""); crash(&b, "");
+    b.early = 1;
+    boot(&b, GUARD_RESET_OTHER, true);
+    assert(b.mode == 1 && b.rtc.bad == 3);
+    // it never gets there: the other firmware runs without anybody reading the copy, and that one isn't to blame
+    b = new_board(true);
+    boot(&b, GUARD_RESET_OTHER, true);
+    b.early = 6;
+    boot(&b, GUARD_RESET_OTHER, true);
+    assert(b.backs == 1 && b.slot == 1 && !b.mode && !b.rtc.bad);
+    b = new_board(true);                                // ... and there is none
+    b.valid[1] = false;
+    b.early = 8;
+    boot(&b, GUARD_RESET_OTHER, true);
+    assert(b.mode == 2 && !b.backs);
 }
 
 static void test_fresh(void) {
@@ -214,6 +323,37 @@ static void test_leaving(void) {
     assert(b.mode == 2 && !b.backs);
 }
 
+// Safe mode ends and goes on by the time the board has run, not by that of one run
+static void test_safe_time(void) {
+    board_t b = new_board(true);                        // five hours a day
+    boot(&b, GUARD_RESET_OTHER, true);
+    guard_mode(&b.rtc, 1);
+    boot(&b, GUARD_RESET_RESTART, false);
+    live(&b, 5 * 3600 + 700, true, true, "wifi");
+    assert(!b.left);
+    boot(&b, GUARD_RESET_OTHER, true);
+    live(&b, 3599, true, true, "wifi");
+    assert(!b.left);                                    // of the last run only whole hours count
+    live(&b, 1, true, true, "wifi");
+    assert(b.left);
+    // asked again every second until somebody has time for it, and not in the first ten minutes
+    b.left = false;
+    live(&b, 1, true, true, "wifi");
+    assert(b.left);
+    boot(&b, GUARD_RESET_OTHER, true);
+    live(&b, 599, true, true, "wifi");
+    assert(!b.left);
+    live(&b, 1, true, true, "wifi");
+    assert(b.left);
+    // crashes in safe mode that come later than ten minutes after the start: six in a day are too many there as well
+    b = new_board(true);
+    boot(&b, GUARD_RESET_OTHER, true);
+    guard_mode(&b.rtc, 1);
+    boot(&b, GUARD_RESET_RESTART, false);
+    for (int i = 1; i <= 6; i++) { assert(b.mode == 1 && !b.backs); live(&b, 660, true, true, "wifi"); crash(&b, ""); }
+    assert(b.backs == 1 && !b.mode);
+}
+
 static void test_driver(void) {
     board_t b = new_board(true);
     boot(&b, GUARD_RESET_OTHER, true);
@@ -266,6 +406,58 @@ static void test_way(void) {
     }
 }
 
+// The way to the server is what crashes
+static void test_bad_way(void) {
+#define USB(b) guard_allows(&(b).rtc, (b).mode, "usb")
+    for (int known = 0; known < 2; known++) {           // the crashed task says so, or nobody does
+        board_t b = new_board(true);
+        b.valid[1] = false;
+        boot(&b, GUARD_RESET_OTHER, true);
+        live(&b, 61, true, true, "usb:u1");
+        int with = 0, without = 0;
+        for (int i = 1; i <= 20; i++) {
+            live(&b, 20, true, USB(b), USB(b) ? "usb:u1" : "wifi");
+            if (!USB(b)) break;                         // it doesn't crash any more
+            crash(&b, known ? "sg_usb" : "");
+            if (b.mode) { if (USB(b)) with++; else without++; }
+        }
+        assert(b.mode == 1 && without == 1 && with == !known && b.rtc.no_way);
+        // a Wi-Fi network leads to the server as well: that is the way now
+        live(&b, 61, true, true, "wifi");
+        assert(!strcmp(b.nvs.way, "wifi") && !b.rtc.no_way && !USB(b));
+    }
+    // there is nothing but USB: every half hour with it again, and in the end another firmware
+    board_t b = new_board(true);
+    boot(&b, GUARD_RESET_OTHER, true);
+    live(&b, 61, true, true, "usb");
+    for (int i = 0; i < 3; i++) { live(&b, 20, true, false, ""); crash(&b, "sg_board"); }
+    for (int i = 0; i < 3; i++) {
+        assert(b.mode == 1 && !USB(b) && !guard_allows(&b.rtc, 1, "usb:u1") && guard_allows(&b.rtc, 1, "wifi") && guard_allows(&b.rtc, 1, "hotspot"));
+        live(&b, 1799, true, false, "");
+        assert(guard_second(&b.rtc, &b.run, true, false, false, "") & GUARD_WAY);
+        guard_way_again(&b.rtc);
+        restart_by(&b, GUARD_BY_PLAN, GUARD_RESET_RESTART);
+        assert(USB(b));
+        live(&b, 20, true, true, "usb");
+        crash(&b, "sg_usbhost");
+    }
+    assert(b.backs == 1 && !b.mode && USB(b));
+    // somebody else crashes: every second start has the way
+    b = new_board(true);
+    b.valid[1] = false;
+    boot(&b, GUARD_RESET_OTHER, true);
+    live(&b, 61, true, true, "eth");
+    int with = 0;
+    for (int i = 0; i < 12; i++) { live(&b, 20, true, false, ""); crash(&b, "sg_net"); with += b.mode && guard_allows(&b.rtc, b.mode, "eth"); }
+    assert(b.mode == 2 && with == 5);
+    // the server is reached without it: no restart for the way's sake
+    b.rtc.no_way = 1;
+    live(&b, 1, true, true, "usb:other");
+    live(&b, 3000, true, false, "");
+    assert(!(guard_second(&b.rtc, &b.run, true, false, false, "") & GUARD_WAY));
+#undef USB
+}
+
 static void test_record(void) {
     board_t b = new_board(true);
     boot(&b, GUARD_RESET_OTHER, true);
@@ -298,6 +490,7 @@ static void test_power(void) {
         int worst = 0;
         for (int i = 0; i < 100; i++) {
             b.cut = rand() % 4 == 0;
+            b.early = rand() % 10 == 0 ? rand() % 3 : 0;
             int before = b.slot;
             if (rand() % 5) { live(&b, rand() % 20, true, false, "wifi"); crash(&b, rand() % 3 ? "sg_usb" : "sg_eth"); } else boot(&b, GUARD_RESET_OTHER, true);
             assert(b.mode <= 2 && b.backs <= 1 && guard_valid(&b.rtc));
@@ -329,6 +522,9 @@ static void test_watch(void) {
     l.w[net].last = 1601; l.w[net].busy = 0;            // segap_alive() ends it
     l.w[agent].last = 1790;
     assert(!guard_late(&l, 1781) && guard_late(&l, 1782));
+    l.w[net].busy = 2000 + (int64_t)UINT32_MAX;         // nobody asks it anything: lwIP's task between two calls
+    l.w[agent].last = 1000000;
+    assert(!guard_late(&l, 1000001));
     for (int i = 2; i < GUARD_WATCHES; i++) assert(guard_watch_add(&l, "a name that is too long for it", 60, 0) == i);
     assert(guard_watch_add(&l, "x", 1, 0) == -1 && strlen(l.w[5].name) == 15);
 }
@@ -412,7 +608,7 @@ static void test_no_uplink(void) {
 
 int main(void) {
     setbuf(stdout, NULL);
-    test_steps(true); test_steps(false); test_reset(); test_many(); test_fresh(); test_leaving(); test_driver(); test_way(); test_record(); test_power();
+    test_steps(true); test_steps(false); test_reset(); test_many(); test_wishes(); test_rare(); test_early(); test_fresh(); test_leaving(); test_safe_time(); test_driver(); test_way(); test_bad_way(); test_record(); test_power();
     test_watch(); test_server_away(); test_no_uplink();
     puts("bootguard: all good");
 }

@@ -378,8 +378,21 @@ static esp_netif_t *choose(bool new_address, int64_t now) {
 }
 
 // Posted into lwIP's task once a second: when it hangs, its own name is the one that is noted down.
+// lwIP's task is late only while a call waits for it: else a hanging sg_check, which asks it, would be reported as lwIP.
 static int lwip_watch;
-static void lwip_alive(void *arg) { segap_alive(lwip_watch); }
+static atomic_bool lwip_asked;
+static void lwip_answer(void *arg) {
+    segap_busy(lwip_watch, UINT32_MAX);
+    atomic_store(&lwip_asked, false);
+}
+static void lwip_ask(void) {
+    static bool full;
+    if (atomic_load(&lwip_asked)) return;
+    if (!full) segap_alive(lwip_watch);             // from here on its time runs, also while there is no room for the call
+    atomic_store(&lwip_asked, true);
+    full = tcpip_try_callback(lwip_answer, NULL) != ERR_OK;
+    if (full) atomic_store(&lwip_asked, false);
+}
 
 static void check_task(void *arg) {
     int64_t slow = 0;
@@ -403,7 +416,7 @@ static void check_task(void *arg) {
         atomic_store(&look_done, ticket);
         if (now >= slow || new_address) {
             slow = now + 1000;
-            tcpip_try_callback(lwip_alive, NULL);       // doesn't wait for room
+            lwip_ask();
             refresh_subnets();
             route_check(n);
             net_clock_tick(n != NULL);

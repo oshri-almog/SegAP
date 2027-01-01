@@ -14,7 +14,7 @@
 #include "text.h"
 
 #define SPACE "segap"               // NVS namespace
-#define ASKED "reset"               // set: wipe everything at the next start
+#define ASKED "reset"               // "1": wipe everything at the next start; "2": that was tried once already
 #define MORE "reset.more"           // what segap_on_reset() named, one per line: at the next start nobody has registered yet
 
 typedef struct {
@@ -136,17 +136,21 @@ static char more[512];                  // filled in the start functions, one af
 esp_err_t segap_on_reset(const char *name) {
     static int n;
     size_t used = strlen(more), len = name ? strlen(name) : 0;
-    if (!len || len > 31 || strchr(name, '\n') || (name[0] == '/' && strncmp(name, "/sg/", 4))) return ESP_ERR_INVALID_ARG;
+    if (!len || len > (name[0] == '/' ? 31 : NVS_NS_NAME_MAX_SIZE - 1) || strchr(name, '\n') || (name[0] == '/' && strncmp(name, "/sg/", 4))) return ESP_ERR_INVALID_ARG;
     if (n == 16) return ESP_ERR_NO_MEM;
     n++;
     snprintf(more + used, sizeof more - used, "%s\n", name);
     return ESP_OK;
 }
 
+static bool again;                      // the first try was not complete
+
 bool core_reset_asked(void) {
     char v[4];
     secret_t s = { .name = ASKED, .buf = v, .size = sizeof v };
-    return segap_flash_run(secret_read, &s) == ESP_OK;
+    bool asked = segap_flash_run(secret_read, &s) == ESP_OK;
+    again = asked && v[0] == '2';
+    return asked;
 }
 
 esp_err_t core_reset_ask(void) {
@@ -158,7 +162,10 @@ esp_err_t core_reset_ask(void) {
 
 static esp_err_t wipe_space(const char *name) {
     nvs_handle_t h;
-    esp_err_t e = nvs_open(name, NVS_READWRITE, &h);
+    esp_err_t e = nvs_open(name, NVS_READONLY, &h);     // opening it for writing would make one that isn't there, and fail in a full memory
+    if (e == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    if (e == ESP_OK) nvs_close(h);
+    e = nvs_open(name, NVS_READWRITE, &h);
     if (e != ESP_OK) return e;
     e = nvs_erase_all(h);
     if (e == ESP_OK) e = nvs_commit(h);
@@ -170,6 +177,7 @@ static esp_err_t wipe_all(void *arg) {
     // the radio's own memory (segap_radio: how often an update was tried) stays
     static const char *const spaces[] = { "microlink", "ml_peers", "ml_wg", "segap_usb", "segap_ts", "segap_agent", "segap_web", "segap_guard" };
     esp_err_t result = ESP_OK, e;
+    secret_write(&(secret_t){ .name = ASKED, .value = "2" });
     for (size_t i = 0; i < sizeof spaces / sizeof *spaces; i++) if ((e = wipe_space(spaces[i])) != ESP_OK) result = e;
     secret_t s = { .name = MORE, .buf = more, .size = sizeof more };
     if (secret_read(&s) == ESP_OK) for (char *next, *name = strtok_r(more, "\n", &next); name; name = strtok_r(NULL, "\n", &next)) {
@@ -177,7 +185,10 @@ static esp_err_t wipe_all(void *arg) {
         else if ((e = wipe_space(name)) != ESP_OK) result = e;
     }
     memset(more, 0, sizeof more);
-    return result == ESP_OK ? wipe_space(SPACE) : result;       // the mark last: else it is tried again
+    // The mark last. When something else can't be removed it stays for a second try, but not for a third: every start would remove the
+    // configuration again.
+    e = result == ESP_OK || again ? wipe_space(SPACE) : result;
+    return e == ESP_OK ? result : e;
 }
 
 // SegAP's own list: what the components in wipe_all keep, the guard's record, the log and the crash from before. Firmware and the SD card stay.
@@ -187,5 +198,5 @@ void core_reset_done(void) {
     segap_crash_erase();
     esp_err_t e = segap_flash_run(wipe_all, NULL);
     if (e == ESP_OK) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "reset to a new board");
-    else segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "the reset was not complete: tried again at the next start");
+    else segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "the reset was not complete (%s): %s", esp_err_to_name(e), again ? "what is left stays" : "tried again at the next start");
 }

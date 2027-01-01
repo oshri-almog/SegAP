@@ -109,8 +109,8 @@ static esp_err_t new_config(const char *hotspot_name) {
 }
 
 static void tell_later(void) {
-    const cJSON *p;
-    cJSON_ArrayForEach(p, store.later) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "needs a newer firmware and has no effect: %s", p->valuestring);
+    const cJSON *p, *later = store.next.doc ? store.next.later : store.later;
+    cJSON_ArrayForEach(p, later) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "needs a newer firmware and has no effect: %s", p->valuestring);
 }
 
 static void check_loaded(void) {        // written by another firmware version, perhaps with other limits
@@ -159,21 +159,27 @@ esp_err_t segap_cfg_start(const char *hotspot_name) {
 
 // ---------------------------------------------------------------- reading
 
-cJSON *segap_cfg_get(char rev[SEGAP_REV_SIZE]) {
+static const char *stored_rev(void) { return store.next.doc ? store.next.rev : store.rev; }
+
+static cJSON *read_doc(bool stored, char *rev) {
     if (rev) rev[0] = 0;
     if (!lock) return NULL;
     guard(true);
-    cJSON *d = cJSON_Duplicate(store.doc, true);
-    if (rev) strlcpy(rev, store.rev, SEGAP_REV_SIZE);
+    stored &= store.next.doc != NULL;
+    cJSON *d = cJSON_Duplicate(stored ? store.next.doc : store.doc, true);
+    if (rev) strlcpy(rev, stored ? store.next.rev : store.rev, SEGAP_REV_SIZE);
     guard(false);
     return d;
 }
+
+cJSON *segap_cfg_get(char rev[SEGAP_REV_SIZE]) { return read_doc(false, rev); }
+cJSON *segap_cfg_stored(char rev[SEGAP_REV_SIZE]) { return read_doc(true, rev); }
 
 void segap_cfg_rev(char rev[SEGAP_REV_SIZE]) {
     rev[0] = 0;
     if (!lock) return;
     guard(true);
-    strlcpy(rev, store.rev, SEGAP_REV_SIZE);
+    strlcpy(rev, stored_rev(), SEGAP_REV_SIZE);
     guard(false);
 }
 
@@ -243,10 +249,11 @@ static const char *who(segap_by_t by) {
     return names[by];
 }
 
-static void report(uint32_t bits, segap_by_t by) {      // with `editing` held: store.rev doesn't change here
+static void report(uint32_t bits, segap_by_t by) {      // with `editing` held: the revision doesn't change here
     segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "configuration changed by %s:%s%s%s%s, revision %.8s%s", who(by), bits & CFG_HOTSPOT ? " hotspot" : "",
-              bits & CFG_UPLINKS ? " uplinks" : "", bits & CFG_USB ? " USB" : "", bits & CFG_OTHER ? " other" : "", store.rev, store.trial ? ", on trial" : "");
-    segap_emit(SEGAP_EVENT_CONFIG, store.rev, bits, by != SEGAP_BY_SERVER);
+              bits & CFG_UPLINKS ? " uplinks" : "", bits & CFG_USB ? " USB" : "", bits & CFG_OTHER ? " other" : "", stored_rev(),
+              store.next.doc ? ", counts after safe mode" : store.trial ? ", on trial" : "");
+    segap_emit(SEGAP_EVENT_CONFIG, stored_rev(), bits, by != SEGAP_BY_SERVER);
 }
 
 // Writes a confirmation that segap_cfg_confirm() left behind. With `editing` held.
@@ -271,7 +278,7 @@ static esp_err_t store_doc(const cJSON *doc, segap_by_t by, segap_cfg_result_t *
     bool server = by == SEGAP_BY_SERVER;
     if (!write_confirmation()) return ESP_FAIL;
     // Nobody decided this one: it must not end the trial and so keep a change that cut the board off
-    if (by == SEGAP_BY_BOARD && store.trial) return ESP_ERR_INVALID_STATE;
+    if (by == SEGAP_BY_BOARD && (store.trial || store.next.doc)) return ESP_ERR_INVALID_STATE;
     cJSON *problems = cJSON_CreateArray();
     uint32_t bits;
     cfg_result_t r = problems ? cfg_store_put(&store, doc, server, problems, &bits) : CFG_NO_MEM;
@@ -280,6 +287,7 @@ static esp_err_t store_doc(const cJSON *doc, segap_by_t by, segap_cfg_result_t *
     if (r == CFG_SAME) return ESP_OK;
     if (r != CFG_OK) return r == CFG_NO_MEM ? ESP_ERR_NO_MEM : ESP_FAIL;
     res->changed = true;
+    res->later = store.next.doc != NULL;
     guard(true);
     trial_end = core_ms() + SEGAP_CFG_TRIAL_S * 1000;
     guard(false);
@@ -302,13 +310,13 @@ static esp_err_t end_change(esp_err_t e, segap_cfg_result_t *res) {
 
 esp_err_t segap_cfg_put(const cJSON *doc, const char *base_rev, segap_by_t by, segap_cfg_result_t *res) {
     if (!begin_change(res)) return ESP_ERR_INVALID_STATE;
-    if (base_rev && strcmp(base_rev, store.rev)) return end_change(ESP_ERR_INVALID_VERSION, res);
+    if (base_rev && strcmp(base_rev, stored_rev())) return end_change(ESP_ERR_INVALID_VERSION, res);
     return end_change(store_doc(doc, by, res), res);
 }
 
 esp_err_t segap_cfg_edit(segap_cfg_edit_fn fn, void *arg, segap_by_t by, segap_cfg_result_t *res) {
     if (!begin_change(res)) return ESP_ERR_INVALID_STATE;
-    cJSON *doc = segap_cfg_get(NULL);
+    cJSON *doc = segap_cfg_stored(NULL);
     if (!doc) return end_change(ESP_ERR_NO_MEM, res);
     segap_why_t why = { 0 };
     esp_err_t e = fn(doc, arg, &why);
@@ -339,7 +347,11 @@ esp_err_t segap_cfg_select_profile(const char *id, segap_by_t by, segap_cfg_resu
 esp_err_t segap_cfg_enable_network(const char *group_id, bool on, segap_by_t by, segap_cfg_result_t *res) {
     // the server pushes the others' state itself; two sides switching each other's networks would never end. A newer version's
     // document keeps its networks on: several of them are right there
-    return segap_cfg_edit(edit_network, &(edit_t){ .id = group_id, .on = on, .alone = by != SEGAP_BY_SERVER && !segap_cfg_newer() }, by, res);
+    if (!lock) { memset(res, 0, sizeof *res); return ESP_ERR_INVALID_STATE; }
+    guard(true);
+    bool newer = cJSON_GetArraySize(store.next.doc ? store.next.later : store.later) > 0;
+    guard(false);
+    return segap_cfg_edit(edit_network, &(edit_t){ .id = group_id, .on = on, .alone = by != SEGAP_BY_SERVER && !newer }, by, res);
 }
 esp_err_t segap_cfg_set_wifi(const char *ssid, const char *password, segap_by_t by, segap_cfg_result_t *res) {
     return segap_cfg_edit(edit_wifi, &(edit_t){ .id = ssid, .password = password }, by, res);

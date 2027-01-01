@@ -34,7 +34,7 @@ static bool accepted(call_t *c, esp_err_t *e, bool ok) {
 // ---------------------------------------------------------------- the configuration
 
 static cJSON *config_and_rev(char rev[SEGAP_REV_SIZE]) {
-    cJSON *cfg = segap_cfg_get(rev), *o;
+    cJSON *cfg = segap_cfg_stored(rev), *o;
     if (!cfg) return NULL;
     o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "rev", rev);
@@ -53,7 +53,7 @@ static cJSON *config_get(call_t *c, esp_err_t *e) {
 static cJSON *changed(call_t *c, esp_err_t *e, segap_cfg_result_t *res, bool tell_applied) {
     if (*e == ESP_OK) {
         uint32_t wait = !res->changed ? 1000 : c->left_ms > 65000 ? 60000 : c->left_ms > 6000 ? c->left_ms - 5000 : 1000;
-        bool applied = segap_net_wait_applied(res->rev, wait);
+        bool applied = !res->later && segap_net_wait_applied(res->rev, wait);
         cJSON *o = config_and_rev(c->out->rev);
         if (!o) *e = segap_fail(&c->why, ESP_ERR_NO_MEM, "The configuration can't be read");
         else if (tell_applied) cJSON_AddBoolToObject(o, "applied", applied);
@@ -244,6 +244,11 @@ static cJSON *console(call_t *c, esp_err_t *e) {
     int ms;
     if (!accepted(c, e, ag_arg_text(c->r->args, "line", 600, &line, &c->why) && ag_arg_int(c->r->args, "timeoutMs", 1000, 30000, 10000, &ms, &c->why))) return NULL;
     bool dangerous = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(c->r->args, "dangerous"));
+    if (c->left_ms < (uint32_t)ms) ms = (int)c->left_ms;    // it has waited for its turn: the server won't wait longer for that
+    if (ms < 1000) {
+        *e = segap_fail(&c->why, ESP_ERR_TIMEOUT, "The board was busy with other requests");
+        return NULL;
+    }
     if (segap_remote_allowed()) *e = segap_console_run(line, dangerous, (uint32_t)ms, &out, &c->why);
     else *e = segap_fail(&c->why, ESP_ERR_NOT_ALLOWED, "Remote access for tests is switched off on the device's own setup page");
     if (*e != ESP_OK) return NULL;

@@ -110,7 +110,7 @@ static esp_err_t set_role(const char *serial, web_role_t role, segap_why_t *why)
     esp_err_t e = segap_usb_board(serial, &b);
     if (e != ESP_OK) return segap_fail(why, e, "The HaLow board was unplugged");
     web_role_t old = WEB_ROLE_IDLE;
-    cJSON *doc = segap_cfg_get(NULL);
+    cJSON *doc = segap_cfg_stored(NULL);
     web_doc_role(doc, serial, &old);
     web_doc_wipe(doc);
     cJSON_Delete(doc);

@@ -13,7 +13,7 @@
 #define START_S 120                 // for start_all()
 #define PLANNED_S 20                // a planned restart: its handlers ask the radio, which may be dead
 #define CHIP_START_MS 300000
-#define CHIP_MS 60000
+#define CHIP_MS 60000               // everything has started. Set by tick(): with two writers a feeding could stay locked out
 
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 static guard_watches_t watches;     // under `lock`
@@ -25,7 +25,7 @@ static int64_t now_s(void) { return esp_timer_get_time() / 1000000; }
 
 // ---------------------------------------------------------------- the chip's watchdog
 
-static void chip_feed(uint32_t ms) {        // ms: a new limit, 0 = the same
+static void chip_feed(uint32_t ms) {        // ms: a new limit, 0 = the same. Not from two tasks at once
     wdt_hal_context_t w = RWDT_HAL_CONTEXT_DEFAULT();
     wdt_hal_write_protect_disable(&w);
     if (ms) {
@@ -40,16 +40,26 @@ static void chip_feed(uint32_t ms) {        // ms: a new limit, 0 = the same
     wdt_hal_write_protect_enable(&w);
 }
 
+static void chip_stop(void) {
+    wdt_hal_context_t w = RWDT_HAL_CONTEXT_DEFAULT();
+    wdt_hal_write_protect_disable(&w);
+    wdt_hal_disable(&w);
+    wdt_hal_write_protect_enable(&w);
+}
+
 // ---------------------------------------------------------------- once a second
 
 static void tick(void *arg) {
-    chip_feed(0);
+    static bool runs;
+    bool before = runs;
+    runs = atomic_load(&started);
+    chip_feed(runs && !before ? CHIP_MS : 0);
     core_guard_second();
     int64_t now = now_s();
     uint32_t end;
     char why[96];
-    if ((end = atomic_load(&restart_end)) && now >= end) segap_restart_now("a planned restart did not come to its end");
-    if (!atomic_load(&started)) {
+    if ((end = atomic_load(&restart_end)) && now >= end) core_restart_now("a planned restart did not come to its end", GUARD_BY_WISH);
+    if (!runs) {
         if (now < atomic_load(&start_end)) return;
         char step[24];
         core_guard_doing(step);
@@ -68,19 +78,19 @@ static void tick(void *arg) {
 }
 
 esp_err_t core_supervisor_start(void) {
-    chip_feed(CHIP_START_MS);
     atomic_store(&start_end, (unsigned)now_s() + START_S);
     const esp_timer_create_args_t a = { .callback = tick, .name = "supervisor", .skip_unhandled_events = true };
     esp_err_t e = esp_timer_create(&a, &timer);
-    return e == ESP_OK ? esp_timer_start_periodic(timer, 1000000) : e;
+    if (e != ESP_OK) return e;
+    chip_feed(CHIP_START_MS);       // only with somebody who feeds it: else the board would restart for ever
+    e = esp_timer_start_periodic(timer, 1000000);
+    if (e != ESP_OK) chip_stop();
+    return e;
 }
 
 void core_supervisor_more(uint32_t seconds) { atomic_fetch_add(&start_end, seconds); }
 void core_supervisor_trial(uint32_t end_s) { atomic_store(&trial_end, end_s); }
-void core_supervisor_started(void) {
-    chip_feed(CHIP_MS);
-    atomic_store(&started, true);
-}
+void core_supervisor_started(void) { atomic_store(&started, true); }
 
 // ---------------------------------------------------------------- tasks
 
@@ -115,7 +125,7 @@ size_t core_supervisor_text(char *out, size_t size) {
     out[0] = 0;
     for (int i = 0; i < w.n && used < size; i++) {
         used += snprintf(out + used, size - used, "%s%s %llds", i ? ", " : "", w.w[i].name, (long long)(now - w.w[i].last));
-        if (w.w[i].busy > now && used < size) used += snprintf(out + used, size - used, " (busy)");
+        if (w.w[i].busy > now && used < size) used += snprintf(out + used, size - used, w.w[i].busy - now > 86400 ? " (idle)" : " (busy)");
     }
     return used;
 }
@@ -132,18 +142,20 @@ bool core_supervisor_test(const char *task) {
 
 // ---------------------------------------------------------------- restarts
 
-void segap_restart_now(const char *why) {
-    core_guard_note(why);
+void core_restart_now(const char *why, guard_by_t by) {
+    core_guard_note(why ? why : "", by);
     esp_rom_printf("\nrestart: %s\n", why ? why : "");
     segap_main_port_console();
     core_usb_reset();
     esp_restart_noos();
 }
+void segap_restart_now(const char *why) { core_restart_now(why, GUARD_BY_FAULT); }
 
 // Every planned restart, whoever asks for it: the handlers run in the caller's task and may wait for a dead radio for ever.
 void __real_esp_restart(void) __attribute__((noreturn));
 void __wrap_esp_restart(void) __attribute__((noreturn));
 void __wrap_esp_restart(void) {
+    core_guard_note(NULL, GUARD_BY_PLAN);   // should only the chip's watchdog end it, it still is no crash
     atomic_store(&restart_end, (unsigned)now_s() + PLANNED_S);
     __real_esp_restart();
 }

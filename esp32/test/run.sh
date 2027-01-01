@@ -29,8 +29,15 @@ t_config_power() {
     plain config_power "-DLFS_NO_DEBUG -DLFS_NO_WARN -DLFS_NO_ERROR" $C/segap/src/{config_rules,config_store,text}.[ch] "$M"/joltwallet__littlefs/src/littlefs/{lfs,lfs_util}.[ch]
 }
 t_core() { plain core "" $C/segap/src/{text,log_ring,line,fw_image,console_rules}.[ch]; }
-t_bootguard() { plain bootguard "" $C/segap/src/{guard_rules,text}.[ch]; }
+t_bootguard() { plain bootguard "-O1" $C/segap/src/{guard_rules,text}.[ch]; }
 t_update() { plain update "" $C/segap/src/{guard_rules,text}.[ch]; }
+t_reset() {         # flash.c is included by the test itself
+    local d=$OUT/reset S=$C/segap/src
+    rm -rf "$d"; mkdir -p "$d/src"
+    cp -r test/fake_nvs test/agent/shim $C/segap/include "$d/"
+    cp $S/{flash,text}.c $S/{core_int,guard_rules,text}.h "$J"/cJSON.[ch] test/test_reset.c "$d/src/" || return 1
+    (cd "$d" && gcc $F -Wno-unused-parameter -Wno-missing-field-initializers -include fake_nvs/fake_nvs.h -I fake_nvs -I shim -I include -I src src/{test_reset,text,cJSON}.c -lm -o t && timeout 60 ./t)
+}
 t_fw_slots() {      # with ESP-IDF's own functions, cut out of its sources
     local d=$OUT/fw_slots A=$IDF/components/app_update/esp_ota_ops.c B=$IDF/components/bootloader_support/src f
     rm -rf "$d"; mkdir -p "$d"
@@ -67,7 +74,7 @@ t_web_server() { IDF=$IDF/components sh test/test_web_server.sh; }
 t_agent() { bash test/agent/build.sh run "$J"; }
 t_lwip() { IDF=$IDF bash $C/segap_net/test_lwip/run.sh; }
 
-all="config config_power core bootguard update fw_slots net hosted_fix ncm console usb_dev usb_boards web web_server agent lwip"
+all="config config_power core bootguard update reset fw_slots net hosted_fix ncm console usb_dev usb_boards web web_server agent lwip"
 [ $# -gt 0 ] || set -- $all
 mkdir -p "$OUT"
 bad=

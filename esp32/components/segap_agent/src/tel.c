@@ -214,7 +214,7 @@ cJSON *tel_body(bool watched) {
     char rev[SEGAP_REV_SIZE] = "";
     segap_hotspot_t h;
     segap_uplink_t u[SEGAP_UPLINKS];
-    cJSON *cfg = segap_cfg_get(rev);
+    cJSON *cfg = segap_cfg_stored(rev);
     segap_net_hotspot(&h);
     size_t n = segap_net_uplinks(u, SEGAP_UPLINKS), current = 0;
     while (current < n && !u[current].current) current++;

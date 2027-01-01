@@ -279,7 +279,7 @@ static void tell_config(void) {
     char rev[SEGAP_REV_SIZE];
     segap_cfg_rev(rev);
     if (changing || !ses.welcomed || !rev[0] || !strcmp(rev, ses.known_rev)) return;
-    cJSON *cfg = segap_cfg_get(rev);
+    cJSON *cfg = segap_cfg_stored(rev);
     if (!cfg) return;
     cJSON *data = cJSON_CreateObject();
     cJSON_AddStringToObject(data, "rev", rev);

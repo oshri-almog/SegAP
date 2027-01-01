@@ -18,7 +18,7 @@
 static RTC_NOINIT_ATTR guard_rec_t rec;
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 static bool survived;                   // rec did
-static bool by_us;                      // the supervisor caused this start: rec.why
+static bool by_us, planned;             // the supervisor caused this start: rec.why; somebody wanted it
 static guard_reset_t reset;
 static uint8_t image[8];
 static segap_safe_t mode;
@@ -77,17 +77,18 @@ void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info) {
     __real_esp_panic_handler(info);
 }
 
-static void take_note(void) {           // into the record, whose version is still the one that crashed
+static void take_note(guard_rec_t *r) { // into the record, whose version is still the one that crashed
     if (note.magic == NOTE && note.sum == note_sum() && reset == GUARD_RESET_CRASH) {
-        strlcpy(rec.crash.task, note.task[0] ? note.task : "?", sizeof rec.crash.task);
-        strlcpy(rec.crash.version, rec.version, sizeof rec.crash.version);
+        strlcpy(r->crash.task, note.task[0] ? note.task : "?", sizeof r->crash.task);
+        strlcpy(r->crash.version, r->version, sizeof r->crash.version);
         note.text[sizeof note.text - 1] = 0;
-        if (note.text[0]) strlcpy(rec.crash.text, note.text, sizeof rec.crash.text);
-        else snprintf(rec.crash.text, sizeof rec.crash.text, "exception %lu at 0x%08lx", (unsigned long)note.cause, (unsigned long)note.value);
-        rec.crash.pc = note.pc;
-        rec.crash.ra = note.ra;
-        rec.crash.cause = note.cause;
-        rec.crash.value = note.value;
+        if (note.text[0]) strlcpy(r->crash.text, note.text, sizeof r->crash.text);
+        else snprintf(r->crash.text, sizeof r->crash.text, "exception %lu at 0x%08lx", (unsigned long)note.cause, (unsigned long)note.value);
+        r->crash.pc = note.pc;
+        r->crash.ra = note.ra;
+        r->crash.cause = note.cause;
+        r->crash.value = note.value;
+        guard_seal(r);
     }
     note.magic = 0;
 }
@@ -102,14 +103,8 @@ static guard_reset_t reset_kind(void) {
     }
 }
 
-// Judges the run before this one. Afterwards the board may be on its way to the other firmware.
-static void judge(void) {
-    if (guard_valid(&rec)) {
-        by_us = reset == GUARD_RESET_RESTART && rec.by_supervisor;
-        take_note();
-        guard_seal(&rec);
-    }
-    guard_start_t what = guard_start(&rec, image, segap_ident()->version, reset);
+// What the run before this one leads to. Afterwards the board may be on its way to the other firmware.
+static void act(guard_start_t what) {
     if (what == GUARD_BACK) {
         guard_rec_t before;
         memcpy(&before, &rec, sizeof rec);          // not by assignment: the checksum covers the gaps too
@@ -129,10 +124,18 @@ void core_guard_start(void) {
     reset = reset_kind();
     // After the power was off the memory holds anything; the few bits that a check might miss don't matter then
     survived = guard_valid(&rec) && esp_reset_reason() != ESP_RST_POWERON;
-    if (survived) { judge(); return; }
+    if (survived) {
+        by_us = reset != GUARD_RESET_OTHER && (rec.by == GUARD_BY_FAULT || rec.by == GUARD_BY_WISH);
+        planned = reset != GUARD_RESET_OTHER && rec.by == GUARD_BY_PLAN;
+        take_note(&rec);
+        act(guard_start(&rec, image, segap_ident()->version, reset));
+        return;
+    }
     // Until the copy can be read: a whole record, should the board not get that far
     memset(&rec, 0, sizeof rec);
     guard_start(&rec, image, segap_ident()->version, GUARD_RESET_OTHER);
+    rec.early = 1;
+    guard_seal(&rec);
 }
 
 static esp_err_t f_load(void *arg) {
@@ -169,18 +172,20 @@ static void save(void) {
 }
 
 void core_guard_flash(void) {
-    if (!survived) {
+    if (rec.early) {        // also one that survived: the board crashed before it got here
         guard_rec_t c;
         memset(&c, 0, sizeof c);
         if (segap_flash_run(f_load, &c) != ESP_OK) memset(&c, 0, sizeof c);
+        if (!survived && guard_valid(&c)) take_note(&c);
+        guard_start_t what = guard_merge(&c, &rec, image, segap_ident()->version, survived ? GUARD_RESET_OTHER : reset);
         take();
         memcpy(&rec, &c, sizeof rec);
         give();
-        judge();
+        act(what);
     }
     save();
     if (mode) segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "safe mode %d after %d bad starts: only what is needed to reach the board runs%s%s", mode, rec.bad,
-                        rec.way[0] ? ", and the way to the server: " : "", rec.way);
+                        !rec.way[0] ? "" : rec.no_way ? ", for now without the way to the server, which may be what crashes: " : ", and the way to the server: ", rec.way);
     if (rec.off[0]) segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "\"%s\" stays off: the board crashed three times with it", rec.off);
     if (by_us) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "the board restarted by itself: %s", rec.why);
 }
@@ -189,6 +194,7 @@ const char *segap_last_start(void) {
     static char text[120];
     if (by_us && !text[0]) snprintf(text, sizeof text, "by itself: %s", rec.why);
     if (by_us) return text;
+    if (planned) return "restart";      // also when only a watchdog could end it
     switch (esp_reset_reason()) {
     case ESP_RST_POWERON: return "power on";
     case ESP_RST_SW: return "restart";
@@ -246,10 +252,10 @@ void core_guard_confirmed(void) {
     atomic_fetch_or(&todo, GUARD_SAVE);
 }
 
-void core_guard_note(const char *why) {
+void core_guard_note(const char *why, guard_by_t by) {
     bool mine = portTRY_ENTER_CRITICAL_SAFE(&lock, TAKE_TICKS) == pdPASS;     // its owner may be what hangs
-    strlcpy(rec.why, why ? why : "", sizeof rec.why);
-    rec.by_supervisor = 1;
+    if (why) strlcpy(rec.why, why, sizeof rec.why);
+    rec.by = (uint8_t)by;
     guard_seal(&rec);
     if (mine) portEXIT_CRITICAL_SAFE(&lock);
 }
@@ -291,12 +297,16 @@ static bool our_fault(void) {
     return segap_net_radio(NULL, NULL) == SEGAP_RADIO_FAILED || (segap_usb_problem(&why) && !strncmp(why.text, "The USB port hangs", 18));
 }
 
+// Work that a restart would spoil
+static bool hands_off(const segap_agent_status_t *a) {
+    return core_update_busy() || segap_net_radio(NULL, NULL) == SEGAP_RADIO_UPDATING || a->state == SEGAP_AGENT_ENROLLING;
+}
+
 static void look(const segap_agent_status_t *a) {
     static guard_look_state_t state;
     segap_client_t c;
     guard_look_t in = { .enrolled = enrolled, .connected = core_connected(), .online = core_online(), .our_fault = our_fault(),
-        .hands_off = core_update_busy() || segap_net_radio(NULL, NULL) == SEGAP_RADIO_UPDATING || a->state == SEGAP_AGENT_ENROLLING,
-        .clients = (int)segap_net_clients(&c, 1) };
+        .hands_off = hands_off(a), .clients = (int)segap_net_clients(&c, 1) };
     take();
     guard_do_t what = guard_look(&rec, &state, &in);
     give();
@@ -310,7 +320,7 @@ static void look(const segap_agent_status_t *a) {
     segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "restart: %s", why);
     save();
     core_log_save();
-    segap_restart_now(why);
+    core_restart_now(why, GUARD_BY_WISH);
 }
 
 void core_guard_tick(void) {
@@ -322,11 +332,16 @@ void core_guard_tick(void) {
     bool on = segap_net_current(&u);
     set_text(uplink, sizeof uplink, on ? u.name : "");
     unsigned what = atomic_exchange(&todo, 0);
-    if (what & GUARD_LEAVE) {
-        segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "6 hours in safe mode: trying a normal start once");
-        core_guard_mode(0);
-        segap_restart("leaving safe mode", 1000);
-    } else if (what & GUARD_SAVE) save();
+    if (what & GUARD_SAVE) save();
+    // Both come again every second: a firmware on its way and a change on trial are finished first
+    if (what & (GUARD_LEAVE | GUARD_WAY) && !hands_off(&a) && !segap_cfg_trial_left()) {
+        bool leave = what & GUARD_LEAVE;
+        segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, leave ? "6 hours in safe mode: trying a normal start once"
+            : "nobody was reached for 30 minutes without the last way to the server: trying it again");
+        if (leave) core_guard_mode(0);
+        else { take(); guard_way_again(&rec); give(); save(); }
+        segap_restart(leave ? "leaving safe mode" : "trying the last way to the server again", 1000);
+    }
     // The network over which the server was reached for 10 minutes
     if (!core_connected() || !on || strcmp(u.name, "wifi") || a.since_s < GUARD_HEALTHY_S) noted_wifi = 0;
     else if (!noted_wifi) { noted_wifi = 1; segap_cfg_note_wifi(u.ssid); }
