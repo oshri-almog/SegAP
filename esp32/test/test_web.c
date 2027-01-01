@@ -16,6 +16,7 @@ static void test_json(void) {
     assert(!json_ok("{\"a\":\"abc\\u0000def\"}") && !json_ok("{\"a\":\"open}") && !json_ok("{") && !json_ok("{\"a\":\"x\\"));
     assert(!web_json_ok("{\"a\":\"b\0c\"}", 11, 4));
     assert(!web_json_ok("\"\\u000", 6, 4));     // cut within the escape
+    assert(json_ok(" {\"a\":[]} \r\n") && !json_ok("{} {}") && !json_ok("{},\"b\":{}") && !json_ok("}{") && !json_ok("{}]") && !json_ok("{}x"));   // nothing beside it
     char *deep = malloc(4096);
     memset(deep, '[', 4096);
     assert(!web_json_ok(deep, 4096, 4));
@@ -198,18 +199,18 @@ static void test_doc(void) {
     assert(!web_doc_role(d, "0E5EA1000003", &role) && !web_doc_role(d, "", &role) && web_doc_role(d, "0e5ea1000002", &role) && role == WEB_ROLE_GIVES);
     assert(!web_doc_set_role(d, "0E5EA1000003", WEB_ROLE_GIVES));
     cJSON *links = cJSON_GetObjectItem(d, "usbLinks");
-    assert(cJSON_GetArraySize(links) == 2 && has(cJSON_GetArrayItem(links, 0), "\"internetSource\":false") && has(cJSON_GetArrayItem(links, 1), "\"internetSource\":true"));
+    assert(cJSON_GetArraySize(links) == 2 && has(cJSON_GetArrayItem(links, 0), "\"internetSource\":true") && has(cJSON_GetArrayItem(links, 1), "\"internetSource\":true"));
     assert(has(cJSON_GetArrayItem(links, 1), "\"id\":\"u3\",\"name\":\"RC32 0003\"") && has(d, "\"uplinks\":[\"usb\",\"wifi\"]") && has(d, "\"other\":{\"x\":1}"));
-    assert(web_doc_role(d, "0E5EA1000002", &role) && role == WEB_ROLE_IDLE);
+    assert(web_doc_role(d, "0E5EA1000002", &role) && role == WEB_ROLE_GIVES);      // both of them
     // the other direction leaves the uplink alone; switched off it keeps its direction
     assert(!web_doc_set_role(d, "0e5ea1000002", WEB_ROLE_GETS) && has(cJSON_GetArrayItem(links, 0), "\"mode\":\"PHONE_ROUTER\"") && has(cJSON_GetArrayItem(links, 1), "\"internetSource\":true"));
     assert(web_doc_role(d, "0E5EA1000002", &role) && role == WEB_ROLE_GETS);
     assert(!web_doc_set_role(d, "0E5EA1000002", WEB_ROLE_OFF) && web_doc_role(d, "0E5EA1000002", &role) && role == WEB_ROLE_OFF && has(cJSON_GetArrayItem(links, 0), "PHONE_ROUTER"));
     assert(!web_doc_set_role(d, "0e5ea1000002", WEB_ROLE_GIVES) && cJSON_GetArraySize(links) == 2 && has(d, "\"uplinks\":[\"usb\",\"wifi\"]"));
-    assert(has(cJSON_GetArrayItem(links, 0), "\"mode\":\"RC32_ROUTER\"") && has(cJSON_GetArrayItem(links, 0), "\"enabled\":true") && has(cJSON_GetArrayItem(links, 1), "\"internetSource\":false"));
+    assert(has(cJSON_GetArrayItem(links, 0), "\"mode\":\"RC32_ROUTER\"") && has(cJSON_GetArrayItem(links, 0), "\"enabled\":true") && has(cJSON_GetArrayItem(links, 1), "\"internetSource\":true"));
     assert(web_doc_set_role(d, "0E5EA1000002", WEB_ROLE_IDLE) && web_doc_set_role(d, "0E5EA1000002", (web_role_t)99) && web_doc_role(d, "0E5EA1000002", &role) && role == WEB_ROLE_GIVES);
     cJSON *t2 = web_doc_settings(d);
-    assert(has(t2, "\"name\":\"One\",\"role\":\"gives\"") && has(t2, "\"name\":\"RC32 0003\",\"role\":\"idle\""));
+    assert(has(t2, "\"name\":\"One\",\"role\":\"gives\"") && has(t2, "\"name\":\"RC32 0003\",\"role\":\"gives\""));
     cJSON_Delete(t2);
     web_doc_wipe(d);
     assert(!has(d, "another") && !has(d, "secret") && !has(d, "192"));
@@ -234,8 +235,50 @@ static void test_doc(void) {
     web_doc_wipe(NULL);
 }
 
+static void test_networks(void) {
+    uint32_t ts = IP(100, 64, 0, 7), up = IP(192, 168, 20, 31);
+    assert(web_on_tailnet(IP(100, 101, 2, 3), ts, ts) && web_on_tailnet(IP(100, 127, 2, 3), ts, ts));
+    assert(!web_on_tailnet(IP(192, 168, 20, 9), ts, ts) && !web_on_tailnet(IP(100, 64, 0, 9), up, ts) && !web_on_tailnet(IP(100, 64, 0, 9), 0, 0));
+    assert(!web_on_tailnet(IP(100, 128, 0, 9), ts, ts) && !web_on_tailnet(IP(100, 63, 0, 9), ts, ts) && !web_on_tailnet(ts, ts, ts));
+    uint32_t gw = IP(10, 49, 128, 193), m26 = IP(255, 255, 255, 192);
+    assert(web_in_subnet(IP(10, 49, 128, 202), gw, m26) && !web_in_subnet(IP(10, 49, 128, 130), gw, m26) && !web_in_subnet(gw, gw, m26) && !web_in_subnet(0, gw, m26) && !web_in_subnet(gw + 1, 0, 0));
+}
+
+static void test_names(void) {
+    const char *good[] = { "wifi", "eth", "usbeth", "usbport", "usb", "usb:u1", "usb:My-link_2" }, *bad[] = { "", "ap", "usb:", "usb:a b", "usb:0123456789abcdefg", "WIFI", "halow:u1", "usb:u1/x" };
+    for (size_t i = 0; i < sizeof good / sizeof *good; i++) assert(web_uplink_ok(good[i]));
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) assert(!web_uplink_ok(bad[i]));
+    const char *files[] = { "logs/2027-01-01.log", "a/b", "config/17_x-0a.json" }, *no[] = { "", "/", "a", "a/", "/a", "a/b/c", "../a", "a/..", "a/.b", ".a/b", "a//b", "a\\b/c", "logs/a b", "logs/x\n" };
+    for (size_t i = 0; i < sizeof files / sizeof *files; i++) assert(web_file_ok(files[i]));
+    for (size_t i = 0; i < sizeof no / sizeof *no; i++) assert(!web_file_ok(no[i]));
+    assert(web_folder_ok("") && web_folder_ok("logs") && !web_folder_ok("..") && !web_folder_ok("a/b") && !web_folder_ok("a b"));
+    char t[] = "logs%2F2027+01%41", b1[] = "%", b2[] = "%4", b3[] = "%zz", b4[] = "a%00b", b5[] = "";
+    assert(web_url_decode(t) && !strcmp(t, "logs/2027 01A") && !web_url_decode(b1) && !web_url_decode(b2) && !web_url_decode(b3) && !web_url_decode(b4) && web_url_decode(b5));
+}
+
+static void test_gpx(void) {
+    char p[WEB_GPX_POINT];
+    assert(web_gpx_point("2027-01-01T10:20:30Z,12.3456789,-7.5,120.44,3.2,90,5,9\r", p));
+    assert(!strcmp(p, "<trkpt lat=\"12.3456789\" lon=\"-7.5000000\"><ele>120.4</ele><time>2027-01-01T10:20:30Z</time><sat>9</sat></trkpt>\n"));
+    assert(web_gpx_point("1798798830000,1,2", p) && strstr(p, "<time>2027-01-01T10:20:30Z</time>") && !strstr(p, "ele") && web_gpx_point("1798798830,1,2,,,,,", p) && strstr(p, "10:20:30Z"));
+    assert(web_gpx_point("2027-01-01 10:20:30,1,2", p) && strstr(p, "2027-01-01T10:20:30Z") && web_gpx_point(",1,2,nan", p) && !strstr(p, "time") && !strstr(p, "ele"));
+    const char *bad[] = { "", "time,lat,lon,alt", "1798798830,,2", "1798798830,1", "1798798830,91,2", "1798798830,1,181", "1798798830,nan,2", "1798798830,1,2x", "<x>,1,2", "2027-01-01T10:20:30<x>,1,2" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) if (web_gpx_point(bad[i], p)) { printf("taken: %s\n", bad[i]); abort(); }
+    assert(web_gpx_point("2027-01-01T10:20:30.123456789Z,-12.3456789,-179.1234567,-99999.9,1,1,1,99", p) && p[strlen(p) - 1] == '\n');     // the longest
+}
+
+static void test_doc_boards(void) {        // several boards, and networks on them
+    cJSON *d = cJSON_Parse("{\"groups\":[{\"id\":\"g1\",\"on\":[\"radio0\",\"wifi:u1\",\"halow:u1\",\"wifi:u2\",7]},{\"id\":\"g2\",\"on\":[\"halow:u1\"]},{\"id\":\"g3\"}],"
+        "\"usbLinks\":[{\"id\":\"u1\",\"serial\":\"0E5EA1000002\",\"mode\":\"PHONE_ROUTER\"},{\"id\":\"u2\",\"serial\":\"0E5EA1000003\",\"internetSource\":true}],"
+        "\"esp32\":{\"uplinks\":[\"wifi\",\"usb:u2\"]}}");
+    assert(!web_doc_set_role(d, "0E5EA1000002", WEB_ROLE_GIVES));
+    assert(has(d, "\"on\":[\"radio0\",\"wifi:u2\",7]") && has(d, "\"on\":[]") && has(d, "\"uplinks\":[\"usb:u1\",\"wifi\",\"usb:u2\"]"));
+    assert(!web_doc_set_role(d, "0E5EA1000002", WEB_ROLE_GIVES) && has(d, "\"uplinks\":[\"usb:u1\",\"wifi\",\"usb:u2\"]"));
+    cJSON_Delete(d);
+}
+
 int main(void) {
-    test_json(); test_host(); test_origin(); test_cookie(); test_hotspot(); test_password(); test_board_password(); test_target(); test_hash(); test_sessions(); test_limit(); test_doc();
+    test_json(); test_host(); test_origin(); test_cookie(); test_hotspot(); test_password(); test_board_password(); test_target(); test_networks(); test_names(); test_gpx(); test_hash(); test_sessions(); test_limit(); test_doc(); test_doc_boards();
     puts("web: all good");
     return 0;
 }

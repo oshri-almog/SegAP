@@ -19,7 +19,8 @@ cJSON *web_doc_group(const cJSON *doc);
 // Name, password and the board's address (its network becomes x.x.x.0/24, devices get .100 to .199); NULL = as it is. These
 // return a text for the user, or NULL when done.
 const char *web_doc_hotspot(cJSON *doc, const char *ssid, const char *password, const char *address);
-// Gives the board with this serial (as segap_usb gives it) a role: GIVES makes it the uplink "usb", and no other one.
+// Gives the board with this serial (as segap_usb gives it) a role: GIVES makes it an uplink beside the others, and takes its radios out of
+// the networks.
 const char *web_doc_set_role(cJSON *doc, const char *serial, web_role_t role);
 // Overwrites every text in the object with zeros, for requests with passwords in them.
 void web_doc_wipe(cJSON *j);

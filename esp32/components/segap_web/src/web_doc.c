@@ -141,16 +141,37 @@ static cJSON *new_link(const cJSON *doc, const char *serial) {
     return NULL;
 }
 
-// "usb" must be among the uplinks, else the link would carry nothing. First, as in a new board's configuration.
-static bool allow_usb(cJSON *doc) {
+// "usb" (every board) or "usb:<id>" must be among the uplinks, else the link would carry nothing. Put first, as in a new board's
+// configuration; as "usb:<id>" when the list names single boards.
+static bool allow_usb(cJSON *doc, const char *id) {
     cJSON *esp32 = cJSON_GetObjectItemCaseSensitive(doc, "esp32"), *x;
     const cJSON *order = cJSON_GetObjectItemCaseSensitive(esp32, "uplinks");
     if (!cJSON_IsArray(order)) return true;     // absent: all three
-    cJSON_ArrayForEach(x, order) if (cJSON_IsString(x) && !strcmp(x->valuestring, "usb")) return true;
-    cJSON *usb = cJSON_CreateString("usb"), *l = list(esp32, "uplinks");
+    char name[24];
+    bool single = false;
+    snprintf(name, sizeof name, "usb:%.16s", id);
+    cJSON_ArrayForEach(x, order) {
+        if (!cJSON_IsString(x)) continue;
+        if (!strcmp(x->valuestring, "usb") || !strcmp(x->valuestring, name)) return true;
+        if (!strncmp(x->valuestring, "usb:", 4)) single = true;
+    }
+    cJSON *usb = cJSON_CreateString(single ? name : "usb"), *l = list(esp32, "uplinks");
     if (usb && (l->child ? cJSON_InsertItemInArray(l, 0, usb) : cJSON_AddItemToArray(l, usb))) return true;
     cJSON_Delete(usb);
     return false;
+}
+
+// "wifi:<id>" and "halow:<id>" out of every network's radios
+static void free_radios(cJSON *doc, const char *id) {
+    cJSON *g, *x, *next;
+    cJSON_ArrayForEach(g, cJSON_GetObjectItemCaseSensitive(doc, "groups")) {
+        cJSON *on = cJSON_GetObjectItemCaseSensitive(g, "on");
+        for (x = cJSON_IsArray(on) ? on->child : NULL; x; x = next) {
+            next = x->next;
+            const char *t = cJSON_IsString(x) ? strchr(x->valuestring, ':') : NULL;
+            if (t && !strcmp(t + 1, id)) cJSON_Delete(cJSON_DetachItemViaPointer(on, x));
+        }
+    }
 }
 
 const char *web_doc_set_role(cJSON *doc, const char *serial, web_role_t role) {
@@ -165,10 +186,8 @@ const char *web_doc_set_role(cJSON *doc, const char *serial, web_role_t role) {
         cJSON_AddItemToArray(links, mine);
     }
     if (role == WEB_ROLE_GIVES) {
-        cJSON_ArrayForEach(u, links) {
-            if (u != mine && flag(u, "internetSource", false) && !put(u, "internetSource", cJSON_CreateFalse())) return NO_MEMORY;
-        }
-        if (!allow_usb(doc)) return NO_MEMORY;
+        free_radios(doc, text(mine, "id"));
+        if (!allow_usb(doc, text(mine, "id"))) return NO_MEMORY;
     }
     // Switched off, it keeps its direction
     if (role != WEB_ROLE_OFF && !put(mine, "mode", cJSON_CreateString(role == WEB_ROLE_GETS ? GETS : GIVES))) return NO_MEMORY;

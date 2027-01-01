@@ -1,4 +1,4 @@
-// The web server's handlers (web.c, web_api.c, web_jobs.c) against a pretended board and web server: who gets in, what is refused,
+// The web server's handlers (all of segap_web/src) against a pretended board and web server: who gets in, what is refused,
 // what is passed on. test/web_stub holds the ESP-IDF headers. On Linux, with mbedTLS's sources from ESP-IDF:
 //   sh test/test_web_server.sh
 #include <assert.h>
@@ -63,10 +63,11 @@ typedef struct {
     const char *head[8][2];
     const char *body; size_t len, at; int lost_after;   // lost_after: the connection breaks there, -1 = never
     char status[40], type[60], out[70000];
-    char set[16][2][600]; int sets, sent, completed, closed;
+    char set[16][2][600]; int sets, sent, detached, completed, closed;
 } fake_t;
 static fake_t f;
 static uint32_t peer, own;
+static bool crowd;              // several answers at once: only how many
 static httpd_uri_t uris[24]; static int uri_count;
 static esp_err_t (*err_fn[2])(httpd_req_t *, httpd_err_code_t);
 
@@ -128,18 +129,31 @@ esp_err_t httpd_resp_set_status(httpd_req_t *r, const char *s) { (void)r; strcpy
 esp_err_t httpd_resp_set_type(httpd_req_t *r, const char *t) { (void)r; strcpy(f.type, t); return ESP_OK; }
 esp_err_t httpd_resp_set_hdr(httpd_req_t *r, const char *k, const char *v) {
     (void)r;
+    if (crowd) return ESP_OK;
     assert(f.sets < 12 && !f.sent);
     strcpy(f.set[f.sets][0], k); strcpy(f.set[f.sets++][1], v);
     return ESP_OK;
 }
 esp_err_t httpd_resp_send(httpd_req_t *r, const char *buf, ssize_t len) {
     (void)r;
+    if (crowd) { __atomic_add_fetch(&f.sent, 1, __ATOMIC_SEQ_CST); return ESP_OK; }
     assert(!f.sent && len >= 0 && (size_t)len < sizeof f.out);      // exactly one answer
     memcpy(f.out, buf, (size_t)len); f.out[len] = 0;
     f.sent = 1;
     return ESP_OK;
 }
-esp_err_t httpd_req_async_handler_begin(httpd_req_t *r, httpd_req_t **out) { *out = malloc(sizeof *r); memcpy(*out, r, sizeof *r); return ESP_OK; }
+static size_t chunks; static int chunk_breaks = -1;    // the browser goes away after that many pieces
+esp_err_t httpd_resp_send_chunk(httpd_req_t *r, const char *buf, ssize_t len) {
+    (void)r;
+    assert(!f.sent);
+    if (!len) { f.out[chunks] = 0; f.sent = 1; return ESP_OK; }
+    if (!chunk_breaks--) return ESP_FAIL;
+    assert(chunks + (size_t)len < sizeof f.out);
+    memcpy(f.out + chunks, buf, (size_t)len);
+    chunks += (size_t)len;
+    return ESP_OK;
+}
+esp_err_t httpd_req_async_handler_begin(httpd_req_t *r, httpd_req_t **out) { f.detached = 1; *out = malloc(sizeof *r); memcpy(*out, r, sizeof *r); return ESP_OK; }
 esp_err_t httpd_req_async_handler_complete(httpd_req_t *r) { free(r); __atomic_store_n(&f.completed, 1, __ATOMIC_SEQ_CST); return ESP_OK; }
 esp_err_t httpd_sess_trigger_close(httpd_handle_t h, int fd) { (void)h; assert(fd == 5); f.closed = 1; return ESP_OK; }
 int stub_fcntl(int fd, int what, int arg) { (void)what; (void)arg; return fd == 40 || fd == 50 ? 0 : -1; }
@@ -176,7 +190,7 @@ void segap_log(esp_log_level_t l, const char *tag, const char *fmt, ...) {
 char *segap_log_read(const char *kind, int lines) { snprintf(last, sizeof last, "%s %d", kind, lines); return strdup("one line\n"); }
 const segap_ident_t *segap_ident(void) { static const segap_ident_t i = { .product = "p4", .hostname = "p4-0001" }; return &i; }
 const char *segap_err_code(esp_err_t e) {
-    return e == ESP_ERR_INVALID_ARG ? "invalid" : e == ESP_ERR_INVALID_STATE ? "busy" : e == ESP_ERR_NOT_FOUND || e == ESP_ERR_NO_MEM ? "unavailable" : e == ESP_ERR_TIMEOUT ? "timeout" : "failed";
+    return e == ESP_ERR_INVALID_ARG ? "invalid" : e == ESP_ERR_INVALID_STATE ? "busy" : e == ESP_ERR_NOT_FOUND || e == ESP_ERR_NO_MEM ? "unavailable" : e == ESP_ERR_TIMEOUT ? "timeout" : e == ESP_ERR_NOT_ALLOWED ? "forbidden" : e == ESP_ERR_INVALID_VERSION ? "conflict" : "failed";
 }
 esp_err_t segap_fail(segap_why_t *w, esp_err_t e, const char *fmt, ...) {
     if (!w) return e;
@@ -191,9 +205,30 @@ esp_err_t segap_secret_get(const char *n, char *buf, size_t size) {
     return ESP_OK;
 }
 esp_err_t segap_secret_set(const char *n, const char *v) { assert(!strcmp(n, "web.pass")); if (secret_error) return secret_error; strcpy(stored, v); return ESP_OK; }
+static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+static bool remote = true;
+static segap_crash_t crash;
+static char dump[50000];
+static esp_err_t crash_error;
+esp_err_t segap_remote_allow(bool on) { remote = on; return ESP_OK; }
+bool segap_crash(segap_crash_t *out) { *out = crash; return crash.task[0]; }
+esp_err_t segap_crash_read(uint32_t at, void *buf, size_t *n) {
+    if (*n > crash.size - at) *n = crash.size - at;
+    memcpy(buf, dump + at, *n);
+    return at > 20000 ? crash_error : ESP_OK;
+}
+esp_err_t segap_crash_erase(void) { memset(&crash, 0, sizeof crash); return ESP_OK; }
+esp_err_t segap_console_run(const char *line, bool dangerous, uint32_t ms, char **out, segap_why_t *why) {
+    assert(ms == 10000);
+    snprintf(last, sizeof last, "%s|%d", line, dangerous);
+    if (!strcmp(line, "wait")) { pthread_mutex_lock(&gate); pthread_mutex_unlock(&gate); }
+    if (!strcmp(line, "hotspot")) return segap_fail(why, ESP_ERR_NOT_ALLOWED, "This command works only on the device's own USB console");
+    *out = strdup("two \"lines\"\nof it\n");
+    return ESP_OK;
+}
 void segap_restart(const char *why, uint32_t ms) { (void)why; assert(ms >= 500); restarts++; }
 void segap_factory_reset(void) { resets++; }
-cJSON *segap_status_json(void) { return cJSON_Parse("{\"product\":\"p4\"}"); }
+cJSON *segap_status_json(void) { return cJSON_Parse("{\"product\":\"p4\",\"uplinks\":[{\"name\":\"wifi\",\"pinned\":false},{\"name\":\"usb:u1\",\"pinned\":true}]}"); }
 esp_err_t segap_confirm_update(void) { kept++; return ESP_OK; }
 void segap_net_hotspot(segap_hotspot_t *h) { *h = (segap_hotspot_t){ .state = ap, .ssid = "SegAP-0001" }; h->ip.addr = ip("192.168.4.1"); h->mask.addr = ip("255.255.255.0"); }
 esp_err_t segap_net_scan(segap_ap_t *out, size_t *n, segap_why_t *w) {
@@ -203,7 +238,7 @@ esp_err_t segap_net_scan(segap_ap_t *out, size_t *n, segap_why_t *w) {
     *n = 40;            // more than fit
     return ESP_OK;
 }
-void segap_ts_status(segap_ts_status_t *s) { *s = (segap_ts_status_t){ .name = "p4-0001.example.ts.net", .hostname = "p4-0001" }; }
+void segap_ts_status(segap_ts_status_t *s) { *s = (segap_ts_status_t){ .name = "p4-0001.example.ts.net", .hostname = "p4-0001" }; s->ip.addr = ip("100.64.0.7"); }
 void segap_ts_reset(void) { ts_resets++; }
 void segap_agent_forget(void) { forgot++; }
 esp_err_t segap_agent_enroll(const char *server, const char *code, segap_why_t *w) {
@@ -212,8 +247,9 @@ esp_err_t segap_agent_enroll(const char *server, const char *code, segap_why_t *
 }
 void segap_usb_watch(uint32_t s) { (void)s; }
 esp_err_t segap_usb_board(const char *serial, segap_usb_board_t *b) {
-    if (strcmp(serial, "0E5EA1000002")) return ESP_ERR_NOT_FOUND;
-    *b = (segap_usb_board_t){ .mode = "off", .state = SEGAP_BOARD_CONSOLE };
+    if (strcasecmp(serial, "0E5EA1000002")) return ESP_ERR_NOT_FOUND;
+    serial = "0E5EA1000002";
+    *b = (segap_usb_board_t){ .mode = "off", .state = SEGAP_BOARD_CONSOLE, .owns = { "usb", "wifi" } };
     strcpy(b->serial, serial);
     return ESP_OK;
 }
@@ -235,7 +271,7 @@ esp_err_t segap_usb_enable_network(const char *s, segap_why_t *w) { (void)s; (vo
 esp_err_t segap_usb_login_set(const char *s, const char *u, const char *p, segap_why_t *w) { (void)w; snprintf(last, sizeof last, "%s|%s|%s", s, u, p); return ESP_OK; }
 cJSON *segap_cfg_get(char rev[SEGAP_REV_SIZE]) { if (rev) strcpy(rev, "abc"); return cJSON_Duplicate(config, true); }
 esp_err_t segap_cfg_edit(segap_cfg_edit_fn fn, void *arg, segap_by_t by, segap_cfg_result_t *res) {
-    assert(by == SEGAP_BY_PAGE);
+    assert(by == SEGAP_BY_PAGE_TRIAL);
     segap_why_t w = { 0 };
     cJSON *copy = cJSON_Duplicate(config, true);
     esp_err_t e = fn(copy, arg, &w);
@@ -245,7 +281,7 @@ esp_err_t segap_cfg_edit(segap_cfg_edit_fn fn, void *arg, segap_by_t by, segap_c
     return ESP_OK;
 }
 esp_err_t segap_cfg_set_wifi(const char *ssid, const char *pass, segap_by_t by, segap_cfg_result_t *res) {
-    assert(by == SEGAP_BY_PAGE);
+    assert(by == SEGAP_BY_PAGE_TRIAL);
     snprintf(last, sizeof last, "%s|%s", ssid, pass ? pass : "-");
     if (pass && strlen(pass) == 3) {
         res->problems = cJSON_CreateStringArray((const char *[]){ "first text", "second text" }, 2);
@@ -265,6 +301,140 @@ esp_err_t segap_update_end(const char *sha, segap_why_t *w) { (void)w; assert(up
 void segap_update_abort(void) { updating = false; aborted = true; }
 void segap_update_status(segap_update_status_t *s) { *s = (segap_update_status_t){ .version = "0.2.0-1" }; }
 
+// ---- 0.3
+static uint32_t trial; static segap_by_t trial_by; static esp_err_t put_error, keep_error; static int undone, looks, card_mounts;
+void segap_cfg_mask(cJSON *doc) {
+    cJSON *g;
+    cJSON_ArrayForEach(g, cJSON_GetObjectItem(doc, "groups")) cJSON_ReplaceItemInObject(g, "password", cJSON_CreateString(SEGAP_MASK));
+    cJSON_ArrayForEach(g, cJSON_GetObjectItem(cJSON_GetObjectItem(doc, "esp32"), "wifi")) cJSON_ReplaceItemInObject(g, "password", cJSON_CreateString(SEGAP_MASK));
+}
+uint32_t segap_cfg_trial_left(void) { return trial; }
+segap_by_t segap_cfg_trial_by(void) { return trial_by; }
+esp_err_t segap_cfg_keep(void) { return keep_error; }
+void segap_cfg_undo(const char *why) { assert(why[0]); undone++; }
+esp_err_t segap_cfg_put(const cJSON *doc, const char *base, segap_by_t by, segap_cfg_result_t *res) {
+    assert(by == SEGAP_BY_PAGE_TRIAL && cJSON_IsObject(doc));
+    snprintf(last, sizeof last, "%s|%d", base, cJSON_GetArraySize(cJSON_GetObjectItem(doc, "long")));
+    if (put_error == ESP_ERR_INVALID_ARG) res->problems = cJSON_CreateStringArray((const char *[]){ "one", "two" }, 2);
+    if (put_error) return put_error;
+    strcpy(res->rev, "new"); res->changed = true; trial = 300; trial_by = by;
+    return ESP_OK;
+}
+esp_err_t segap_cfg_select_profile(const char *id, segap_by_t by, segap_cfg_result_t *res) {
+    assert(by == SEGAP_BY_PAGE_TRIAL); snprintf(last, sizeof last, "%s", id); strcpy(res->rev, "def"); return ESP_OK;
+}
+esp_err_t segap_cfg_enable_network(const char *id, bool on, segap_by_t by, segap_cfg_result_t *res) {
+    assert(by == SEGAP_BY_PAGE_TRIAL); snprintf(last, sizeof last, "%s|%d", id, on); strcpy(res->rev, "def"); return ESP_OK;
+}
+esp_err_t segap_net_hotspot_set(bool on, uint32_t ms, segap_why_t *w) { (void)ms; ap = on ? SEGAP_AP_RUNNING : SEGAP_AP_STOPPED; return on && trial == 7 ? segap_fail(w, ESP_FAIL, "No radio") : ESP_OK; }
+esp_err_t segap_net_uplink_use(const char *n, segap_why_t *w) { snprintf(last, sizeof last, "%s", n); return !strcmp(n, "eth") ? segap_fail(w, ESP_ERR_INVALID_STATE, "Ethernet isn't up") : ESP_OK; }
+size_t segap_net_channels(bool band5, uint8_t *out, size_t max) { assert(max >= 2); out[0] = band5 ? 36 : 1; out[1] = band5 ? 149 : 2; return 2; }
+esp_err_t segap_net_survey(bool band5, segap_channel_t *out, size_t *n, segap_why_t *w) {
+    if (band5) return segap_fail(w, ESP_ERR_NOT_SUPPORTED, "The own radio has 2.4 GHz only");
+    out[0] = (segap_channel_t){ 1, 4, -40, false }; out[1] = (segap_channel_t){ 6, 0, 0, true }; *n = 2;
+    return ESP_OK;
+}
+static void put_ip(esp_ip4_addr_t *a, const char *t) { a->addr = ip(t); }
+size_t segap_net_segments(segap_segment_t *s, size_t max) {
+    assert(max == SEGAP_SEGS);
+    s[0] = (segap_segment_t){ .on = "radio0", .net_id = "g1", .up = true, .channel = 1 }; put_ip(&s[0].ip, "192.168.4.1"); put_ip(&s[0].mask, "255.255.255.0");
+    s[1] = (segap_segment_t){ .on = "wifi:u2", .net_id = "g1", .up = true, .channel = 3 }; put_ip(&s[1].ip, "10.49.128.193"); put_ip(&s[1].mask, "255.255.255.192");
+    s[2] = (segap_segment_t){ .on = "eth", .net_id = "g2" }; put_ip(&s[2].ip, "192.168.20.1"); put_ip(&s[2].mask, "255.255.255.0");    // down: an uplink has these addresses
+    return 3;
+}
+size_t segap_net_uplinks(segap_uplink_t *u, size_t max) {
+    assert(max == SEGAP_UPLINKS);
+    u[0] = (segap_uplink_t){ .name = "wifi", .state = SEGAP_UP_STANDBY, .up = true }; u[1] = (segap_uplink_t){ .name = "usb:u1", .state = SEGAP_UP_ACTIVE, .current = true };
+    return 2;
+}
+size_t segap_net_clients(segap_client_t *c, size_t max) {
+    assert(max == SEGAP_CLIENTS);
+    c[0] = (segap_client_t){ .mac = { 14, 94, 161, 0, 0, 17 }, .hostname = "<b>\"phone", .on = "radio0", .net_id = "g1", .rssi = -51, .rx = 5000000000ull }; put_ip(&c[0].ip, "192.168.4.100");
+    c[1] = (segap_client_t){ .on = "eth", .net_id = "g2" }; put_ip(&c[1].ip, "192.168.20.5");
+    return 2;
+}
+size_t segap_net_ports(segap_port_t *p, size_t max) { assert(max == 3); p[0] = (segap_port_t){ .name = "eth", .role = SEGAP_ROLE_LAN, .up = true }; p[1] = (segap_port_t){ .name = "usbeth" }; return 2; }
+static uint32_t pings;
+void segap_net_watch_pings(uint32_t s) { pings = s; }
+bool segap_net_rtt(esp_ip4_addr_t a, uint16_t *ms, uint8_t *loss) { *ms = 3; *loss = a.addr == ip("192.168.7.1") ? 100 : 0; return a.addr != ip("192.168.20.5"); }
+static bool no_plan;
+segap_plan_t *segap_plan_get(void) {
+    if (no_plan) return NULL;
+    segap_plan_t *p = calloc(1, sizeof *p);
+    p->n_net = 2; strcpy(p->net[0].id, "g1"); strcpy(p->net[0].name, "Home"); strcpy(p->net[1].id, "g2"); strcpy(p->net[1].name, "Empty");
+    p->n_seg = 2; strcpy(p->seg[0].name, "radio0"); p->seg[0].first = true; put_ip(&p->seg[0].ip, "192.168.4.1"); strcpy(p->seg[1].name, "wifi:u2"); put_ip(&p->seg[1].ip, "10.49.128.193");
+    p->n_link = 2; p->link[0].enabled = p->link[0].router = p->link[0].source = p->link[1].enabled = true;
+    return p;
+}
+void segap_plan_free(segap_plan_t *p) { free(p); }
+int segap_plan_link_by_serial(const segap_plan_t *p, const char *serial) { (void)p; return !strcmp(serial, "0E5EA1000001") ? 0 : !strcmp(serial, "0E5EA1000002") ? 1 : -1; }
+size_t segap_usb_boards(segap_usb_board_t *b, size_t max) {
+    assert(max == SEGAP_USB_BOARDS);
+    b[0] = (segap_usb_board_t){ .serial = "0E5EA1000001", .link_id = "u1", .name = "XIAO", .state = SEGAP_BOARD_READY, .halow = "sta", .halow_up = true, .halow_rssi = -60 }; put_ip(&b[0].ip, "192.168.7.1");
+    b[1] = (segap_usb_board_t){ .serial = "0E5EA1000002", .link_id = "u2", .name = "RC32 \"A\"", .state = SEGAP_BOARD_READY };
+    b[2] = (segap_usb_board_t){ .serial = "0E5EA1000003", .state = SEGAP_BOARD_ERROR, .error = "wrong RC32 password" };
+    return 3;
+}
+esp_netif_t *segap_usb_netif(const char *serial) { return serial[11] == '3' ? NULL : (esp_netif_t *)1; }
+int esp_netif_get_mac(esp_netif_t *n, uint8_t mac[6]) { (void)n; memcpy(mac, "\x0e\x5e\xa1\0\0\x31", 6); return ESP_OK; }
+static const char *lists[2];
+char *segap_usb_board_text(const char *serial, segap_board_json_t what, size_t *n, uint32_t *age) {
+    const char *t = what == SEGAP_BOARD_STATUS ? "{}" : serial[11] < '3' ? lists[serial[11] - '1'] : NULL;
+    if (age) *age = 2400;
+    if (n && t) *n = strlen(t);
+    return t ? strdup(t) : NULL;
+}
+void segap_agent_status(segap_agent_status_t *a) { *a = (segap_agent_status_t){ .device_name = "My P4" }; }
+cJSON *segap_gps_status(void) { return cJSON_Parse("{\"state\":\"fix\",\"sats\":9}"); }
+char *segap_gps_raw(void) { return strdup("$GPGGA,1\r\n$GPRMC,2\n"); }
+void segap_gps_look(void) { looks++; }
+void segap_eth_look(void) { looks++; }
+bool segap_main_port_computer(void) { return true; }
+static int reads, asked_login, tried_again, set_calls; static segap_change_t usb_change; static esp_err_t set_error;
+esp_err_t segap_usb_login_read(const char *s, segap_why_t *w) { (void)s; reads++; return login_refused ? segap_fail(w, ESP_ERR_TIMEOUT, "The board doesn't answer on its console") : ESP_OK; }
+esp_err_t segap_usb_login_ask(const char *s) { assert(!strcmp(s, "0E5EA1000002")); asked_login++; return ESP_OK; }
+void segap_usb_try_again(const char *s) { tried_again += s ? 1 : 100; }
+cJSON *segap_usb_config_get(const char *s, char rev[17], esp_err_t *e, segap_why_t *w) {
+    (void)s;
+    if (login_refused) { *e = segap_fail(w, ESP_ERR_NOT_ALLOWED, "No working login"); return NULL; }
+    strcpy(rev, "0011223344556677"); *e = ESP_OK;
+    return cJSON_Parse("{\"sys\":{\"hostname\":\"rc32-a\"}}");
+}
+esp_err_t segap_usb_config_set(const char *s, const cJSON *c, const char *rev, segap_why_t *w) {
+    char *t = cJSON_PrintUnformatted(c);
+    snprintf(last, sizeof last, "%s|%s|%s", s, rev, t);
+    free(t); set_calls++;
+    return set_error ? segap_fail(w, set_error, "usb comes from the configuration") : ESP_OK;
+}
+segap_change_t segap_usb_config_state(const char *s, segap_why_t *w) { (void)s; if (usb_change == SEGAP_CHANGE_UNDONE) strcpy(w->text, "It had no internet"); return usb_change; }
+static esp_err_t ask_error; static int questions;
+esp_err_t segap_usb_ask(const char *s, segap_ask_t what, const char *arg, cJSON **answer, segap_why_t *w) {
+    questions++;
+    snprintf(last, sizeof last, "%s|%d|%s", s, what, arg ? arg : "-");
+    if (ask_error) return segap_fail(w, ask_error, "The board has no HaLow client");
+    *answer = what == SEGAP_ASK_RESTART ? NULL : cJSON_Parse("{\"from\":\"the board\"}");
+    return ESP_OK;
+}
+static char track[40000]; static esp_err_t card_error;
+void segap_store_mount(void) { card_mounts++; }
+esp_err_t segap_store_eject(segap_why_t *w) { return card_error ? segap_fail(w, card_error, "There is no card") : ESP_OK; }
+esp_err_t segap_store_format(segap_why_t *w) { (void)w; strcpy(last, "format"); return ESP_OK; }
+esp_err_t segap_store_delete(const char *p, segap_why_t *w) { (void)w; snprintf(last, sizeof last, "%s", p); return ESP_OK; }
+cJSON *segap_store_list(const char *dir, int from, int max, segap_why_t *w) {
+    snprintf(last, sizeof last, "%s|%d|%d", dir, from, max);
+    if (card_error) { segap_fail(w, card_error, "There is no card"); return NULL; }
+    cJSON *l = cJSON_CreateArray();
+    for (int i = 0; i < (from ? 3 : max); i++) { cJSON *x = cJSON_CreateObject(); cJSON_AddNumberToObject(x, "size", i); cJSON_AddItemToArray(l, x); }
+    return l;
+}
+esp_err_t segap_store_read(const char *p, size_t at, void *buf, size_t *n, segap_why_t *w) {
+    if (card_error || strstr(p, "missing")) return segap_fail(w, card_error ? card_error : ESP_ERR_NOT_FOUND, "There is no such file");
+    size_t all = strlen(track);
+    if (*n > all - at) *n = all - at;
+    memcpy(buf, track + at, *n);
+    return ESP_OK;
+}
+
 // ---------------------------------------------------------------- asking
 
 static char cookie[200] = "";
@@ -276,6 +446,7 @@ static int ask_raw(int method, const char *uri, const char *body, size_t len) {
     httpd_req_t r = { .handle = &f, .method = method };
     int n = 0;
     memset(&f, 0, sizeof f);
+    chunks = 0;
     f.lost_after = lost;
     assert(strlen(uri) <= 512);
     strcpy((char *)r.uri, uri);
@@ -308,6 +479,17 @@ static int ask(int method, const char *call, const char *body) {
     if (s >= 400) assert(strstr(f.out, "\"error\":{\"code\":\"") && strstr(f.out, "\"message\":\""));
     return s;
 }
+static void wait_done(void);
+// A call whose answer comes later
+static int ask_later(int method, const char *call, const char *body) {
+    int s = ask(method, call, body);
+    if (!f.detached) return s;
+    wait_done();
+    return atoi(f.status);
+}
+#define PUT(call, body) ask(HTTP_PUT, call, body)
+#define LGET(call) ask_later(HTTP_GET, call, NULL)
+#define LPOST(call, body) ask_later(HTTP_POST, call, body)
 #define GET(call) ask(HTTP_GET, call, NULL)
 #define POST(call, body) ask(HTTP_POST, call, body)
 static bool says(const char *part) { return strstr(f.out, part) != NULL; }
@@ -372,7 +554,7 @@ static void test_bodies(void) {
 
 static void test_calls(void) {
     assert(GET("settings") == 200 && says("\"rev\":\"abc\"") && !says("hotspot-pass") && !says("wifi-secret") && says("Office"));
-    assert(POST("hotspot", "{\"ssid\":\"New\",\"address\":\"10.1.2.1\"}") == 200 && says("\"rev\":\"def\",\"changed\":true"));
+    assert(POST("hotspot", "{\"ssid\":\"New\",\"address\":\"10.1.2.1\"}") == 200 && says("\"rev\":\"def\",\"changed\":true,\"trialS\":0"));
     assert(GET("settings") == 200 && says("\"ssid\":\"New\",\"gateway\":\"10.1.2.1\"") && POST("hotspot", "{}") == 400 && POST("hotspot", "{\"address\":\"nonsense\"}") == 400 && says("192.168.4.1"));
     assert(POST("wifi", "{\"ssid\":\"Net\",\"password\":\"\"}") == 200 && !strcmp(last, "Net|"));
     assert(POST("wifi", "{\"ssid\":\"Net\",\"password\":\"abc\"}") == 400 && says("\"message\":\"first text\"") && says("\"problems\":[\"first text\",\"second text\"]"));
@@ -431,15 +613,184 @@ static void test_boards(void) {
     assert(says("done") && new_logins == 2);
 }
 
+static void test_config(void) {
+    assert(GET("config") == 200 && says("\"rev\":\"abc\",\"config\":{") && says(SEGAP_MASK) && !says("hotspot-pass") && !says("wifi-secret"));
+    trial = 0;
+    assert(PUT("config", "{\"baseRev\":\"abc\",\"config\":{\"a\":1}}") == 200 && says("\"rev\":\"new\",\"changed\":true,\"trialS\":300") && !strcmp(last, "abc|0"));
+    const char *bad[] = { "{}", "{\"config\":{}}", "{\"baseRev\":\"abc\"}", "{\"baseRev\":\"abc\",\"config\":[]}", "{\"baseRev\":\"\",\"config\":{}}", "x" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) assert(PUT("config", bad[i]) == 400);
+    char *big = malloc(70000), *p = big + sprintf(big, "{\"baseRev\":\"abc\",\"config\":{\"long\":[1");
+    while (p - big < 65000) p += sprintf(p, ",{\"n\":1}");
+    strcpy(p, "]}}");
+    assert(PUT("config", big) == 200 && atoi(strchr(last, '|') + 1) > 7000);        // much more than other requests may have
+    assert(POST("profile", big) == 413);
+    memset(p, ' ', 3000); p[3000] = 0;
+    assert(PUT("config", big) == 413);
+    free(big);
+    with = NULL; assert(PUT("config", "{\"baseRev\":\"abc\",\"config\":{}}") == 403); with = "segap";
+    put_error = ESP_ERR_INVALID_ARG; assert(PUT("config", "{\"baseRev\":\"abc\",\"config\":{}}") == 400 && says("\"message\":\"one\"") && says("[\"one\",\"two\"]"));
+    put_error = ESP_ERR_INVALID_VERSION; assert(PUT("config", "{\"baseRev\":\"old\",\"config\":{}}") == 409 && says("conflict") && says("changed meanwhile"));
+    put_error = ESP_ERR_INVALID_STATE; trial = 77; trial_by = SEGAP_BY_SERVER;
+    assert(PUT("config", "{\"baseRev\":\"abc\",\"config\":{}}") == 409 && says("The management server is changing the settings: try again in 77 s"));
+    trial_by = SEGAP_BY_PAGE_TRIAL; assert(PUT("config", "{\"baseRev\":\"abc\",\"config\":{}}") == 409 && !says("server"));
+    put_error = 0;
+    keep_error = ESP_ERR_INVALID_STATE; assert(POST("settings/keep", "") == 409 && says("busy")); keep_error = 0;
+    assert(POST("settings/keep", "") == 200 && POST("settings/revert", "") == 200 && undone == 1);
+    assert(POST("profile", "{\"id\":\"p2\"}") == 200 && !strcmp(last, "p2") && says("trialS") && POST("profile", "{}") == 400);
+    assert(POST("network", "{\"id\":\"g1\",\"on\":false}") == 200 && !strcmp(last, "g1|0") && POST("network", "{\"id\":\"g1\",\"on\":1}") == 400);
+    assert(LPOST("hotspot/state", "{\"on\":false}") == 200 && says("STOPPED") && LPOST("hotspot/state", "{\"on\":true}") == 200 && says("RUNNING") && POST("hotspot/state", "{}") == 400);
+    trial = 7; assert(LPOST("hotspot/state", "{\"on\":true}") == 500 && says("No radio")); trial = 0;
+}
+
+static void test_network_password(void) {
+    #define ASK "{\"id\":\"g1\",\"pagePassword\":\"long enough\"}"
+    assert(POST("network/password", ASK) == 200 && !strcmp(f.out, "{\"password\":\"hotspot-pass\"}"));
+    from("10.49.128.200", "192.168.4.1"); assert(POST("network/password", ASK) == 200);         // a device on a HaLow board's radio
+    from("100.101.2.3", "100.64.0.7"); assert(POST("network/password", ASK) == 200);           // over Tailscale
+    from("192.168.20.9", "192.168.20.31"); assert(POST("network/password", ASK) == 403 && says("own networks or over Tailscale") && !says("hotspot-pass"));    // an uplink; a port with the same addresses is down
+    from("192.168.20.9", "100.64.0.7"); assert(POST("network/password", ASK) == 403);
+    from("192.168.4.100", "192.168.4.1");
+    assert(POST("network/password", "{\"id\":\"g1\",\"pagePassword\":\"wrong one\"}") == 401 && says("wrong_password") && POST("network/password", "{\"id\":\"g1\"}") == 401);
+    assert(POST("network/password", "{\"id\":\"g9\",\"pagePassword\":\"long enough\"}") == 404 && POST("network/password", "{}") == 400);
+}
+
+static void test_uplinks(void) {
+    assert(GET("uplinks") == 200 && says("{\"pinned\":\"usb:u1\",\"uplinks\":[{\"name\":\"wifi\""));
+    assert(POST("uplink/use", "{\"name\":\"usb:u1\"}") == 200 && !strcmp(last, "usb:u1") && POST("uplink/use", "{\"name\":\"auto\"}") == 200 && !strcmp(last, "auto"));
+    assert(POST("uplink/use", "{\"name\":\"eth\"}") == 409 && says("isn't up") && POST("uplink/use", "{\"name\":\"radio0\"}") == 400 && POST("uplink/use", "{}") == 400);
+    assert(GET("channels") == 200 && says("\"channels\":[1,2],\"survey\":{\"state\":\"idle\",\"channels\":[]}") && GET("channels?band=5g") == 200 && says("[36,149]") && GET("channels?band=6g") == 400);
+    assert(POST("channels/survey", "{}") == 400 && POST("channels/survey", "{\"band\":\"2g\"}") == 202); job_done("channels?band=2g");
+    assert(says("\"done\"") && says("{\"channel\":1,\"networks\":4,\"strongest\":-40,\"best\":false},{\"channel\":6,\"networks\":0,\"strongest\":null,\"best\":true}"));
+    assert(POST("channels/survey", "{\"band\":\"5g\"}") == 202); job_done("channels?band=5g"); assert(says("failed") && says("2.4 GHz only"));
+}
+
+static void test_map(void) {
+    lists[0] = " {\"devices\":[{\"host\":\"a}\"}]}"; lists[1] = "{\"cut\":[";
+    assert(GET("map?watch=1") == 200 && pings == 20);
+    cJSON *m = cJSON_Parse(f.out);
+    assert(m && says("\"me\":{\"name\":\"My P4\",\"ip\":\"192.168.4.1\"") && says("\"gps\":{\"state\":\"fix\",\"sats\":9}") && says("\"ifs\":[[\"wifi\",\"apsta\",true],[\"eth\",\"lan\",true]]"));
+    assert(says("\"uplink\":\"usb:u1\",\"networks\":[{\"id\":\"g1\",\"name\":\"Home\",\"gateway\":\"192.168.4.1\",\"on\":[\"radio0\",\"wifi:u2\"]},{\"id\":\"g2\",\"name\":\"Empty\",\"gateway\":null,\"on\":[]}]"));
+    assert(says("\"mac\":\"0e:5e:a1:00:00:11\"") && says("\"band\":\"2g\",\"rttMs\":3,\"loss\":0,\"ageS\":0") && says("\"rx\":5000000000") && says("\"rssi\":null,\"band\":null,\"rttMs\":null,\"loss\":null"));
+    const cJSON *b = cJSON_GetObjectItem(m, "boards"), *first = cJSON_GetArrayItem(b, 0), *second = cJSON_GetArrayItem(b, 1), *third = cJSON_GetArrayItem(b, 2);
+    assert(cJSON_GetArraySize(b) == 3 && cJSON_GetObjectItem(cJSON_GetObjectItem(first, "clients"), "devices") && cJSON_IsNull(cJSON_GetObjectItem(second, "clients")) && cJSON_IsNull(cJSON_GetObjectItem(third, "clients")));
+    assert(!strcmp(field(first, "role"), "wan") && !strcmp(field(first, "uplink"), "active") && cJSON_IsNull(cJSON_GetObjectItem(first, "rttMs")) && !strcmp(field(first, "ownMac"), "0e:5e:a1:00:00:31"));
+    assert(!strcmp(field(second, "role"), "lan") && cJSON_IsNull(cJSON_GetObjectItem(second, "uplink")) && says("\"on\":[{\"on\":\"wifi:u2\",\"net\":\"g1\",\"channel\":3,\"up\":true}]"));
+    assert(!strcmp(field(third, "role"), "off") && cJSON_IsNull(cJSON_GetObjectItem(third, "linkId")) && cJSON_IsNull(cJSON_GetObjectItem(third, "ownMac")));
+    cJSON_Delete(m);
+    lists[0] = "{},\"me\":{}"; lists[1] = "[]"; no_plan = true; pings = 0;         // breaks out of its place; no object; no plan yet
+    assert(GET("map") == 200 && !pings && (m = cJSON_Parse(f.out)) && says("\"networks\":[]"));
+    cJSON_ArrayForEach(b, cJSON_GetObjectItem(m, "boards")) assert(cJSON_IsNull(cJSON_GetObjectItem(b, "clients")) && cJSON_IsNull(cJSON_GetObjectItem(b, "clientsAgeS")));
+    cJSON_Delete(m);
+    no_plan = false;
+    chunk_breaks = 3; GET("map"); assert(!f.sent); chunk_breaks = -1;
+}
+
+static void test_board_settings(void) {
+    #define S "serial=0e5ea1000002"
+    login_refused = false;
+    assert(LGET("board/config?" S) == 200 && says("{\"rev\":\"0011223344556677\",\"config\":{\"sys\":{\"hostname\":\"rc32-a\"}},\"owns\":[\"usb\",\"wifi\"]}"));
+    assert(GET("board/config") == 400 && GET("board/config?serial=0E5EA1000009") == 503);
+    login_refused = true; assert(LGET("board/config?" S) == 403 && says("No working login")); login_refused = false;
+    assert(GET("board/config/state?" S) == 200 && says("{\"state\":\"none\",\"message\":\"\"}"));
+    assert(POST("board/config", SERIAL ",\"ifRev\":\"1\"}") == 400 && POST("board/config", SERIAL ",\"ifRev\":\"1\",\"changes\":{}}") == 400 && POST("board/config", SERIAL ",\"changes\":{\"a\":1}}") == 400 && !set_calls);
+    assert(POST("board/config", SERIAL ",\"ifRev\":\"11\",\"changes\":{\"wan\":{\"ifs\":{\"sta\":{\"dns\":[\"1.1.1.1\"]}}}}}") == 202);
+    job_done("board/config/state?" S);
+    assert(set_calls == 1 && !strcmp(last, "0E5EA1000002|11|{\"wan\":{\"ifs\":{\"sta\":{\"dns\":[\"1.1.1.1\"]}}}}"));
+    usb_change = SEGAP_CHANGE_UNDONE; assert(GET("board/config/state?" S) == 200 && says("\"undone\",\"message\":\"It had no internet\""));
+    set_error = ESP_ERR_INVALID_ARG; usb_change = SEGAP_CHANGE_DONE;
+    assert(POST("board/config", SERIAL ",\"ifRev\":\"11\",\"changes\":{\"usb\":{\"mode\":\"x\"}}}") == 202); job_done("board/config/state?" S);
+    assert(says("failed") && says("comes from the configuration")); set_error = 0;
+
+    assert(POST("board/clear", SERIAL "}") == 200 && asked_login == 1 && POST("board/clear", "{}") == 400);
+    assert(POST("board/try-again", SERIAL "}") == 200 && tried_again == 1 && POST("board/try-again", "{}") == 200 && tried_again == 101);
+    assert(POST("board/login-read", SERIAL "}") == 202); job_done("board/job"); assert(says("done") && reads == 1);
+    login_refused = true; assert(POST("board/login-read", SERIAL "}") == 202); job_done("board/job"); assert(says("failed") && says("console")); login_refused = false;
+
+    questions = 0;
+    assert(POST("board/halow-scan", SERIAL "}") == 202 && says("running"));
+    int n = 0, st;
+    while ((st = POST("board/halow-scan", SERIAL "}")) == 202) { assert(n++ < 3000); usleep(1000); }
+    assert(st == 200 && says("the board") && questions == 1);
+    assert(POST("board/halow-scan", SERIAL "}") == 202 && questions <= 2);          // handed out once
+    later(61); usleep(20000); assert(POST("board/halow-scan", SERIAL "}") != 500);
+    ask_error = ESP_ERR_NOT_SUPPORTED;
+    for (n = 0; (st = GET("board/halow-channels?" S "&region=US")) == 202; n++) { assert(n < 3000); usleep(1000); }
+    assert(says("no HaLow client") && !strcmp(last, "0E5EA1000002|1|US") && st >= 500); ask_error = 0;
+    assert(GET("board/halow-channels?" S "&region=us") == 400 && GET("board/halow-channels?" S "&region=USA") == 400);
+
+    assert(LPOST("board/restart", SERIAL "}") == 200 && !strcmp(f.out, "{}") && !strcmp(last, "0E5EA1000002|2|-"));
+    assert(LGET("board/firmware?" S) == 200 && !strcmp(last, "0E5EA1000002|3|-") && says("the board"));
+    assert(LPOST("board/firmware", SERIAL ",\"do\":\"check\"}") == 200 && !strcmp(last, "0E5EA1000002|4|-"));
+    assert(LPOST("board/firmware", SERIAL ",\"do\":\"install\",\"version\":\"1.11.0\",\"ask\":0}") == 200 && !strcmp(last, "0E5EA1000002|5|1.11.0"));
+    assert(POST("board/firmware", SERIAL "}") == 400 && POST("board/restart", "{\"serial\":\"0E5EA1000009\"}") == 503);
+    assert(POST("usb/console-computer", "") == 200 && says("{\"computer\":true}"));
+}
+
+static void test_card(void) {
+    assert(GET("gps/raw") == 200 && says("{\"lines\":[\"$GPGGA,1\",\"$GPRMC,2\"]}") && POST("gps/look", "") == 200 && POST("ethernet/look", "") == 200 && looks == 2 && POST("card/mount", "") == 200 && card_mounts == 1);
+    assert(LGET("card/files?dir=logs") == 200 && !strcmp(last, "logs|0|101") && says("\"more\":true") && says("\"size\":99}") && !says("\"size\":100"));
+    assert(LGET("card/files?dir=logs&from=100") == 200 && !strcmp(last, "logs|100|101") && says("\"more\":false") && LGET("card/files") == 200 && !strncmp(last, "|0", 2));
+    assert(GET("card/files?dir=..") == 400 && GET("card/files?dir=a%2Fb") == 400 && GET("card/files?from=-1") == 400);
+    for (char *p = track; p - track < 39000; ) p += sprintf(p, "2027-01-01T10:20:30Z,12.5,-7.25,100,3,90,5,9\n");
+    strcat(track, "2027-01-01T10:20:31Z,12.5,-7.25");              // without a line end
+    assert(LGET("card/file?path=track%2F2027-01-01.csv") == 200 && !strcmp(f.out, track) && !strncmp(f.type, "text/csv", 8) && strstr(answer_head("Content-Disposition"), "\"2027-01-01.csv\"") && !f.closed);
+    track[2300] = 0;
+    strcat(track, "\n2027-01-01T10:20:31Z,12.5,-7.25");
+    assert(LGET("card/file?path=track/2027-01-01.csv&as=gpx") == 200 && !strncmp(f.out, "<?xml", 5) && strstr(f.out, "10:20:31Z</time></trkpt>\n</trkseg></trk></gpx>\n") && strstr(answer_head("Content-Disposition"), "\"2027-01-01.gpx\""));
+    assert(GET("card/file?path=logs/a.log&as=gpx") == 400 && GET("card/file?path=track/a.csv&as=pdf") == 400 && GET("card/file?path=../config.a") == 400 && GET("card/file?path=logs/..") == 400 && GET("card/file") == 400);
+    assert(LGET("card/file?path=logs/missing.log") == 503 && says("no such file") && !f.closed);
+    chunk_breaks = 0; LGET("card/file?path=logs/a.log"); assert(!f.sent && f.closed); chunk_breaks = -1;
+    assert(LPOST("card/delete", "{\"path\":\"logs/a.log\"}") == 200 && !strcmp(last, "logs/a.log") && POST("card/delete", "{\"path\":\"/etc\"}") == 400 && POST("card/delete", "{}") == 400);
+    assert(POST("card/format", "{}") == 400 && POST("card/format", "{\"confirm\":true}") == 400 && LPOST("card/format", "{\"confirm\":\"format\"}") == 200 && !strcmp(last, "format"));
+    assert(LPOST("card/eject", "") == 200); card_error = ESP_ERR_NOT_FOUND;
+    assert(LPOST("card/eject", "") == 503 && says("no card") && LGET("card/files?dir=logs") == 503 && says("no card")); card_error = 0;
+}
+
+static void test_crowd(void) {          // four may wait for their answer, a fifth is told so
+    pthread_mutex_lock(&gate);
+    crowd = true;
+    for (int i = 0; i < 4; i++) { assert(POST("console", "{\"line\":\"wait\"}") == 0); usleep(2000); }
+    crowd = false;
+    assert(POST("console", "{\"line\":\"wait\"}") == 409 && says("busy") && GET("status") == 200);       // the page goes on meanwhile
+    crowd = true; f.sent = 0;
+    pthread_mutex_unlock(&gate);
+    for (int i = 0; __atomic_load_n(&f.sent, __ATOMIC_SEQ_CST) < 4; i++) { assert(i < 3000); usleep(1000); }
+    usleep(5000);
+    crowd = false;
+    assert(LPOST("console", "{\"line\":\"status\"}") == 200);
+}
+
 static void test_diagnostics(void) {
     assert(GET("diagnostics") == 200 && says("\"internal\":{\"free\":") && says("\"task\":\"sg_net\"") && says("\"lastStart\":\"restart\"") && says("2.13.1") && says("\"used\":2,\"most\":32"));
     assert(GET("ping") == 200 && says("idle") && POST("ping", "{}") == 400 && POST("ping", "{\"target\":\"a b\"}") == 400 && POST("ping", "{\"target\":\"1.1.1.1\",\"uplink\":\"ap\"}") == 400);
     assert(POST("ping", "{\"target\":\"1.1.1.1\"}") == 202); job_done("ping");
     assert(says("done") && says("\"sent\":4,\"received\":3,\"avgMs\":12.3"));
-    assert(POST("ping", "{\"target\":\"1.1.1.1\",\"uplink\":\"usb\"}") == 202); job_done("ping");
+    assert(POST("ping", "{\"target\":\"1.1.1.1\",\"uplink\":\"usb:u1\"}") == 202); job_done("ping");
     assert(says("\"received\":0}"));
     assert(POST("ping", "{\"target\":\"nowhere.example\"}") == 202); job_done("ping");
     assert(says("failed") && says("There is no nowhere.example"));
+}
+
+static void test_remote(void) {
+    assert(LPOST("console", "{\"line\":\"status\"}") == 200 && says("\"output\":\"two \\\"lines\\\"\\nof it\\n\"") && !strcmp(last, "status|0"));
+    assert(LPOST("console", "{\"line\":\"restart\",\"dangerous\":true}") == 200 && !strcmp(last, "restart|1"));
+    assert(LPOST("console", "{\"line\":\"hotspot\"}") == 403 && says("only on the device's own"));
+    assert(POST("console", "{}") == 400 && POST("console", "{\"line\":\"\"}") == 400 && POST("console", "{\"line\":5}") == 400 && GET("console") == 405);
+    assert(GET("crash") == 404 && POST("remote", "{}") == 400 && POST("remote", "{\"on\":1}") == 400 && remote && POST("remote", "{\"on\":false}") == 200 && !remote);
+    crash = (segap_crash_t){ .task = "sg_usb", .version = "0.2.1-901", .sha = "0123456789abcdef", .size = 0 };
+    assert(GET("crash") == 404);                    // only what the panic handler noted down
+    crash.size = sizeof dump;
+    for (size_t i = 0; i < sizeof dump; i++) dump[i] = (char)(i * 13 >> 4);
+    chunks = 0;
+    assert(GET("crash") == 200 && chunks == sizeof dump && !memcmp(f.out, dump, chunks) && strstr(answer_head("Content-Disposition"), "crash-0.2.1-901-01234567.bin"));
+    crash_error = ESP_FAIL; chunks = 0;             // broken off: no end, so the browser doesn't take it for whole
+    GET("crash");
+    assert(!f.sent);
+    crash_error = 0;
+    char keep[200]; strcpy(keep, cookie); cookie[0] = 0;
+    assert(GET("crash") == 401 && POST("console", "{\"line\":\"status\"}") == 401 && POST("remote", "{\"on\":true}") == 401 && !remote && POST("crash/erase", "") == 401 && crash.size);
+    strcpy(cookie, keep);
+    assert(POST("crash/erase", "") == 200 && !crash.size);
 }
 
 static void test_upload(void) {
@@ -524,7 +875,8 @@ int main(void) {
     config = cJSON_Parse("{\"ssid\":\"SegAP-0001\",\"groups\":[{\"id\":\"g1\",\"password\":\"hotspot-pass\",\"gateway\":\"192.168.4.1\"}],\"esp32\":{\"uplinks\":[\"wifi\"],\"wifi\":[{\"ssid\":\"Office\",\"password\":\"wifi-secret\"}]}}");
     assert(segap_web_register(&(httpd_uri_t){ .uri = "/mine/*", .method = HTTP_GET, .handler = hello, .user_ctx = "mine" }, true) == ESP_OK);
     assert(!segap_httpd() && segap_web_start() == ESP_OK && segap_httpd() && uri_count == 2);
-    test_setup(); test_bodies(); test_calls(); test_jobs(); test_boards(); test_diagnostics(); test_upload(); test_pages(); test_login();
+    test_setup(); test_bodies(); test_calls(); test_jobs(); test_boards(); test_config(); test_network_password(); test_uplinks(); test_map(); test_board_settings(); test_card(); test_crowd();
+    test_diagnostics(); test_remote(); test_upload(); test_pages(); test_login();
     const char *secrets[] = { "long enough", "even better", "hotspot-pass", "wifi-secret", "CODE-SECRET", "board-secret", "usb-secret", "taken over", "segap://" };
     for (size_t i = 0; i < sizeof secrets / sizeof *secrets; i++) assert(!strstr(logged, secrets[i]));
     puts("web server: all good");
