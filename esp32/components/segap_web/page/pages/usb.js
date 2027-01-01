@@ -19,7 +19,7 @@ const air = b => { const h = b.halow || {}; return h.mode && h.mode !== "off" ? 
 // ---- the main port
 function mainPort(root) {
   const state = el("ul"), use = at(c, "esp32.usbPort.use") || "console", net = use === "network", is = roleOf(c, "usbport");
-  draws.push(s => redraw(state, [s.usbPort, s.ports], () => { const [kind, text] = PORT[word(s.usbPort?.state)] || ["", "Console and flashing"]; return [item(s.usbPort?.why ? "bad" : kind, text, s.usbPort?.why || ""), net && portState(s, "usbport")]; }));
+  draws.push(s => redraw(state, [s.usbPort, s.ports], () => { const [kind, text] = PORT[word(s.usbPort?.state)] || ["", "Console and flashing"]; return [item(s.usbPort?.why && !["waiting", "asleep"].includes(word(s.usbPort.state)) ? "bad" : kind, text, s.usbPort?.why || ""), net && portState(s, "usbport")]; }));
   const f = fields("", c), choice = el("select", {}, [["boards", "HaLow board"], ["lan", "LAN: give the connected device internet"], ["wan", "WAN: get internet from the connected device"], ["console", "Console and flashing only"]]
     .map(([v, t]) => el("option", { value: v, textContent: t, selected: v === (net && is !== "off" ? is : net ? "console" : use) })));
   const nets = el("select", {}, el("option", { value: "", textContent: "Choose a network", disabled: true, selected: !netOn(c, "usbport") }), c.groups.map(g => el("option", { value: g.id, textContent: g.name, selected: netOn(c, "usbport")?.id === g.id })));

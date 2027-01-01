@@ -3,10 +3,12 @@
 #include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "gps_int.h"
 
 #define PORT UART_NUM_1             // 0 is the console on some boards
+#define FREE_MIN 40960              // internal memory: below this no new driver starts
 #define STORM 60000                 // edges: more than a receiver sends in the time. A clock on that pin would keep the processor busy
 
 typedef struct { int8_t pin; volatile uint32_t edges, last, min_us; } slot_t;
@@ -107,6 +109,10 @@ bool gps_hw_open(int8_t rx, uint32_t baud) {
                         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT };
     gps_hw_close();
     if (uart_is_driver_installed(PORT)) { segap_fail(&problem, ESP_OK, "Another part of this firmware uses UART 1, which the receiver needs"); return false; }
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) < FREE_MIN) {
+        segap_fail(&problem, ESP_OK, "Not enough free memory for the GPS receiver: switch off something else, then press Look again");
+        return false;
+    }
     esp_err_t e = uart_driver_install(PORT, 2048, 0, 0, NULL, 0);
     open_now = e == ESP_OK;
     if (e == ESP_OK) e = uart_param_config(PORT, &c);

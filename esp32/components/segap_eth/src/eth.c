@@ -12,6 +12,7 @@
 
 #define SEARCH_MS 30000     // a module that isn't there is looked for again: its power may come later
 #define NEVER INT64_MAX
+#define FREE_MIN 40960      // internal memory: below this no new driver starts
 
 static TaskHandle_t task;
 static SemaphoreHandle_t first;     // the first attempt is over
@@ -282,7 +283,11 @@ static int64_t work(uint32_t bits) {
     if (running) look_after(bits, ms());
     if (!running && ms() >= due) {
         if (!silent && !due) show(SEGAP_ETH_LOOKING, "", NULL);
-        if (want.kind == ETH_PHY) try_phy();
+        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) < FREE_MIN) {
+            due = ms() + SEARCH_MS;
+            silent = false;
+            no_module("Not enough free memory for Ethernet: switch off something else. It is tried again every 30 seconds");
+        } else if (want.kind == ETH_PHY) try_phy();
         else try_module();
         lost = false;
     }

@@ -32,6 +32,10 @@ enum { eSetBits };
 #define pdMS_TO_TICKS(x) ((TickType_t)(x))
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
+#define MALLOC_CAP_INTERNAL 4
+#define MALLOC_CAP_DMA 8
+extern size_t fake_free;
+#define heap_caps_get_free_size(caps) fake_free
 #define xSemaphoreCreateBinary() ((SemaphoreHandle_t)1)
 #define xSemaphoreGive(s) (void)(s)
 #define xSemaphoreTake(s, t) (void)(s)

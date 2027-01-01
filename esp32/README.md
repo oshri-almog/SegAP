@@ -1,7 +1,7 @@
 # SegAP for ESP32-P4
 
-Gives an ESP32-P4 board its connections: internet over a HaLow board on USB, Wi-Fi or Ethernet with failover, a hotspot, Tailscale,
-a setup page, firmware updates, and management by the SegAP management server. Use it as
+Gives an ESP32-P4 board its connections: internet over HaLow boards on USB, Wi-Fi, Ethernet or a USB adapter with failover, a hotspot, networks
+on the HaLow boards and on its ports, Tailscale, a setup page, its position, firmware updates, and management by the SegAP management server. Use it as
 
 - a **finished firmware** (`apps/segap`) for a board that does nothing else, or
 - **components** in a project of your own, with ESP-IDF ([examples/sensor](examples/sensor)) or as an Arduino sketch
@@ -21,7 +21,11 @@ The setup page's API: [components/segap_web/API.md](components/segap_web/API.md)
 | `segap_net` | up to ten uplinks, checked through themselves (away from a dead one after about 15 s, back after a minute), hotspot, ports as WAN or LAN, forwarding and address translation, DNS, clock |
 | `segap_radio` | the radio (ESP32-C6, C5 or C61): which chip it is, version and update of its firmware |
 | `segap_usb` | USB host: HaLow boards on a hub and on both ports (network, console), USB Ethernet adapters (RTL8152/8153/8156, AX88179A, AX88772D, other CDC-ECM and CDC-NCM ones) |
-| `segap_ts` | Tailscale, on top of `microlink` and `wireguard_lwip` (third party, patches in `microlink/README.segap.md`) |
+| `segap_eth` | Ethernet: the board's own PHY, or a module on the header over SPI (W5500, W6100, CH390, DM9051, KSZ8851SNL). [Wiring, texts](components/segap_eth/README.md) |
+| `segap_usbport` | the main USB-C port: console, one more HaLow board, or a network adapter for a computer, phone or router. [Jobs, rescue, flashing](components/segap_usbport/README.md) |
+| `segap_gps` | a GPS receiver on the header, and which position counts: its own, a HaLow board's or the typed one. [Wiring, filter](components/segap_gps/GPS.md) |
+| `segap_store` | the SD card: logs, traffic, track, copies of the settings. [Folders, states](components/segap_store/CARD.md) |
+| `segap_ts` | Tailscale with shared networks as routes, on top of `microlink` and `wireguard_lwip` (third party, patches in `microlink/README.segap.md`) |
 | `segap_agent` | enrollment, connection to the management server, its requests |
 | `segap_web` | web server and setup page |
 
@@ -71,6 +75,8 @@ bash tools/release.sh firebeetle2-p4-rev1 <folder> 0.2.1-901
 ## Flash
 
 1. Connect the board's USB socket for flashing to the PC. Close every program that has its serial port open.
+   When that socket has another job (`esp32.usbPort.use`): with `boards` plug the PC in and press RST; with `network` `flash.sh` asks for the console by
+   itself, and the board comes back on another port. Or the console's command `flash` first, or hold BOOT and press RST.
 2. From Git Bash: `./flash.sh segap <port> <MAC>`, for example `./flash.sh segap COM7 0e:5e:a1:00:00:01`. It writes the boot
    loader, the partition table, the OTA data and the firmware, and only to the board with that MAC.
    `./flash.sh segap <port> <MAC> erase` clears the whole flash first: settings, login and the stored radio firmware are gone.
@@ -104,6 +110,18 @@ On a phone the pages **Status**, **Map**, **Networks** and **USB** stand at the 
 
 Page **Logs**, **Memory** shows the free memory, the reserves of the tasks' stacks and the open connections; **Ping** there tries an address
 through any uplink. Both work only while you look, so they cost no speed.
+
+What the board could do and doesn't is in the card **Not switched on** of the page **Status**. All of it is off until you switch it on, and is tried out
+like every other change:
+
+| | Page | You need |
+|---|---|---|
+| Ethernet, as WAN or LAN | **Ethernet** | a module on header P2: SCLK 20, MOSI 21, MISO 22, CS 23, INT 51, 3V3, GND, RST to 3V3. Wires under 10 cm |
+| A USB Ethernet adapter | **Ethernet** | an adapter with CDC-NCM or CDC-ECM on the hub or the high-speed port |
+| The main USB port for a HaLow board, or as a network adapter for a computer | **USB** | for a HaLow board an OTG adapter that supplies 5 V. The device restarts once |
+| A GPS receiver | **Location (GPS)** | NMEA: its TX to GPIO32, its RX to GPIO33, 3V3, GND. HaLow boards' positions are used without it |
+| The SD card | **SD card** | FAT32, or any card and the button **Format** |
+| A network or HaLow board for the whole tailnet | **Networks**, **USB**: *Share with tailnet* | somebody approves it once in Tailscale's admin console: Machines, this device, Edit route settings |
 
 The same on the console: `wifi "My network" "my password"`, `enroll <link>` or `enroll <server> <code>`, `status`, `log`. `help` lists all.
 
@@ -228,7 +246,9 @@ Before another ESP-Hosted is taken (now 2.13.1) run `test/run.sh radio`: it comp
   - both examples
 - **PlatformIO** itself was not run with `examples/arduino`.
 - **All of 0.3**: written and tested on a PC, nothing of it has run on a board yet. Among it: several HaLow boards behind a hub, USB Ethernet
-  adapters, networks on HaLow boards, up to ten uplinks, our own forwarding in place of lwIP's translation, 5 GHz. The setup page was tried in Edge
+  adapters, networks on HaLow boards, up to ten uplinks, our own forwarding in place of lwIP's translation, 5 GHz; Ethernet modules and the boards' own
+  PHYs as ports, the main USB port as a HaLow port and as a network adapter, a GPS receiver (only with sentences made by hand), the SD card, and
+  MicroLink as subnet router. The setup page was tried in Edge
   against a pretended device, not in Firefox, Safari or on a phone.
 - A radio with an ESP32-C5 (5 GHz) or C61: no such board was there.
 - **Boards** other than the FireBeetle 2, chips from v3.0 on.
@@ -252,6 +272,10 @@ Known limits:
   pings older than 15 s aren't shown. `node test/map/show.js out.html` writes a page with made-up data for looking at it.
 - With `gps.share` off a HaLow unit's own position can still reach the server when the server asks that unit itself.
 - A new password for an RC32 that is set on the setup page isn't told to the server, only that it was changed.
+- SD card: exFAT cards must be formatted first. Files on it aren't encrypted, and a reset leaves them.
+- The main USB port has one job at a time, and a new one costs a restart. As a network adapter it does about 5 Mbit/s.
+- At most 8 routes for the tailnet; with an address block from the server it is one. Another route restarts Tailscale: some seconds without the server.
+- Without a position from a receiver or board within 50 s the typed one counts. Positions aren't told to other devices on the networks.
 - No exit nodes, no IPv6 for the networks' devices. The server's access policy is not enforced.
 - The setup page is plain HTTP, and it can be opened from the uplinks' networks too (with its password). Use it from the hotspot or
   over Tailscale. Everybody who knows the hotspot's password can listen in there.

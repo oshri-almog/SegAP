@@ -20,7 +20,7 @@ _Static_assert((int)CON_JSON == SEGAP_ANSWER_JSON && (int)CON_OK == SEGAP_ANSWER
 #define CLASH_MS     30000          // so long two networks have the same addresses before one of them moves
 #define SETTLE_MS    45000          // so long a change waits for a board that is plugged in and can't be asked
 
-board_t boards[BOARDS];
+EXT_RAM_BSS_ATTR board_t boards[BOARDS];     // its atomic fields are only loaded and stored
 static SemaphoreHandle_t lock;      // held for copying only
 static TaskHandle_t task;
 static segap_plan_t *plan;          // only sg_board

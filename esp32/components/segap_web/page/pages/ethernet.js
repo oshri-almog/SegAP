@@ -28,7 +28,9 @@ var portForm = (c, port, key, { rows = () => [], before = () => {}, text, off = 
 var portState = (s, port) => {
   const p = (s.ports || []).find(x => x.name === port), e = port === "eth" && s.ethernet || {}, looking = word(e.state) === "looking";
   if (looking) return item("warn", e.model || PORTS[port], "Looking for the module");
-  return p ? item(p.problem ? "bad" : p.up ? "good" : p.present ? "warn" : "", p.model || PORTS[port], list(p.problem || e.why || (!p.present ? "not found" : p.up ? "connected" : "no cable"), word(p.role) !== "off" && p.role, p.mbit > 0 && p.mbit + " Mbit/s", p.ip))
+  if (port === "eth" && word(e.state) === "off" && !p?.present) return item("", PORTS.eth, e.why || "Not switched on");
+  const idle = /^(No cable|No USB Ethernet adapter|Nothing plugged)/.test(p?.problem || "");      // nothing to repair
+  return p ? item(p.problem && !idle ? "bad" : idle ? "" : p.up ? "good" : p.present ? "warn" : "", p.model || PORTS[port], list(p.problem || e.why || (!p.present ? "not found" : p.up ? "connected" : "no cable"), word(p.role) !== "off" && p.role, p.mbit > 0 && p.mbit + " Mbit/s", p.ip))
     : item("", PORTS[port], "Not switched on");
 };
 

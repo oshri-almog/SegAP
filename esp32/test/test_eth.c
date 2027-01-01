@@ -163,6 +163,7 @@ static void test_rules(void) {
 // ---------------------------------------------------------------- the world around eth.c
 static int64_t now_ms = 1000;
 static uint32_t notes;
+size_t fake_free = 100000;
 static segap_plan_t plan;
 static bool have_plan = true, allowed = true, no_button;
 static segap_event_fn listener;
@@ -315,6 +316,10 @@ static void test_flow(void) {
 
     // It gets its power later, and its wires carry 20 MHz only
     module(W55, 20);
+    fake_free = 30000;
+    run(31000);
+    CHECK(state(t) == SEGAP_ETH_NONE && strstr(t, "Not enough free memory") && !hw.driver);
+    fake_free = 100000;
     run(31000);
     CHECK(state(t) == SEGAP_ETH_RUNNING && !t[0] && hw.driver && !hw.poll && m.mhz == 20 && !strcmp(hw.model, "W5500") && hw.present && !hw.problem[0]);
     cable(true);

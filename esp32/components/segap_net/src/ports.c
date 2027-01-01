@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "esp_attr.h"
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
 #include "esp_random.h"
@@ -36,9 +37,7 @@ typedef struct {
     bool up, named;                     // named: in the configuration
     char problem[120], net_id[17];
     esp_ip4_addr_t ip, mask;
-    segap_client_t client[DEVICES];
-    int64_t since[DEVICES];
-    int n_client;
+    int n_client;                       // in clients[] and since[]
     // Only in lwIP's task
     esp_err_t (*send)(void *arg, const void *frame, size_t n);
     void *arg;
@@ -63,6 +62,8 @@ typedef struct {
     bool told;                          // the event PORT was sent for what is shown
 } port_t;
 static port_t port[PORTS];
+static EXT_RAM_BSS_ATTR segap_client_t clients[PORTS][DEVICES];
+static EXT_RAM_BSS_ATTR int64_t since[PORTS][DEVICES];
 static portMUX_TYPE counting = portMUX_INITIALIZER_UNLOCKED;
 static segap_plan_t *plan, *next_plan;      // next_plan: under net_lock
 static uint32_t settled;                    // the plan they follow; under net_lock
@@ -325,8 +326,9 @@ static esp_err_t neighbours(void *arg) {
 }
 
 static void clients_step(port_t *p, int64_t now) {
-    static segap_client_t next[DEVICES];
-    int64_t since[DEVICES];
+    static EXT_RAM_BSS_ATTR segap_client_t next[DEVICES];
+    int64_t next_since[DEVICES];
+    int me = (int)(p - port);
     memset(next, 0, sizeof next);
     list_t l = { .ip = p->ip.addr, .mask = p->mask.addr, .out = next };
     if (p->state == LAN) { l.netif = esp_netif_get_netif_impl(p->lan); esp_netif_tcpip_exec(neighbours, &l); }
@@ -334,13 +336,13 @@ static void clients_step(port_t *p, int64_t now) {
         strlcpy(next[i].on, port_info[p - port].name, sizeof next[i].on);
         strlcpy(next[i].net_id, p->net_id, sizeof next[i].net_id);
         net_client_name(next[i].mac, next[i].hostname);
-        since[i] = now;
-        for (int k = 0; k < p->n_client; k++) if (!memcmp(p->client[k].mac, next[i].mac, 6)) since[i] = p->since[k];
+        next_since[i] = now;
+        for (int k = 0; k < p->n_client; k++) if (!memcmp(clients[me][k].mac, next[i].mac, 6)) next_since[i] = since[me][k];
     }
     net_client_bytes(next, (size_t)l.n);
     net_lock();
-    memcpy(p->client, next, sizeof next);
-    memcpy(p->since, since, (size_t)l.n * sizeof since[0]);
+    memcpy(clients[me], next, sizeof next);
+    memcpy(since[me], next_since, (size_t)l.n * sizeof next_since[0]);
     p->n_client = l.n;
     net_unlock();
 }
@@ -350,8 +352,8 @@ size_t net_ports_clients(segap_client_t *out, size_t max) {
     int64_t now = net_ms();
     net_lock();
     for (int i = 0; i < PORTS; i++) for (int k = 0; k < port[i].n_client && n < max; k++) {
-        out[n] = port[i].client[k];
-        out[n++].connected_s = (uint32_t)((now - port[i].since[k]) / 1000);
+        out[n] = clients[i][k];
+        out[n++].connected_s = (uint32_t)((now - since[i][k]) / 1000);
     }
     net_unlock();
     return n;
@@ -361,6 +363,8 @@ size_t net_ports_clients(segap_client_t *out, size_t max) {
 
 static int lan_seg(int i) { return plan ? segap_plan_seg_by_name(plan, port_info[i].name) : -1; }
 static bool is_uplink(int i) {
+    // Ethernet stands in the standard order: no port of a device that has none and no module named
+    if (i == ETH && plan && !port[i].change && (!plan->eth.module[0] || !strcmp(plan->eth.module, "none"))) return false;
     for (int k = 0; plan && k < plan->n_uplink; k++) if (!strcmp(plan->uplink[k].name, port_info[i].name)) return true;
     return false;
 }

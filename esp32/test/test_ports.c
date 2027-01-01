@@ -148,6 +148,9 @@ int main(int argc, char **argv) {
     // Found, but not in the configuration: shown, off, silent
     take();
     assert(segap_net_ports(p, 3) == 0 && net_ports_settled(plan.number));
+    as_uplink("eth"); take();                               // the standard order, on a device without Ethernet
+    assert(segap_net_ports(p, 3) == 0 && !wan && net_ports_settled(plan.number));
+    as_uplink(""); take();
     int eth = add("eth");
     segap_net_port_link(eth, true, 100);
     tick(5);

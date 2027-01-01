@@ -92,6 +92,15 @@ firmware is good).
 - **Tests**: `test/run.sh lwip lwip_speed`: ESP-IDF's real lwIP, packets in, packets out.
 - **Own LANs** (`hotspot.c`, `ports.c`, `lan.c`): the hotspot and each port that is a LAN have an interface, a DHCP server and DNS of their own.
   Before a port becomes a LAN it asks for a router on the cable (3 s, again at each link-up and every minute while there is one).
+- **Ethernet** (`segap_eth`, [wiring, texts, chips](components/segap_eth/README.md)): the board's own PHY, or a module over SPI2. The module's pins are
+  looked at before anything drives them, all known chips are asked for their ID by reading only, and the first bit rate that carries
+  patterns without an error is taken. Its ID is read every 10 s; a silent one is looked for every 30 s. Frames go to the port `eth`; segap_eth makes
+  no interface and knows nothing of WAN or LAN. Its drivers get SPI functions of ours, because one of ESP-IDF's can loop for ever
+  when its module goes.
+- **The main USB port** (`segap_usbport`, [jobs, rescue, flashing](components/segap_usbport/README.md)) has one job per start, because its
+  controller has one role at a time. Every start begins with the console for 4 s. `boards`: a computer seen in that time keeps the port the console
+  (HELD, and the change goes back). `network`: TinyUSB with CDC-NCM for the port `usbport` and a serial port that is the console. Another job is a
+  planned restart, and the step RESTART of its change. The console's command `flash`, esptool's reset or 1200 baud make the next start a console.
 - **DHCP**: ESP-IDF's server; `dhcp_fixed.c` gets each message first and puts the device into the server's list with its address: the fixed
   one, else the one of last time (64 devices, kept in NVS, written at most every 6 minutes), else a free one. It includes ESP-IDF's
   `dhcpserver.c`, so the private structure is always the right one; `test/run.sh dhcp` runs it with the real server.
@@ -152,7 +161,10 @@ firmware is good).
 - 64 peers, the server as priority peer, rules enforced, control connection over TLS, library's OTA confirmation off (it
   writes flash from a task whose stack is in PSRAM), TOS 0 on boards with a C6.
 - `rebind` waits longer than the library's own 500 ms poll (patch).
-- Not offered, and refused in the config: exit nodes, routes of other nodes, per-network nodes.
+- Shared networks and boards are routes of the node (`segap_ts`, rules and limits in `microlink/README.segap.md`): the server's address
+  block when there is one, else one by one, at most 8. Other routes are a restart of the library, at most once a minute, as the step
+  TAILNET of the change. A route goes only with a new plan, not when a board is away. Without `CONFIG_ML_SUBNET_ROUTER` the config refuses to share.
+  Not offered, and refused in the config: exit nodes, routes of other nodes, per-network nodes.
 
 ## 7. Management server
 
@@ -328,3 +340,41 @@ configuration before the last change (in RAM only). No part knows this rule; eac
 
 The tasks with their stacks and priorities stand in `segap_int.h`. Each one that has to come round is watched (`segap_watch_add`,
 `segap_alive`); longer work begins with `segap_busy`.
+
+## 15. Location
+
+`segap_gps` ([receiver, filter, trying it without one](components/segap_gps/GPS.md)). One position counts: the typed one when it is preferred; else the
+own receiver's; else the best of the HaLow boards', kept for 30 s before another board's; else the typed one; else none.
+
+- The task runs always, also without a receiver: it reads the boards' positions, tells a change (`LOCATION`) and writes the track. Only
+  `esp32.gps.mode` starts the receiver.
+- Pin and bit rate are found by counting edges on the free pins meant for it. No pin is driven meanwhile.
+- A device that stands still doesn't wander on the map, and a jump counts only when three fixes agree. A fix that is awaited is a hint, no error.
+- To the boards (`segap_usb`): the exact position every 30 s or after 20 m, from HaLowRouter 1.11 on, never to the board it came from.
+  To others: `segap_location_public()`, which leaves live positions out or makes them coarse. Nothing else may tell one.
+
+## 16. SD card
+
+`segap_store` ([folders, limits, states](components/segap_store/CARD.md)). Nothing depends on the card: callers leave a job and wait a limited time, and
+the task isn't watched by the supervisor.
+
+- FatFs over SPI3, not over the SDMMC controller: the radio hangs on that one, and a hung card would hold it up.
+- A file is replaced so that a cut of the power leaves the old or the new one.
+- Passwords are never written: copies of the configuration are masked. The full crash dump stays in the flash.
+
+## 17. What is off, and what it costs
+
+A new device, and one that comes from 0.2, has one task more than 0.2 that isn't asked for (`sg_gps`, in PSRAM); the other drivers below
+start nothing until the configuration names them. Then each of them goes on trial like every change, and the boot guard leaves out the one that crashes.
+
+| Driver | Switched on by | Internal memory, KB (estimated, not measured) |
+|---|---|---|
+| Ethernet module | `esp32.eth.module` | 6 |
+| the board's own PHY | `eth` in `esp32.uplinks` or a network's `on`; without `esp32.uplinks` it is there, as in 0.2 | 20 |
+| USB Ethernet adapter | `usbeth` in the same places | 2 |
+| main port as a network adapter | `esp32.usbPort.use` | 5 |
+| GPS receiver | `esp32.gps.mode` | 3 |
+| SD card | `esp32.storage.enabled` | 8 |
+| routes for the tailnet | `shareSubnet`, `shareBoard` | - |
+
+Below 40 KB of free memory for DMA Ethernet, the receiver, the main port's adapter and the SD card don't start, and say so.
