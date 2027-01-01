@@ -507,7 +507,7 @@ Proved in containers with Debian 13 (amd64), a real systemd and the real Postgre
 - **Keys at the move:** the old server's keys are written first with the board's own behind them, so there is no moment with data whose key is missing.
 - **The fence of a rehearsal:** systemd starts a service with `IPAddressDeny=` also where the kernel can't do it, without the fence. So the import tries it first. A refused TCP connection just waits; a UDP packet gets EPERM at once.
 - **Debian's unit for a cluster** has no `Restart=`, and waits for ever for a PostgreSQL that was killed while it started. Both are changed for the server's cluster only. The server only `Wants=` its database: with `Requires=` one failed start of it left the server off for good.
-- **kill -9 of the server and its database** while four clients write, three times: back after 8 to 14 s by itself, and all 1322 confirmed writes were there. This isn't a power cut: the kernel lived on and wrote what it had. That test needs the board.
+- **kill -9 of the server and its database** while four clients write, three times: back after 8 and 9 s by itself, and all 1152 confirmed writes were there. This isn't a power cut: the kernel lived on and wrote what it had. That test needs the board.
 - **Removing:** `purge` keeps the backups and puts the key they need beside them (root only), as without it their passwords are lost.
 
 ## 13. Pieces

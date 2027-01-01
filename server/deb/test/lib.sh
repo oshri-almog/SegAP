@@ -33,6 +33,21 @@ db() { (cd /; runuser -u postgres -- psql -XqAt -p "$(sed -n 's/^port *= *\([0-9
 databases() { DB=postgres db "select string_agg(datname, ' ' order by datname) from pg_database where not datistemplate"; }
 as() { setpriv --reuid "$1" --regid "$(id -gn "$1")" --init-groups "${@:2}"; }
 
+# only_there: what NodeSource and Timescale have beside the packages they are there for
+only_there() {
+	apt-get indextargets --format '$(CREATED_BY) $(SITE) $(FILENAME)' | awk '$1 == "Packages" && /nodesource|packagecloud/ { print $3 }' |
+		while read -r l; do /usr/lib/apt/apt-helper cat-file "$l" | sed -n 's/^Package: //p'; done |
+		sort -u | grep -vxE 'nodejs|timescaledb-2-postgresql-17|timescaledb-2-loader-postgresql-17'
+}
+# supplied <package...>: those that apt would take from one of the two
+supplied() {
+	apt-cache policy "$@" | awk '
+		/^[^ ]/ { name = $1; sub(/:$/, "", name); want = ""; here = 0; next }
+		$1 == "Candidate:" { want = $2; next }
+		/^ (\*\*\*|   ) [^ ]/ { v = $1 == "***" ? $2 : $1; here = v == want; next }
+		here && /nodesource|packagecloud/ { print name }' | sort -u | xargs
+}
+
 # The API as the page uses it; the cookies of each user in a file of their own.
 api() { # <cookie file> <method> <path> [body]
 	curl -s -m 20 -b "$1" -c "$1" -X "$2" -H 'x-requested-with: segap-ui' -H 'x-forwarded-proto: https' ${4:+-H 'content-type: application/json' -d "$4"} "http://127.0.0.1:8080/api/v1$3"

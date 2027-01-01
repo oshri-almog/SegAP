@@ -10,14 +10,9 @@ if [ "$HOW" = installer ]; then
 	is "no cluster that nobody asked for" "$(pg_lsclusters -h | awk '{ print $1 "/" $2 }' | tr '\n' ' ')" "17/segap "
 	no_ "nothing is left of the installer's setting" test -e /etc/postgresql-common/createcluster.d/segap-mgmt-install.conf
 	apt-cache policy nodejs timescaledb-2-postgresql-17 postgresql-17 | grep -E '^[a-z]|Candidate|^ *[-0-9]+ http| [0-9-]+ https' | sed 's/^/     /'
-	others=$(for l in /var/lib/apt/lists/*nodesource*_Packages /var/lib/apt/lists/*packagecloud*_Packages; do sed -n 's/^Package: //p' "$l"; done | sort -u | grep -vxE 'nodejs|timescaledb-2-postgresql-17|timescaledb-2-loader-postgresql-17')
-	n=0 open=''
-	for p in $others; do
-		n=$((n + 1))
-		c=$(apt-cache policy "$p" | sed -n 's/^ *Candidate: //p')
-		[ "$c" = "(none)" ] || apt-cache policy "$p" | sed -n '/\*\*\*\|^ *[0-9]/,$p' | grep -A1 -F " $c " | grep -q -E 'nodesource|packagecloud' && open="$open $p"
-	done
-	is "the two sources supply nothing else ($n other packages)" "$open" ""
+	others=$(only_there)
+	is "the two sources have other packages, too, for a comparison" "$([ "$(echo "$others" | wc -l)" -gt 20 ] && echo yes)" yes
+	is "  and supply none of them" "$(supplied $others)" ""
 	yes_ "install.sh again" sh "$DEB/install.sh" --yes --deb "$PKG"
 	# For the rest of the tests: begin again as on a board whose user has a cluster.
 	apt-get purge -y segap-mgmt >/dev/null 2>&1
