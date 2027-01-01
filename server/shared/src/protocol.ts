@@ -251,7 +251,7 @@ export type PortTelemetry = z.infer<typeof portSchema>;
 
 /** The GPS receiver on an ESP32 device's own pins; also the answer of `gps.look`. */
 export const gpsStateSchema = z.object({
-  /** none, searching, fix… */
+  /** off, looking, none (no receiver answers), no-fix, fix. */
   state: z.string().max(16),
   sats: z.number().int().nullish(),
   hdop: z.number().nullish(),

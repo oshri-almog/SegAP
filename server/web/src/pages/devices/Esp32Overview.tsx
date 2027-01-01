@@ -21,7 +21,7 @@ import { portText } from "./config/Esp32Editor";
 const DeviceTrack = lazy(() => import("./DeviceTrack"));
 
 const UPLINK_STATE: Record<string, { label: string; color: string }> = {
-  ACTIVE: { label: "in use", color: "teal" }, READY: { label: "ready, as a backup", color: "blue" }, STANDBY: { label: "ready, as a backup", color: "blue" },
+  ACTIVE: { label: "in use", color: "teal" }, STANDBY: { label: "ready, as a backup", color: "blue" },
   CHECKING: { label: "checking the internet", color: "yellow" }, FAILED: { label: "no internet", color: "red" }, DOWN: { label: "not connected", color: "gray" }, REFUSED: { label: "not used", color: "red" },
 };
 export function uplinkState(u: RouterUplink): { label: string; color: string } {
@@ -127,7 +127,7 @@ function RadiosAndPorts({ tel, config }: { tel: DeviceTelemetry; config: PhoneCo
   );
 }
 
-const GPS_STATE: Record<string, string> = { none: "no receiver found", off: "no receiver is set up", looking: "looking for a receiver", nofix: "no position yet: it needs a view of the sky", searching: "no position yet: it needs a view of the sky", fix: "has a position" };
+const GPS_STATE: Record<string, string> = { none: "no receiver found", off: "no receiver is set up", looking: "looking for a receiver", "no-fix": "no position yet: it needs a view of the sky", fix: "has a position" };
 const CARD_STATE: Record<string, string> = {
   OFF: "switched off", NONE: "no card", READY: "ready", UNREADABLE: "can't be read", EXFAT: "formatted as exFAT: SegAP reads FAT32 only. Format it under Card", FULL: "full: the oldest files are deleted",
   READONLY: "can't be written any more", EJECTED: "can be taken out",

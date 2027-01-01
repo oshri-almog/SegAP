@@ -19,7 +19,7 @@ type J = Record<string, unknown>;
 const objs = (v: unknown): J[] => (Array.isArray(v) ? (v as J[]) : []);
 const str = (v: unknown, d = "") => (typeof v === "string" ? v : d);
 
-export const P4_MODEL = "FireBeetle 2 ESP32-P4";
+export const P4_MODEL = "DFRobot FireBeetle 2 ESP32-P4";
 /** The boards on its USB, in the order of the links u1 to u4. */
 export const P4_BOARDS = { xiao: "0E5EA1000001", a: "0E5EA1000002", b: "0E5EA1000003", c: "0E5EA1000004" } as const;
 /** The login of RC32 B, which the device doesn't have at first. */
@@ -63,6 +63,9 @@ export function defaultP4Config(): J {
   };
 }
 
+/** The folders on its SD card. */
+const CARD_DIRS = ["logs", "traffic", "reports", "track", "config", "crash", "images"];
+
 /** One network on one radio or port. */
 interface Segment { group: string; on: string; cidr: string; gateway: string; ssid: string; first: boolean }
 
@@ -80,15 +83,17 @@ export class Esp32Sim extends SimAgent {
   /** Every usb.apply (tests), and the answers to logins it didn't get. */
   applied: J[] = [];
   loginNone: J[] = [];
+  /** Boards whose login the server said no to: not asked any more, until the next connection. */
+  private none = new Set<string>();
   /** Why a board doesn't have its settings, by serial. */
   failed: Record<string, string> = { [P4_BOARDS.c]: "HaLow power 30 dBm: the board allows at most 24 dBm in US" };
   /** Its own receiver's position ("gps.look", telemetry source gps); null: none (RC32 C's counts). */
   gps: { lat: number; lon: number } | null = null;
   card: "READY" | "EJECTED" = "READY";
   files = new Map<string, Buffer>([
-    ["/logs/2026-12-31.log", Buffer.from("log line\n".repeat(60_000))],
-    ["/logs/2027-01-01.log", Buffer.from("start\n")],
-    ["/track/2026-12-31.csv", Buffer.from("time,lat,lon\n")],
+    ["logs/2026-12-31.log", Buffer.from("log line\n".repeat(60_000))],
+    ["logs/2027-01-01.log", Buffer.from("start\n")],
+    ["track/2026-12-31.csv", Buffer.from("time,lat,lon\n")],
   ]);
 
   constructor(opts: SimOptions) {
@@ -154,6 +159,12 @@ export class Esp32Sim extends SimAgent {
   private boardChannel(on: string): number {
     const p = objs(this.config["profiles"]).find((x) => x["id"] === this.config["activeProfile"]);
     return Number(((p?.["radios"] as J | undefined)?.[on] as J | undefined)?.["channel"]) || 11;
+  }
+
+  private channelOf(on: string): number | null {
+    if (on === "radio0") return Number(objs(this.config["profiles"]).find((x) => x["id"] === this.config["activeProfile"])?.["channel"]) || 1;
+    if (on.startsWith("wifi:")) return this.boardChannel(on);
+    return Number((this.running[str(this.link(on.slice(6))?.["serial"])]?.["halow"] as J | undefined)?.["channel"]) || null;
   }
 
   private problems(c: J): string[] {
@@ -256,7 +267,7 @@ export class Esp32Sim extends SimAgent {
     const owns = (id: string): string[] => {
       const on = segs.filter((s) => s.on.endsWith(`:${id}`)).map((s) => s.on.split(":")[0]!);
       const halow = this.link(id)?.["halow"] ? ["halow"] : [];
-      return ["usb", "wan.ifs.usb", ...new Set([...on, ...halow])];
+      return ["usb", ...(this.link(id)?.["mode"] === "PHONE_ROUTER" ? ["wan.ifs.usb"] : []), ...new Set([...on.filter((x) => x === "wifi"), ...(halow.length ? halow : on.includes("halow") ? ["halow.lan"] : [])])];
     };
     return {
       time: now,
@@ -278,7 +289,7 @@ export class Esp32Sim extends SimAgent {
           linkId: l["id"], serial, name: l["name"], mode: l["mode"], iface: `usb${String(l["id"]).slice(1)}`, ip: l["peerIp"], phoneIp: l["gateway"], up: !down,
           error: ok ? null : "wrong RC32 password: type the board's password",
           ...(ok && !down ? { statusAt: now, status: this.boardStatus(serial, now), clientsAt: now, clients: this.clientsOf(serial) } : {}),
-          where: WHERE[serial], owns: owns(str(l["id"])), login: ok ? "ok" : "asked", pending: !ok, failed: this.failed[serial] ?? null, factoryLogin: false,
+          where: WHERE[serial], owns: owns(str(l["id"])), login: ok ? "ok" : this.none.has(serial) ? "refused" : "asked", pending: !ok, failed: this.failed[serial] ?? null, factoryLogin: false,
         };
       }),
       router: {
@@ -287,7 +298,7 @@ export class Esp32Sim extends SimAgent {
         radios: [{ name: "radio0", id: "radio0", band: "2g", channel: prof?.["channel"] ?? 1, up: true, chip: this.caps.includes("radio.5g") ? "ESP32-C5" : "ESP32-C6", fw: "2.13.1",
           bands: this.caps.includes("radio.5g") ? ["2g", "5g"] : ["2g"], nets: this.caps.includes(CAP_MULTINET) ? 8 : 1 },
         ...segs.filter((s) => s.on.startsWith("wifi:")).map((s) => ({ name: s.on, id: s.on, band: "2g", channel: this.boardChannel(s.on), up: true }))],
-        segments: this.caps.includes(CAP_CARRIERS) ? segs.map((s) => ({ ...s, up: true, clients: 1, problem: null })) : undefined,
+        segments: this.caps.includes(CAP_CARRIERS) ? segs.map((s) => ({ ...s, channel: this.channelOf(s.on), up: true, clients: 1, problem: null })) : undefined,
         ports: [
           { name: "eth", present: false, up: false, role: "off", error: null }, { name: "usbeth", present: false, up: false, role: "off", error: null },
           { name: "usbport", present: true, up: null, role: "off", use: esp.usbPort.use, error: null },
@@ -295,9 +306,9 @@ export class Esp32Sim extends SimAgent {
         gps: this.gps ? { state: "fix", sats: 11, hdop: 0.8, fixAgeS: 1 } : { state: "none" }, safeMode: 0, crash: null,
       },
       uplinks: [
-        { name: "usb.u1", link: "u1", label: "XIAO", up: true, gateway: "192.168.171.1", metric: 10, internet: true, ip: "192.168.171.2", state: "READY", current: current === "usb:u1",
+        { name: "usb.u1", link: "u1", label: "XIAO", up: true, gateway: "192.168.171.1", metric: 10, internet: true, ip: "192.168.171.2", state: current === "usb:u1" ? "ACTIVE" : "STANDBY", current: current === "usb:u1",
           pinned: this.pinned === "usb:u1", rttMs: 31, sinceS: 600 },
-        { name: "wifi", label: "Wi-Fi", up: true, gateway: "192.168.1.1", metric: 20, internet: true, ip: "192.168.1.77", state: "READY", current: current === "wifi", pinned: this.pinned === "wifi",
+        { name: "wifi", label: "Wi-Fi", up: true, gateway: "192.168.1.1", metric: 20, internet: true, ip: "192.168.1.77", state: current === "wifi" ? "ACTIVE" : "STANDBY", current: current === "wifi", pinned: this.pinned === "wifi",
           rttMs: 12, sinceS: 600 },
       ],
       ts: [{ group: "router", state: "Running", hostname: "segap-simulated-p4", ip: "100.64.7.40", authUrl: null, version: "ml", memMB: 1,
@@ -309,6 +320,7 @@ export class Esp32Sim extends SimAgent {
   /** The boards whose login it doesn't have: asked for after each connection (and when its user asks again). */
   askLogins() {
     if (!this.caps.includes(CAP_LOGIN_ASK)) return;
+    this.none.clear();
     for (const serial of Object.values(P4_BOARDS)) {
       if (!this.loginOk(serial)) this.event("rc32.login.wanted", { serial, linkId: objs(this.config["usbLinks"]).find((l) => l["serial"] === serial)?.["id"], tried: this.boardLogins[serial] ? "stored" : "none" });
     }
@@ -377,6 +389,7 @@ export class Esp32Sim extends SimAgent {
         return { ok: {} };
       case "rc32.login.none":
         this.loginNone.push(args);
+        if (args["code"] !== "click") this.none.add(str(args["serial"]));
         return { ok: {} };
       case "rc32.login.set": {
         const serial = str(args["serial"]);
@@ -398,20 +411,23 @@ export class Esp32Sim extends SimAgent {
       return { ok: {} };
     }
     if (this.card !== "READY") return no("The SD card was removed safely: put it in and press \"Use the card\"");
-    const path = `/${str(args["path"]).replace(/^\/+/, "")}`;
+    // as the firmware has it: folders of one level, "folder/name" without "/" at the ends
+    const path = str(args["path"]);
     const file = this.files.get(path);
+    const wrong: OpAnswer = { err: { code: "invalid", message: "Not a file on the card: folder/name with letters, digits, dot, dash and underscore" } };
+    if (["storage.read", "storage.delete"].includes(op) && !/^[\w-][\w.-]*\/[\w-][\w.-]*$/.test(path)) return wrong;
     switch (op) {
       case "storage.list": {
-        const dir = `/${str(args["dir"]).replace(/^\/+|\/+$/g, "")}/`.replace("//", "/");
-        const here = new Map<string, { name: string; size: number; time: number }>();
-        for (const [p, b] of this.files) {
-          if (!p.startsWith(dir)) continue;
-          const [name, rest] = p.slice(dir.length).split("/");
-          here.set(name!, { name: rest === undefined ? name! : `${name}/`, size: rest === undefined ? b.length : 0, time: 1_767_000_000 });
-        }
+        const dir = str(args["dir"]);
+        if (!/^([\w-][\w.-]*)?$/.test(dir)) return wrong;
+        const time = 1_767_000_000;
+        const inDir = (d: string) => [...this.files].filter(([p]) => p.startsWith(`${d}/`)).map(([p, b]) => ({ name: p.slice(d.length + 1), size: b.length, time }));
+        const all = dir ? inDir(dir) : CARD_DIRS.map((name) => {
+          const f = inDir(name);
+          return { name, size: f.reduce((n, x) => n + x.size, 0), time: f.length ? time : null, files: f.length };
+        });
         const from = Number(args["from"]) || 0;
-        const max = Number(args["max"]) || 100;
-        const all = [...here.values()];
+        const max = Number(args["max"]) || 200;
         return { ok: { files: all.slice(from, from + max), more: all.length > from + max } };
       }
       case "storage.read": {

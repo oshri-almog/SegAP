@@ -65,8 +65,9 @@ describe("ESP32 telemetry and requests", () => {
   it("takes the stored settings of a server from before, and no path out of the card", () => {
     const before = { retention: { rawDays: 30, fiveMinDays: 180, hourDays: 1095 }, telemetry: { intervalS: 60, watchIntervalS: 5, location: true } };
     expect(settingsSchema.parse(before)).toEqual(before);
-    expect(storageListQuerySchema.parse({})).toEqual({ dir: "/" });
-    for (const dir of ["/log/", "track/2027"]) expect(storageListQuerySchema.safeParse({ dir }).success).toBe(true);
+    expect(storageListQuerySchema.parse({})).toEqual({ dir: "" });
+    // the device takes no "/" at the ends
+    for (const [dir, sent] of [["/log/", "log"], ["/", ""], ["track/2027", "track/2027"]]) expect(storageListQuerySchema.parse({ dir }).dir).toBe(sent);
     for (const dir of ["../x", "/log/../..", "/log//x", "/./track", "track.", "a\\b", "/track /x"]) expect(storageListQuerySchema.safeParse({ dir }).success).toBe(false);
   });
 });
@@ -172,6 +173,10 @@ describe("the device's rules (esp32Problems)", () => {
       [(c) => { c.esp32.uplinks = ["usb:u1", "usb.u1"]; }, "Uplinks: usb.u1 is named twice"],
       [(c) => { c.esp32.uplinks = []; }, "Uplinks: name at least one"],
       [(c) => { c.esp32.uplinkProbe = { hosts: ["10.0.0.1"] }; }, "Uplinks: '10.0.0.1' is not a public address"],
+      [(c) => { c.esp32.uplinkProbe = { hosts: ["1.1.1.1", "8.8.8.8", "9.9.9.9"] }; }, "Uplinks: at most 2 addresses for the internet check"],
+      [(c) => { c.usbLinks[1].halow.channel = 999; }, "RC32 A: HaLow channel must be 1-255, or 0 for automatic"],
+      [(c) => { c.usbLinks[1].halow.txPower = 31; }, "RC32 A: HaLow power must be 1-30 dBm, or 0 to leave it"],
+      [(c) => { c.usbLinks[1].halow.maxStations = 9; }, "RC32 A: HaLow devices must be 1-8, or 0 to leave it"],
       [(c) => { c.esp32.usbPort.use = "console"; c.groups[0].on = ["usbport"]; }, "USB port: Home needs it as a network port"],
       [(c) => { c.esp32.eth = { module: "w5500", pins: { cs: 20, int: 20 } }; }, "GPIO20 is used by Ethernet and Ethernet"],
       [(c) => { c.esp32.gps = { mode: "on" }; }, "GPS: mode must be off, auto or uart"],
@@ -188,8 +193,9 @@ describe("the device's rules (esp32Problems)", () => {
     expect(esp32Warnings(p4(gone))).toEqual(["Home: the USB link of 'wifi:u9' no longer exists, so the network isn't on that board"]);
     const nowhere = (c: J) => { c.groups[1].on = []; c.usbLinks[3].halow = null; };
     expect(says(nowhere)).toEqual([]);
-    // switched off for the night: its HaLow access point still has its name from it
+    // switched off for the night, or gone from the board: the device leaves that HaLow off and says so
     expect(says((c) => { c.groups[1].enabled = false; })).toEqual([]);
+    expect(says((c) => { c.groups[1].on = []; })).toEqual([]);
     expect(esp32Warnings(p4(nowhere))).toEqual(['Yard cams is on no radio or port: choose one under "Radios and ports"']);
     expect(says((c) => { nowhere(c); c.groups[1].on = ["radio0"]; c.groups[0].on = ["radio0"]; c.usbLinks[1].halow = null; }, { ...facts, nets: 8 })).toEqual([]);
   });

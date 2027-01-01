@@ -356,6 +356,9 @@ export const ESP32_TEXTS = {
   halowPasswordMissing: (l: string) => `${l}: HaLow password is missing: type it, or switch "open network" on`,
   linkRegion: (l: string) => `${l}: HaLow region must be two capital letters`,
   halowWidth: (l: string) => `${l}: HaLow width must be 1, 2, 4 or 8 MHz`,
+  halowChannel: (l: string) => `${l}: HaLow channel must be 1-255, or 0 for automatic`,
+  halowPower: (l: string) => `${l}: HaLow power must be 1-30 dBm, or 0 to leave it`,
+  halowStations: (l: string) => `${l}: HaLow devices must be 1-8, or 0 to leave it`,
   bssid: (l: string, x: string) => `${l}: '${x}' is not a HaLow address (BSSID)`,
 
   leaseNetworkGone: (mac: string) => `Fixed IP for ${mac}: its network no longer exists`,
@@ -373,6 +376,7 @@ export const ESP32_TEXTS = {
   failback: () => "Uplinks: the time before going back must be 0-3600 seconds",
   uplinkCheck: (x: string) => `Uplinks: the check for ${x} must be internet or gateway`,
   probeHost: (x: string) => `Uplinks: '${x}' is not a public address`,
+  probeHosts: () => "Uplinks: at most 2 addresses for the internet check",
   probeRange: (key: string, a: number, b: number) => `Uplinks: ${key} must be ${a}-${b}`,
   halowRegion: () => "HaLow region must be two capital letters",
   ethModule: (x: string) => `Ethernet: '${x}' is not a module this device knows`,
@@ -631,19 +635,22 @@ export function esp32Problems(config: Json, facts: Esp32Facts = ESP32_FACTS_UNKN
     if (mode !== "off") {
       if (isRouterOf(l) && !ours) out.push(T.halowGivesInternet(n, mode === "sta" ? "client" : "mesh point"));
       if (!isRouterOf(l) && ours) out.push(T.halowGetsInternet(n, mode === "ap" ? "access point" : "mesh gateway"));
-      // an access point that carries a network, switched on or off, takes name and password from it
-      const carries = ours && groups.some((g) => carriersHere(config, g).includes(`halow:${str(l["id"])}`));
-      const ssidWhy = str(h["ssid"]) || !carries ? validateSsid(str(h["ssid"])) : null;
+      // an access point takes name and password from its network; while it has none, the device leaves its HaLow off and says so
+      const ssidWhy = str(h["ssid"]) || !ours ? validateSsid(str(h["ssid"])) : null;
       if (ssidWhy) out.push(T.halowName(n, ssidWhy));
       const pw = str(h["password"]);
       if (h["open"] !== true && !hidden(pw)) {
         const pwWhy = pw ? validatePassword(pw) : null;
         if (pwWhy) out.push(T.halowPassword(n, pwWhy));
-        else if (!pw && !carries) out.push(T.halowPasswordMissing(n));
+        else if (!pw && !ours) out.push(T.halowPasswordMissing(n));
       }
     }
     if (str(h["region"]) && !REGION_RE.test(str(h["region"]))) out.push(T.linkRegion(n));
     if (![0, ...HALOW_WIDTHS].includes(int(h["bw"], 0))) out.push(T.halowWidth(n));
+    for (const [k, max, text] of [["channel", 255, T.halowChannel], ["txPower", 30, T.halowPower], ["maxStations", 8, T.halowStations]] as const) {
+      const v = int(h[k], 0);
+      if (v < 0 || v > max) out.push(text(n));
+    }
     for (const b of strings(h["bases"])) if (!normalizeMac(b)) out.push(T.bssid(n, b));
     if (strings(h["bases"]).length > MAX_HALOW_BASES) out.push(`${n}: at most ${MAX_HALOW_BASES} HaLow addresses (BSSID)`);
     if (!mode.startsWith("mesh_") || !isOn(l) || !str(h["ssid"])) return;
@@ -680,6 +687,7 @@ export function esp32Problems(config: Json, facts: Esp32Facts = ESP32_FACTS_UNKN
     const ip = parseIpv4(h);
     if (ip === null || !isPublic(ip)) out.push(T.probeHost(h));
   }
+  if (strings(probe["hosts"]).length > 2) out.push(T.probeHosts());
   for (const [k, d, a, b] of [["everyS", 5, 2, 10], ["failN", 3, 1, 10], ["okN", 2, 1, 10]] as const) {
     const v = int(probe[k], d);
     if (v < a || v > b) out.push(T.probeRange(k, a, b));

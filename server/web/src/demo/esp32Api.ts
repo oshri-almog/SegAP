@@ -54,7 +54,7 @@ export function esp32Api(backend: DemoBackend, p: PhoneModel, m: string, seg: st
     const want = (p.uplinks ?? []).find((u) => uplinkName(u.name) === uplinkName(String(b["name"])));
     if (!auto && !want?.up) return error(409, "conflict", "this uplink is not connected");
     const use = auto ? p.uplinks!.find((u) => u.up)! : want!;
-    p.uplinks = p.uplinks!.map((u) => ({ ...u, current: u === use, pinned: !auto && u === use, state: u === use ? "ACTIVE" : u.up ? "READY" : "DOWN", sinceS: u === use || u.current ? 1 : u.sinceS }));
+    p.uplinks = p.uplinks!.map((u) => ({ ...u, current: u === use, pinned: !auto && u === use, state: u === use ? "ACTIVE" : u.up ? "STANDBY" : "DOWN", sinceS: u === use || u.current ? 1 : u.sinceS }));
     return changed("device.uplink", auto ? "chooses its uplink by itself again" : `uses the uplink ${use.label ?? use.name} now`);
   }
   if (sub === "uplink/fault" && m === "POST") return ok();

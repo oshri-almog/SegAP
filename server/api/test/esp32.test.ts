@@ -174,13 +174,13 @@ describe("requests", () => {
     expect((await card("?dir=/logs")).json).toMatchObject({ files: [{ name: "2026-12-31.log", size: 540_000 }, { name: "2027-01-01.log" }], more: false });
     const res = await fetch(`${t.base}/api/v1/devices/${id}/storage/file?path=/logs/2026-12-31.log`, { headers: { cookie: `segap_sid=${t.cookies["op"]}` } });
     expect([res.status, res.headers.get("content-disposition")]).toEqual([200, 'attachment; filename="2026-12-31.log"']);
-    expect(Buffer.from(await res.arrayBuffer()).equals(sim.files.get("/logs/2026-12-31.log")!)).toBe(true);
+    expect(Buffer.from(await res.arrayBuffer()).equals(sim.files.get("logs/2026-12-31.log")!)).toBe(true);
     expect((await card("/file?path=Track/2026-12-31.csv")).status).toBe(403);
     expect((await card("/file?path=track/2026-12-31.csv", "admin")).status).toBe(200);
     expect((await card("/file?path=/logs/../track/x", "op")).status).toBe(400);
     expect((await card("/file?path=/logs/2027-01-01.log", "op", "DELETE")).status).toBe(403);
     expect((await card("/file?path=/logs/2027-01-01.log", "admin", "DELETE")).status).toBe(200);
-    expect(sim.files.has("/logs/2027-01-01.log")).toBe(false);
+    expect(sim.files.has("logs/2027-01-01.log")).toBe(false);
     expect((await post("storage/eject", undefined, "admin")).status).toBe(200);
     expect((await card("")).json.error.message).toMatch(/removed safely/);
     await post("storage/mount", undefined, "admin");

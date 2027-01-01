@@ -9,7 +9,7 @@
  * before the key is stored.
  */
 import { randomBytes } from "node:crypto";
-import { CAP_USB_PAIR, rc32ConfigChangedSchema, rc32PreparedSchema, usbPairResultSchema, type NodePrepareResult, type UsbPairArgs } from "@segap/shared";
+import { CAP_ESP32, CAP_USB_PAIR, rc32ConfigChangedSchema, rc32PreparedSchema, usbPairResultSchema, type NodePrepareResult, type UsbPairArgs } from "@segap/shared";
 import { completePairing, x25519Keypair } from "@segap/shared/mgmt";
 import { audit } from "../audit.js";
 import type { Ctx } from "../context.js";
@@ -154,7 +154,7 @@ export async function onBoardEvent(ctx: Ctx, deviceId: string, kind: string, dat
     const b = await boardOf(ctx, deviceId, e.data.serial);
     if (!b) return;
     await audit(ctx.db, { userId: null, action: "node.config.changed_on_phone", targetType: "node", targetId: b.id,
-      summary: `${b.name}: configuration changed in the app${e.data.via ? ` (${e.data.via})` : ""}: ${e.data.keys.slice(0, 12).join(", ")}${e.data.keys.length > 12 ? ", …" : ""}`,
+      summary: `${b.name}: configuration changed ${ctx.agents.get(deviceId)?.caps.includes(CAP_ESP32) ? "by the SegAP device it is plugged into" : "in the app"}${e.data.via ? ` (${e.data.via})` : ""}: ${e.data.keys.slice(0, 12).join(", ")}${e.data.keys.length > 12 ? ", …" : ""}`,
       details: { deviceId, keys: e.data.keys, via: e.data.via ?? null, reboot: e.data.reboot ?? null, approved: b.ok } });
     if (!b.ok) return;
     // read it again once it settled (a restart takes a while); what it says becomes the stored revision

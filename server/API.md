@@ -206,7 +206,7 @@ for what only looks.
 | POST `/devices/:id/usb/apply` | O | `{ serial? }` → `{}`: *Try again* for settings a board refused or went back from |
 | POST `/devices/:id/boards/:serial/halow-scan` | O | → the board's answer (HaLowRouter `GET /api/scan/halow`, up to 45 s): `{ results: [{ bssid, ssid, rssi, channel }] }` |
 | GET `/devices/:id/boards/:serial/halow-channels` | V | query `region?` (else the link's, else the device's) → as GET `/nodes/:id/halow-channels` |
-| GET `/devices/:id/storage` | O | query `dir?` (`/`), `from?`, `max?` (200) → `{ files: [{ name, size, time }], more }`: the SD card; a folder's name ends with `/` |
+| GET `/devices/:id/storage` | O | query `dir?`, `from?`, `max?` (200) → `{ files: [{ name, size, time }], more }`: a folder of the SD card (`logs`, `traffic`, `track`, `config`, `reports`, `images`, `crash`); without `dir` the folders with the sum of their files. "/" at the ends of `dir` and `path` doesn't count |
 | GET `/devices/:id/storage/file` | O | query `path` → the file (at most 64 MB). Files under `track/`, where the device was: A |
 | DELETE `/devices/:id/storage/file` | A | query `path` → `{}` |
 | POST `/devices/:id/storage/eject`, `.../mount` | A | → `{}` |

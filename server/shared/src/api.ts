@@ -308,16 +308,17 @@ export const radioSurveyBodySchema = z.object({ band: z.enum(["2g", "5g"]) });
 /** POST /devices/:id/usb/apply: "Try again"; without `serial` for every board. */
 export const usbApplyBodySchema = z.object({ serial: z.string().regex(/^[0-9A-Fa-f]{12}$/).optional() });
 
-/** A place on the SD card: steps between "/", none of them empty, "." or "..", none that FAT would read as another one. */
+/** A place on the SD card: steps between "/", none of them empty, "." or "..", none that FAT would read as another one.
+ * The device gets it without "/" at its ends: "logs/2027-01-01.log", "" for the card itself. */
 const cardPath = z.string().max(200).refine((v) => !/[\\\x00-\x1f:*?"<>|]/.test(v)
-  && !v.split("/").some((s, i, a) => /[. ]$/.test(s) || (s === "" && i > 0 && i < a.length - 1)), "a path on the card");
+  && !v.split("/").some((s, i, a) => /[. ]$/.test(s) || (s === "" && i > 0 && i < a.length - 1)), "a path on the card").transform((v) => v.replace(/^\/+|\/+$/g, ""));
 /** Whether [path] is the track's folder or in it: where the device was. */
 export const isTrackPath = (path: string): boolean => /^\/*track(\/|$)/i.test(path);
 /** GET /devices/:id/storage → StorageList; /storage/file → the file; DELETE /storage/file. Files under track/: admins. */
 export const storageListQuerySchema = z.object({
-  dir: cardPath.default("/"), from: z.coerce.number().int().min(0).optional(), max: z.coerce.number().int().min(1).max(200).optional(),
+  dir: cardPath.default(""), from: z.coerce.number().int().min(0).optional(), max: z.coerce.number().int().min(1).max(200).optional(),
 });
-export const storageFileQuerySchema = z.object({ path: cardPath.min(1) });
+export const storageFileQuerySchema = z.object({ path: z.string().min(1).pipe(cardPath) });
 /** POST /devices/:id/storage/format (admins); /storage/eject and /storage/mount take no body. */
 export const storageFormatBodySchema = z.object({ confirm: z.literal("format") });
 
