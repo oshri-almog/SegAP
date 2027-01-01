@@ -92,3 +92,8 @@ idf_component_register(SRCS ${srcs}
 if(CONFIG_COMPILER_STATIC_ANALYZER AND CMAKE_C_COMPILER_ID STREQUAL "GNU") # TODO GCC-366 (segfault)
     set_property(SOURCE usb_host.c PROPERTY COMPILE_FLAGS -fno-analyzer)
 endif()
+
+# SegAP: its error texts name their source file, and the image would name the folder it was built in
+if(CONFIG_SOC_USB_OTG_SUPPORTED AND NOT CMAKE_BUILD_EARLY_EXPANSION)
+    target_compile_options(${COMPONENT_LIB} PRIVATE "-fmacro-prefix-map=${COMPONENT_DIR}=/usb")
+endif()
