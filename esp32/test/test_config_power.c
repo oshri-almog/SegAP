@@ -54,7 +54,7 @@ static void guard(bool x) { (void)x; }
 static void no_hash(const void *d, size_t n, char out[65]) { (void)d; (void)n; memset(out, '0', 64); out[64] = 0; }
 static const cfg_io_t io = { load, save, guard, no_hash };
 
-static void close_store(cfg_store_t *s) { cfg_rules_wipe(s->doc); cfg_rules_wipe(s->pw); cfg_rules_wipe(s->back); cfg_rules_wipe(s->back_pw); memset(s, 0, sizeof *s); }
+static void close_store(cfg_store_t *s) { cfg_rules_wipe(s->doc); cfg_rules_wipe(s->pw); cfg_rules_wipe(s->back); cfg_rules_wipe(s->back_pw); cJSON_Delete(s->later); memset(s, 0, sizeof *s); }
 static const char *ssid(const cfg_store_t *s) { return cJSON_GetObjectItem(s->doc, "ssid")->valuestring; }
 static cfg_result_t name(cfg_store_t *s, const char *v, bool server) {
     cJSON *d = cJSON_Duplicate(s->doc, true), *p = cJSON_CreateArray();

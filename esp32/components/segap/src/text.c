@@ -68,6 +68,18 @@ void sg_wipe(void *p, size_t n) {
     while (n--) *b++ = 0;
 }
 
+uint32_t sg_crc32(uint32_t c, const void *data, size_t n) {
+    static const uint32_t half[16] = { 0, 0x1DB71064, 0x3B6E20C8, 0x26D930AC, 0x76DC4190, 0x6B6B51F4, 0x4DB26158, 0x5005713C,
+        0xEDB88320, 0xF00F9344, 0xD6D6A3E8, 0xCB61B38C, 0x9B64C2B0, 0x86D3D2D4, 0xA00AE278, 0xBDBDF21C };
+    c = ~c;
+    for (const uint8_t *p = data; n--; ) {
+        c ^= *p++;
+        c = c >> 4 ^ half[c & 15];
+        c = c >> 4 ^ half[c & 15];
+    }
+    return ~c;
+}
+
 static char lower(char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 static bool starts(const char *s, const char *word) {
     for (; *word; s++, word++) if (lower(*s) != *word) return false;
@@ -101,6 +113,20 @@ void sg_scrub(char *line) {
             else if (*p == ' ') link = false;
             p++;
         }
+    }
+}
+
+void sg_scrub_text(char *text) {
+    for (char *l = text, *end; *l; l = end + 1) {
+        end = l + strcspn(l, "\n");
+        bool last = !*end;
+        *end = 0;
+        sg_scrub(l);
+        if (last) return;
+        size_t n = strlen(l);
+        if (l + n < end) memmove(l + n + 1, end + 1, strlen(end + 1) + 1);
+        end = l + n;
+        *end = '\n';
     }
 }
 

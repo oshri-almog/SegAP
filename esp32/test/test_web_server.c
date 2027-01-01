@@ -139,6 +139,16 @@ esp_err_t httpd_resp_send(httpd_req_t *r, const char *buf, ssize_t len) {
     f.sent = 1;
     return ESP_OK;
 }
+static size_t chunks;
+esp_err_t httpd_resp_send_chunk(httpd_req_t *r, const char *buf, ssize_t len) {
+    (void)r;
+    assert(!f.sent);
+    if (!len) { f.sent = 1; return ESP_OK; }
+    assert(chunks + (size_t)len < sizeof f.out);
+    memcpy(f.out + chunks, buf, (size_t)len);
+    chunks += (size_t)len;
+    return ESP_OK;
+}
 esp_err_t httpd_req_async_handler_begin(httpd_req_t *r, httpd_req_t **out) { *out = malloc(sizeof *r); memcpy(*out, r, sizeof *r); return ESP_OK; }
 esp_err_t httpd_req_async_handler_complete(httpd_req_t *r) { free(r); __atomic_store_n(&f.completed, 1, __ATOMIC_SEQ_CST); return ESP_OK; }
 esp_err_t httpd_sess_trigger_close(httpd_handle_t h, int fd) { (void)h; assert(fd == 5); f.closed = 1; return ESP_OK; }
@@ -176,7 +186,7 @@ void segap_log(esp_log_level_t l, const char *tag, const char *fmt, ...) {
 char *segap_log_read(const char *kind, int lines) { snprintf(last, sizeof last, "%s %d", kind, lines); return strdup("one line\n"); }
 const segap_ident_t *segap_ident(void) { static const segap_ident_t i = { .product = "p4", .hostname = "p4-0001" }; return &i; }
 const char *segap_err_code(esp_err_t e) {
-    return e == ESP_ERR_INVALID_ARG ? "invalid" : e == ESP_ERR_INVALID_STATE ? "busy" : e == ESP_ERR_NOT_FOUND || e == ESP_ERR_NO_MEM ? "unavailable" : e == ESP_ERR_TIMEOUT ? "timeout" : "failed";
+    return e == ESP_ERR_INVALID_ARG ? "invalid" : e == ESP_ERR_INVALID_STATE ? "busy" : e == ESP_ERR_NOT_FOUND || e == ESP_ERR_NO_MEM ? "unavailable" : e == ESP_ERR_TIMEOUT ? "timeout" : e == ESP_ERR_NOT_ALLOWED ? "forbidden" : "failed";
 }
 esp_err_t segap_fail(segap_why_t *w, esp_err_t e, const char *fmt, ...) {
     if (!w) return e;
@@ -191,6 +201,25 @@ esp_err_t segap_secret_get(const char *n, char *buf, size_t size) {
     return ESP_OK;
 }
 esp_err_t segap_secret_set(const char *n, const char *v) { assert(!strcmp(n, "web.pass")); if (secret_error) return secret_error; strcpy(stored, v); return ESP_OK; }
+static bool remote = true;
+static segap_crash_t crash;
+static char dump[50000];
+static esp_err_t crash_error;
+esp_err_t segap_remote_allow(bool on) { remote = on; return ESP_OK; }
+bool segap_crash(segap_crash_t *out) { *out = crash; return crash.task[0]; }
+esp_err_t segap_crash_read(uint32_t at, void *buf, size_t *n) {
+    if (*n > crash.size - at) *n = crash.size - at;
+    memcpy(buf, dump + at, *n);
+    return at > 20000 ? crash_error : ESP_OK;
+}
+esp_err_t segap_crash_erase(void) { memset(&crash, 0, sizeof crash); return ESP_OK; }
+esp_err_t segap_console_run(const char *line, bool dangerous, uint32_t ms, char **out, segap_why_t *why) {
+    assert(ms == 10000);
+    snprintf(last, sizeof last, "%s|%d", line, dangerous);
+    if (!strcmp(line, "hotspot")) return segap_fail(why, ESP_ERR_NOT_ALLOWED, "This command works only on the device's own USB console");
+    *out = strdup("two \"lines\"\nof it\n");
+    return ESP_OK;
+}
 void segap_restart(const char *why, uint32_t ms) { (void)why; assert(ms >= 500); restarts++; }
 void segap_factory_reset(void) { resets++; }
 cJSON *segap_status_json(void) { return cJSON_Parse("{\"product\":\"p4\"}"); }
@@ -234,6 +263,7 @@ segap_radio_state_t segap_net_radio(char version[20], segap_why_t *w) { (void)w;
 esp_err_t segap_usb_enable_network(const char *s, segap_why_t *w) { (void)s; (void)w; enabled_usb++; return ESP_OK; }
 esp_err_t segap_usb_login_set(const char *s, const char *u, const char *p, segap_why_t *w) { (void)w; snprintf(last, sizeof last, "%s|%s|%s", s, u, p); return ESP_OK; }
 cJSON *segap_cfg_get(char rev[SEGAP_REV_SIZE]) { if (rev) strcpy(rev, "abc"); return cJSON_Duplicate(config, true); }
+cJSON *segap_cfg_stored(char rev[SEGAP_REV_SIZE]) { return segap_cfg_get(rev); }
 esp_err_t segap_cfg_edit(segap_cfg_edit_fn fn, void *arg, segap_by_t by, segap_cfg_result_t *res) {
     assert(by == SEGAP_BY_PAGE);
     segap_why_t w = { 0 };
@@ -442,6 +472,31 @@ static void test_diagnostics(void) {
     assert(says("failed") && says("There is no nowhere.example"));
 }
 
+static void test_remote(void) {
+    assert(POST("console", "{\"line\":\"status\"}") == 0); wait_done();
+    assert(atoi(f.status) == 200 && says("\"output\":\"two \\\"lines\\\"\\nof it\\n\"") && !strcmp(last, "status|0"));
+    POST("console", "{\"line\":\"restart\",\"dangerous\":true}"); wait_done();
+    assert(atoi(f.status) == 200 && !strcmp(last, "restart|1"));
+    POST("console", "{\"line\":\"hotspot\"}"); wait_done();
+    assert(atoi(f.status) == 403 && says("only on the device's own"));
+    assert(POST("console", "{}") == 400 && POST("console", "{\"line\":\"\"}") == 400 && POST("console", "{\"line\":5}") == 400 && GET("console") == 405);
+    assert(GET("crash") == 404 && POST("remote", "{}") == 400 && POST("remote", "{\"on\":1}") == 400 && remote && POST("remote", "{\"on\":false}") == 200 && !remote);
+    crash = (segap_crash_t){ .task = "sg_usb", .version = "0.2.1-901", .sha = "0123456789abcdef", .size = 0 };
+    assert(GET("crash") == 404);                    // only what the panic handler noted down
+    crash.size = sizeof dump;
+    for (size_t i = 0; i < sizeof dump; i++) dump[i] = (char)(i * 13 >> 4);
+    chunks = 0;
+    assert(GET("crash") == 200 && chunks == sizeof dump && !memcmp(f.out, dump, chunks) && strstr(answer_head("Content-Disposition"), "crash-0.2.1-901-01234567.bin"));
+    crash_error = ESP_FAIL; chunks = 0;             // broken off: no end, so the browser doesn't take it for whole
+    GET("crash");
+    assert(!f.sent);
+    crash_error = 0;
+    char keep[200]; strcpy(keep, cookie); cookie[0] = 0;
+    assert(GET("crash") == 401 && POST("console", "{\"line\":\"status\"}") == 401 && POST("remote", "{\"on\":true}") == 401 && !remote && POST("crash/erase", "") == 401 && crash.size);
+    strcpy(cookie, keep);
+    assert(POST("crash/erase", "") == 200 && !crash.size);
+}
+
 static void test_upload(void) {
     size_t n = 100001;
     char *img = malloc(n);
@@ -524,7 +579,7 @@ int main(void) {
     config = cJSON_Parse("{\"ssid\":\"SegAP-0001\",\"groups\":[{\"id\":\"g1\",\"password\":\"hotspot-pass\",\"gateway\":\"192.168.4.1\"}],\"esp32\":{\"uplinks\":[\"wifi\"],\"wifi\":[{\"ssid\":\"Office\",\"password\":\"wifi-secret\"}]}}");
     assert(segap_web_register(&(httpd_uri_t){ .uri = "/mine/*", .method = HTTP_GET, .handler = hello, .user_ctx = "mine" }, true) == ESP_OK);
     assert(!segap_httpd() && segap_web_start() == ESP_OK && segap_httpd() && uri_count == 2);
-    test_setup(); test_bodies(); test_calls(); test_jobs(); test_boards(); test_diagnostics(); test_upload(); test_pages(); test_login();
+    test_setup(); test_bodies(); test_calls(); test_jobs(); test_boards(); test_diagnostics(); test_remote(); test_upload(); test_pages(); test_login();
     const char *secrets[] = { "long enough", "even better", "hotspot-pass", "wifi-secret", "CODE-SECRET", "board-secret", "usb-secret", "taken over", "segap://" };
     for (size_t i = 0; i < sizeof secrets / sizeof *secrets; i++) assert(!strstr(logged, secrets[i]));
     puts("web server: all good");

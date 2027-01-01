@@ -39,10 +39,10 @@
 // EVENTS go through segap_emit() (core.h). Emitted by: segap_net ONLINE OFFLINE UPLINK_CHANGED HOTSPOT; segap_ts TAILNET_*;
 // segap_agent SERVER_*; the config store CONFIG; segap_usb BOARD_*; update.h UPDATE.
 //
-// START. segap_start() copies the config and creates the task "segap" (internal stack), which in this order: sets cJSON's
-// hooks, the log, sg_flash and NVS, LittleFS at /sg, a wanted reset, the config store, the event task, esp_netif and the default event
+// START. segap_start() starts the supervisor, copies the config and creates the task "segap" (internal stack), which in this order: judges
+// the last start, sets cJSON's hooks, the log, sg_flash and NVS, LittleFS at /sg, a wanted reset, the firmware's trial, the config store, the event task, esp_netif and the default event
 // loop, then segap_net_start, segap_usb_start, segap_ts_start, segap_agent_start, segap_web_start, the console. A component
-// that fails to start is logged and the others go on. Afterwards the task looks after the trial times, LED and button.
+// that fails to start is logged and the others go on; one that never returns restarts the board after 120 s. Afterwards the task looks after the trial times, LED and button.
 //
 // TASKS (stack KB, memory, priority). Internal memory is short: about 236 KB are free with Wi-Fi started.
 //   segap 8 int 5 | sg_flash 6 int 6 | sg_event 4 PSRAM 6 | sg_project 6 int 4 (the project's event callbacks)
@@ -52,10 +52,11 @@
 //   sg_ts 8 int 5 | sg_agent 12 PSRAM 5 | sg_ops 8 int 4 (changes) | sg_relay, sg_relay2 12 PSRAM 4 (calls to boards, pings, releases)
 //   sg_upload 8 PSRAM 4 (images to units) | sg_arms 8 PSRAM 5 (delivers confirms when the server is silent)
 //   sg_enroll 12 PSRAM 4 (only while enrolling) | httpd 10 PSRAM 5 | sg_web 8 PSRAM 4 (scan, upload)
+//   supervisor: a callback of esp_timer, once a second. sg_test 4 PSRAM 3 only for the console's crash tests.
 //   None is bound to a core. Internal stacks are asked for with MALLOC_CAP_DMA: plain xTaskCreate may take the slow LP memory.
 //   MicroLink's, while Tailscale runs: net_io 8 PSRAM 7, derp_tx 14 PSRAM 5 (core 0); coord 12 PSRAM 5, wg_mgr 8 int 7 (core 1).
 //
-// STORAGE. LittleFS /sg: config.a, config.b, config.new (config store only). NVS namespaces: segap (secrets), segap_radio,
+// STORAGE. LittleFS /sg: config.a, config.b, config.new (config store only), log.prev. NVS namespaces: segap (secrets), segap_guard, segap_radio,
 // segap_usb, segap_ts, segap_agent, segap_web; the library's: microlink, ml_peers, ml_wg.
 #pragma once
 #include "segap/agent.h"

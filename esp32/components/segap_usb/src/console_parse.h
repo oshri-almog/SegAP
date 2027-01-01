@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-typedef enum { CON_JSON, CON_OK, CON_TEXT } con_kind_t;
+typedef enum { CON_JSON, CON_OK, CON_TEXT } con_kind_t;     // CON_OK to "config set" takes only "OK saved...": another OK is an older command's
 typedef enum {
     CON_WAIT,           // no answer yet
     CON_DONE,           // answer: the JSON object, the text after "OK", or everything printed
@@ -23,6 +23,8 @@ typedef struct {
     size_t len, cap;
     bool skip;              // in a line that got too long
     int unknown;            // "ERR unknown command" so far: one may come from the newline sent first
+    size_t line_at;         // CON_TEXT: where the last line begins
+    bool answered;          // CON_TEXT: a line "OK ...", "ERR ..." or a JSON object was there. Most commands end with one, but not "log"
     con_result_t result;
     char *answer;           // free() it, or con_free() does
 } con_parser_t;

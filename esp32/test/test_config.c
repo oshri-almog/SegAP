@@ -78,7 +78,8 @@ static int guarded;
 static void guard(bool on) { guarded += on ? 1 : -1; assert(guarded == 0 || guarded == 1); }
 static const cfg_io_t io = { load, save, guard, sha };
 static void close_store(cfg_store_t *s) {
-    cfg_rules_wipe(s->doc); cfg_rules_wipe(s->pw); cfg_rules_wipe(s->back); cfg_rules_wipe(s->back_pw);
+    cfg_rules_wipe(s->doc); cfg_rules_wipe(s->pw); cfg_rules_wipe(s->back); cfg_rules_wipe(s->back_pw); cJSON_Delete(s->later);
+    cfg_rules_wipe(s->next.doc); cfg_rules_wipe(s->next.pw); cJSON_Delete(s->next.later);
     memset(s, 0, sizeof *s);
 }
 
@@ -110,7 +111,7 @@ static void check_doc(cJSON *d, const char *want, const char *what) {
     if (cfg_rules_readable(d, problems)) {
         cJSON *n = cfg_rules_prepare(d, cur, none, &pw);
         assert(n && pw);
-        cfg_rules_check(n, pw, problems);
+        cfg_rules_check(n, pw, problems, problems);         // both lists: on a board whose document is this version's own
         cJSON_Delete(n);
         cJSON_Delete(pw);
     }
@@ -315,7 +316,7 @@ static void test_outside(void) {
     cJSON_ReplaceItemInObjectCaseSensitive(d, "blockedMacs", list);
     set(d, "groups.0.password", "\"geheim\"");
     p = cJSON_CreateArray();
-    cfg_rules_check(d, NULL, p);
+    cfg_rules_check(d, NULL, p, p);
     assert(cJSON_GetArraySize(p) == 50);
     const cJSON *v;
     cJSON_ArrayForEach(v, p) assert(sg_utf8_ok(v->valuestring) && !strpbrk(v->valuestring, "\r\n") && !strstr(v->valuestring, "geheim"));
@@ -580,10 +581,122 @@ static void test_damage(void) {
     set_file(0, NULL, 0); set_file(1, NULL, 0);
 }
 
+// ---------------------------------------------------------------- a document that a newer version wrote
+
+#define NEW_LINK(id, name, serial, net, halow) "{\"id\":\"" id "\",\"name\":\"" name "\",\"serial\":\"" serial "\",\"mode\":\"PHONE_ROUTER\",\"gateway\":\"10.48." net ".1\"," \
+    "\"peerIp\":\"10.48." net ".2\",\"prefix\":24,\"shareBoard\":true,\"tailscale\":true,\"halow\":" halow "}"
+static const char newer[] = "{\"ssid\":\"SegAP\",\"activeProfile\":\"p1\",\"channel\":1,"
+    "\"groups\":[{\"id\":\"g1\",\"name\":\"Home\",\"password\":\"" PW "\",\"enabled\":true,\"gateway\":\"10.192.8.1\",\"prefix\":24,\"dhcpStart\":\"10.192.8.100\",\"dhcpEnd\":\"10.192.8.199\","
+    "\"on\":[\"radio0\",\"wifi:u2\",\"wifi:u3\",\"halow:u2\",\"halow:u3\"],\"tailscale\":true,\"shareSubnet\":true,\"canReach\":[\"g2\"],\"uplink\":\"usb:u1\",\"uplinkStrict\":true},"
+    "{\"id\":\"g2\",\"name\":\"Cameras\",\"password\":\"test-pass-2\",\"enabled\":true,\"gateway\":\"10.192.9.1\",\"prefix\":24,\"dhcpStart\":\"10.192.9.100\",\"dhcpEnd\":\"10.192.9.199\","
+    "\"on\":[\"halow:u4\"],\"ssid\":\"SegAP Cameras\",\"internet\":false,\"canReach\":[]}],"
+    "\"staticLeases\":[{\"mac\":\"0e:5e:a1:00:00:09\",\"groupId\":\"g1\",\"ip\":\"10.192.8.20\"}],"
+    "\"profiles\":[{\"id\":\"p1\",\"name\":\"Default\",\"ssid\":\"SegAP\",\"channel\":1,\"radios\":{\"wifi:u2\":{\"channel\":3},\"wifi:u3\":{\"channel\":9}}},"
+    "{\"id\":\"p2\",\"name\":\"Travel\",\"ssid\":\"Road\",\"channel\":11}],"
+    "\"usbLinks\":[{\"id\":\"u1\",\"name\":\"XIAO\",\"serial\":\"0E5EA1000001\",\"mode\":\"RC32_ROUTER\",\"internetSource\":true,"
+    "\"halow\":{\"mode\":\"sta\",\"ssid\":\"Field\",\"password\":\"" MASK "\",\"bases\":[\"0E:5E:A1:00:00:77\"]}},"
+    NEW_LINK("u2", "RC32 A", "0E5EA1000002", "1", "{\"mode\":\"ap\"}") "," NEW_LINK("u3", "RC32 B", "0E5EA1000003", "2", "{\"mode\":\"ap\"}") ","
+    NEW_LINK("u4", "RC32 C", "0E5EA1000004", "3", "{\"mode\":\"mesh_gw\",\"password\":\"" MASK "\"}") "],"
+    "\"esp32\":{\"halowRegion\":\"US\",\"uplinks\":[\"usb:u1\",\"wifi\",\"usbeth\"],\"wifi\":[{\"ssid\":\"Office\",\"password\":\"" MASK "\"}],"
+    "\"usbPort\":{\"use\":\"boards\"},\"gps\":{\"mode\":\"off\"},\"storage\":{\"enabled\":true}}}";
+#define HALOW(id) CFG_PW_HALOW id
+static const char newer_pw[] = "{\"Office\":\"secret-1\",\"" HALOW("u1") "\":\"field-pass\",\"" HALOW("u4") "\":\"mesh-pass-1\",\"" HALOW("u9") "\":\"old-pass-1\","
+    "\"something a later version keeps here, whatever it is\":{\"x\":[1,2]}}";
+
+static cfg_result_t put_doc(cfg_store_t *s, const cJSON *d, bool server, cJSON *problems) { uint32_t bits; return cfg_store_put(s, d, server, problems, &bits); }
+
+static void test_newer(void) {
+    cfg_store_t s;
+    uint32_t bits;
+    cJSON *d = J(newer), *pw = J(newer_pw), *p = cJSON_CreateArray();
+    char *text = cfg_rules_text(d), *pw_text = cfg_rules_text(pw);
+    // this version's own board doesn't take it: as ever, with all the reasons
+    fresh(&s);
+    assert(!s.later || !cJSON_GetArraySize(s.later));
+    assert(put_doc(&s, d, true, p) == CFG_REFUSED && has(p, "Home: this board can't share its network on Tailscale") && has(p, "Home: this board has only one network at a time") &&
+           has(p, "This board has one Wi-Fi network: only one can be switched on (Networks tab)") && has(p, "Uplinks: 'usb:u1' is not one of usb, wifi, eth") &&
+           has(p, "Uplinks: 'usbeth' is not one of usb, wifi, eth") && has(p, "RC32 A: devices behind the RC32 can't use this board's Tailscale") &&
+           has(p, "Home: this board has one uplink for everything - set the uplink to auto") && has(p, "Fixed IP for 0e:5e:a1:00:00:09: this board can't give fixed IPs"));
+    close_store(&s);
+    // but it lies in the flash: the newer version wrote it there
+    cfg_file_t f = { .count = 9, .doc = text, .pw = pw_text, .doc_len = strlen(text), .pw_len = strlen(pw_text) };
+    size_t n;
+    uint8_t *e = cfg_file_encode(&f, &n);
+    e[4] |= 2;                                          // a mark this version doesn't know in the trial's field
+    for (int i = 4; i < 5; i++) { uint32_t c = sg_crc32(sg_crc32(0, e, 20), e + CFG_FILE_HEAD, n - CFG_FILE_HEAD); for (int k = 0; k < 4; k++) e[20 + k] = (uint8_t)(c >> 8 * k); }
+    set_file(0, e, n); set_file(1, NULL, 0);
+    free(e);
+    assert(cfg_store_load(&s, &io) == CFG_LOADED && !s.trial && cJSON_GetArraySize(s.later) >= 8);
+    // a new Wi-Fi network, by the board's own ways
+    cJSON *x = cJSON_Duplicate(s.doc, true);
+    assert(!cfg_rules_set_wifi(x, "Cafe", "secret-2") && put_doc(&s, x, false, p = (cJSON_Delete(p), cJSON_CreateArray())) == CFG_OK && !cJSON_GetArraySize(p));
+    cJSON_Delete(x);
+    assert(!strcmp(txt(s.pw, "Cafe"), "secret-2") && !strcmp(txt(s.pw, "Office"), "secret-1") && !strcmp(txt(s.pw, HALOW("u1")), "field-pass") && !strcmp(txt(s.pw, HALOW("u4")), "mesh-pass-1"));
+    assert(!cJSON_GetObjectItemCaseSensitive(s.pw, HALOW("u9")));       // its link is gone
+    assert(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(s.pw, "something a later version keeps here, whatever it is"), "x")) == 2);
+    assert(restart(&s) == CFG_LOADED && !strcmp(txt(s.pw, HALOW("u1")), "field-pass") && !strcmp(txt(s.pw, "Cafe"), "secret-2"));
+    // another profile, and back
+    x = cJSON_Duplicate(s.doc, true);
+    assert(!cfg_rules_select_profile(x, "p2") && put_doc(&s, x, true, p) == CFG_OK && s.trial && !strcmp(SSID(s), "Road") && cfg_store_confirm(&s) == CFG_OK && cJSON_GetArraySize(s.later) >= 8);
+    assert(!cfg_rules_select_profile(x, "p1") && put_doc(&s, x, false, p) == CFG_OK && !strcmp(SSID(s), "SegAP"));
+    cJSON_Delete(x);
+    const cJSON *radios = cJSON_GetObjectItem(at(s.doc, "profiles", 0), "radios");
+    assert(cJSON_GetObjectItem(cJSON_GetObjectItem(radios, "wifi:u3"), "channel")->valueint == 9);     // what this version doesn't know is still there
+    assert(cJSON_GetArraySize(cJSON_GetObjectItem(at(s.doc, "groups", 0), "on")) == 5 && cJSON_IsTrue(cJSON_GetObjectItem(at(s.doc, "groups", 1), "enabled")));
+    // the server changes one name, or a HaLow password
+    assert(change(&s, "groups.1.name", "\"Cams\"", true, &bits) == CFG_OK && bits == CFG_OTHER && !s.trial);
+    assert(change(&s, "usbLinks.0.halow.password", "\"field-pass-2\"", true, &bits) == CFG_OK && bits == CFG_OTHER && !strcmp(txt(s.pw, HALOW("u1")), "field-pass-2"));
+    char *t = cfg_rules_text(s.doc);
+    assert(!strstr(t, "field-pass") && !strstr(t, "mesh-pass"));
+    cJSON_free(t);
+    // what is wrong is refused as ever
+    assert(change(&s, "ssid", "\"\"", true, NULL) == CFG_REFUSED && change(&s, "groups.0.gateway", "\"10.192.9.7\"", true, NULL) == CFG_REFUSED);
+    assert(change(&s, "groups.0.uplink", "\"usb:u7\"", true, NULL) == CFG_REFUSED && change(&s, "esp32.uplinks", "[\"usb:u7\"]", true, NULL) == CFG_REFUSED);
+    assert(change(&s, "groups.0.canReach", "[\"g7\"]", true, NULL) == CFG_REFUSED);
+    // the server takes it all out: this version's own document again, and from then on the limits count
+    x = base();
+    assert(put_doc(&s, x, true, p) == CFG_OK && s.trial && !cJSON_GetArraySize(s.later) && cfg_store_undo(&s, &bits) == CFG_OK && cJSON_GetArraySize(s.later) >= 8);
+    assert(put_doc(&s, x, false, p) == CFG_OK && !cJSON_GetArraySize(s.later) && put_doc(&s, d, false, p) == CFG_REFUSED);
+    cJSON_Delete(x);
+    close_store(&s);
+    cJSON_free(text); cJSON_free(pw_text); cJSON_Delete(d); cJSON_Delete(pw); cJSON_Delete(p);
+}
+
+// Safe mode 2: what was there before the last change, until somebody changes something
+static void test_previous(void) {
+    cfg_store_t s;
+    fresh(&s);
+    assert(!cfg_store_previous(&s));
+    assert(change(&s, "ssid", "\"OLD\"", false, NULL) == CFG_OK && change(&s, "ssid", "\"NEW\"", false, NULL) == CFG_OK && restart(&s) == CFG_LOADED);
+    saves = 0;
+    assert(cfg_store_previous(&s) && !strcmp(SSID(s), "OLD") && !saves && !s.trial);
+    assert(restart(&s) == CFG_LOADED && !strcmp(SSID(s), "NEW"));       // in memory only
+    // a change meanwhile is one of the last configuration, runs from the next start on, and the older one stays however often that happens
+    for (int i = 1; i <= 3; i++) {
+        assert(cfg_store_previous(&s) && !strcmp(txt(s.next.doc, "ssid"), i == 1 ? "NEW" : "BY SERVER"));
+        cJSON *d = cJSON_Duplicate(s.next.doc, true), *p = cJSON_CreateArray();
+        uint32_t bits;
+        assert(cfg_store_put(&s, d, true, p, &bits) == CFG_SAME);           // the server repeats what it has
+        cJSON_ReplaceItemInObject(d, "channel", cJSON_CreateNumber(i));
+        cJSON_ReplaceItemInObject(d, "ssid", cJSON_CreateString("BY SERVER"));
+        assert(cfg_store_put(&s, d, true, p, &bits) == CFG_OK && bits & CFG_HOTSPOT && !s.trial && !strcmp(SSID(s), "OLD"));
+        assert(cfg_store_confirm(&s) == CFG_SAME && cfg_store_undo(&s, &bits) == CFG_SAME);
+        assert(restart(&s) == CFG_LOADED && !strcmp(SSID(s), "BY SERVER") && cJSON_GetObjectItem(s.doc, "channel")->valueint == i);
+        cJSON_Delete(d); cJSON_Delete(p);
+    }
+    assert(cfg_store_previous(&s) && !strcmp(SSID(s), "OLD") && restart(&s) == CFG_LOADED);
+    // a change of the server's that was kept
+    assert(change(&s, "ssid", "\"SRV\"", true, NULL) == CFG_OK && cfg_store_confirm(&s) == CFG_OK && restart(&s) == CFG_LOADED && cfg_store_previous(&s) && !strcmp(SSID(s), "BY SERVER"));
+    // one that was undone leaves the same in both files: there is no older one, and nobody is told so
+    uint32_t bits;
+    assert(restart(&s) == CFG_LOADED && change(&s, "ssid", "\"BAD\"", true, NULL) == CFG_OK && cfg_store_undo(&s, &bits) == CFG_OK && !cfg_store_previous(&s) && !s.next.doc && !strcmp(SSID(s), "SRV"));
+    close_store(&s);
+}
+
 int main(void) {
     setbuf(stdout, NULL);
     srand(1);
-    test_rules(); test_outside(); test_text(); test_diff(); test_edits(); test_store(); test_damage(); test_noise();
+    test_rules(); test_outside(); test_text(); test_diff(); test_edits(); test_store(); test_damage(); test_newer(); test_previous(); test_noise();
     set_file(0, NULL, 0); set_file(1, NULL, 0);
     puts("config: all good");
 }

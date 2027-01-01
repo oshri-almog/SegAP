@@ -145,6 +145,52 @@ esp_err_t segap_update_fetch(const char *url, const char *version, const char *s
     upd_fetches++;
     return ESP_OK;
 }
+static struct { uint32_t size, hold_s; char sha[65]; int installs; } inst;
+esp_err_t segap_update_image(const void *image, size_t size, const char *sha, uint32_t hold_s, segap_why_t *why) {
+    assert(image && size && why);
+    esp_err_t e = fail_next(why);
+    if (e != ESP_OK) return e;
+    inst.size = size; inst.hold_s = hold_s; strcpy(inst.sha, sha); inst.installs++;
+    upd.state = SEGAP_UPDATE_READY;
+    return ESP_OK;
+}
+static int kept, went_back_n;
+esp_err_t segap_confirm_update(void) { esp_err_t e = fail_next(NULL); if (e == ESP_OK) { kept++; upd.trial = false; } return e; }
+esp_err_t segap_update_back(segap_why_t *why) { esp_err_t e = fail_next(why); if (e == ESP_OK) went_back_n++; return e; }
+// Looking after it from a distance
+static atomic_bool remote_on = true;
+static segap_safe_t safe_mode;
+static segap_crash_t crash;
+static uint8_t dump[300000];
+static char console_line[700];
+static size_t console_size;
+static uint32_t console_ms;             // the time it gets; 0 = not asked
+bool segap_remote_allowed(void) { return remote_on; }
+segap_safe_t segap_safe_mode(void) { return safe_mode; }
+bool segap_crash(segap_crash_t *out) { *out = crash; return crash.task[0]; }
+esp_err_t segap_crash_read(uint32_t at, void *buf, size_t *n) {
+    if (at >= crash.size) *n = 0;
+    else if (*n > crash.size - at) *n = crash.size - at;
+    memcpy(buf, dump + at, *n);
+    return fail_next(NULL);
+}
+esp_err_t segap_crash_erase(void) { esp_err_t e = fail_next(NULL); if (e == ESP_OK) memset(&crash, 0, sizeof crash); return e; }
+esp_err_t segap_console_run(const char *line, bool dangerous, uint32_t ms, char **out, segap_why_t *why) {
+    *out = NULL;
+    assert(ms >= 1000 && ms <= 30000);
+    strcpy(console_line, line);
+    console_ms = ms;
+    if (!strcmp(line, "restart") && !dangerous) return segap_fail(why, ESP_ERR_NOT_ALLOWED, "This command can interrupt the device: send it with \"dangerous\"");
+    esp_err_t e = fail_next(why);
+    if (e != ESP_OK) return e;
+    *out = malloc(console_size + 20);
+    for (size_t i = 0; i < console_size; i++) (*out)[i] = i % 100 == 99 ? '\n' : 'a' + i / 100 % 26;
+    strcpy(*out + console_size, "the end \xff\n");
+    return ESP_OK;
+}
+int segap_watch_add(const char *task, uint32_t limit) { (void)task; assert(limit == 180); return 0; }
+void segap_alive(int n) { (void)n; }
+void segap_busy(int n, uint32_t s) { (void)n; assert(s > 100); }
 cJSON *segap_warnings(void) { return warnings ? cJSON_Duplicate(warnings, true) : cJSON_CreateArray(); }
 cJSON *segap_project_telemetry(void) { return project ? cJSON_Duplicate(project, true) : NULL; }
 esp_err_t segap_project_op(const char *name, const cJSON *args, cJSON *answer, segap_why_t *why) {
@@ -160,6 +206,8 @@ cJSON *segap_cfg_get(char rev[SEGAP_REV_SIZE]) {
     pthread_mutex_unlock(&cfg_lock);
     return c;
 }
+static bool cfg_later;                  // safe mode 2: changes count after it
+cJSON *segap_cfg_stored(char rev[SEGAP_REV_SIZE]) { return segap_cfg_get(rev); }
 void segap_cfg_rev(char rev[SEGAP_REV_SIZE]) {
     pthread_mutex_lock(&cfg_lock);
     strcpy(rev, cfg_rev);
@@ -178,7 +226,8 @@ static esp_err_t store_locked(cJSON *doc, segap_cfg_result_t *res) {
         cJSON_Delete(cfg);
         cfg = cJSON_Duplicate(doc, true);
         snprintf(cfg_rev, sizeof cfg_rev, "rev%d", ++cfg_writes);
-        trial = SEGAP_CFG_TRIAL_S;
+        trial = cfg_later ? 0 : SEGAP_CFG_TRIAL_S;
+        res->later = cfg_later;
     }
     strcpy(res->rev, cfg_rev);
     return e;
@@ -1800,7 +1849,148 @@ static void test_releases(void) {
 }
 #endif
 
+static void test_remote(void) {
+    // the console
+    console_size = 0;
+    expect("diag.console", "{\"line\":\"status\"}", "\"data\":{\"output\":\"the end ?\\n\",\"truncated\":false}");
+    assert(!strcmp(console_line, "status"));
+    expect("diag.console", "{\"line\":\"restart\"}", "\"code\":\"forbidden\",\"message\":\"This command can interrupt the device");
+    expect("diag.console", "{\"line\":\"restart\",\"dangerous\":true,\"timeoutMs\":30000}", "\"ok\":true");
+    static const char *const no[] = { "{}", "{\"line\":5}", "{\"line\":\"\"}", "{\"line\":\"x\",\"timeoutMs\":999}", "{\"line\":\"x\",\"timeoutMs\":30001}" };
+    for (size_t i = 0; i < sizeof no / sizeof *no; i++) expect("diag.console", no[i], "\"code\":\"invalid\"");
+    // a request that waited behind others: only what is left of the server's patience, and nothing at all in its last second
+    static const struct { int64_t waited; uint32_t ms; } late[] = { { 500, 10000 }, { 9000, 6000 }, { 14500, 0 } };
+    for (size_t i = 0; i < sizeof late / sizeof *late; i++) {
+        cJSON *m = cJSON_Parse("{\"t\":\"req\",\"id\":\"r-1\",\"op\":\"diag.console\",\"args\":{\"line\":\"restart\",\"dangerous\":true},\"timeoutMs\":15000}");
+        request_t *r = proto_request(m, 1000);
+        op_result_t w;
+        console_ms = 0;
+        ops_run(r, 1000 + late[i].waited, false, &w);
+        assert(console_ms == late[i].ms && has(w.text, late[i].ms ? "\"ok\":true" : "\"code\":\"timeout\""));
+        request_free(r);
+        free(w.text);
+    }
+    console_size = 200000;                              // the end of it counts, from a whole line on
+    op_result_t o;
+    char *t = run_op("diag.console", "{\"line\":\"log 2000\"}", &o), *out = strstr(t, "\"output\":\"") + 10;
+    assert(has(t, "\"truncated\":true") && has(t, "the end ?") && strlen(out) < 67000 && strlen(out) > 60000 && strcspn(out, "\\") == 99);
+    free(t);
+    console_size = 0;
+
+    // a crash: nothing, only what the panic handler noted, a whole dump
+    expect("diag.coredump", "{}", "\"data\":{\"size\":0,\"version\":null,\"elfSha\":null,\"task\":null,\"pc\":null,\"reason\":null}");
+    crash = (segap_crash_t){ .task = "sg_usb", .sha = "0123456789abcdef", .version = "0.2.1-901", .pc = 0x4ff01234, .reason = "assert failed: x" };
+    const char *what = "\"version\":\"0.2.1-901\",\"elfSha\":\"0123456789abcdef\",\"task\":\"sg_usb\",\"pc\":\"0x4ff01234\",\"reason\":\"assert failed: x\"}";
+    expect("diag.coredump", "{\"offset\":0}", what);
+    crash.size = sizeof dump;
+    for (size_t i = 0; i < sizeof dump; i++) dump[i] = (uint8_t)(i * 7 + i / 256);
+    expect("diag.coredump", "{}", what);
+    size_t at = 0;
+    while (at < crash.size) {
+        char args[60];
+        snprintf(args, sizeof args, "{\"offset\":%zu,\"length\":196608}", at);
+        t = run_op("diag.coredump", args, &o);
+        cJSON *m = cJSON_Parse(t);
+        const char *b64 = ag_json_str(cJSON_GetObjectItem(m, "data"), "data");
+        long n = ag_b64_size(b64);
+        uint8_t *raw = malloc(n);
+        ag_b64_decode(b64, raw);
+        assert(n > 0 && at + n <= crash.size && !memcmp(raw, dump + at, n));
+        at += n;
+        free(raw); free(t); cJSON_Delete(m);
+    }
+    assert(at == crash.size);
+    expect("diag.coredump", "{\"offset\":300000}", "\"data\":\"\"");
+    expect("diag.coredump", "{\"length\":196609}", "\"code\":\"invalid\"");
+    // the switch: no stacks, no console, no image; what crashed and the way back stay
+    remote_on = false;
+    expect("diag.coredump", "{\"offset\":0}", "\"code\":\"forbidden\",\"message\":\"Remote access for tests is switched off");
+    expect("diag.coredump", "{}", what);
+    expect("diag.console", "{\"line\":\"status\"}", "\"code\":\"forbidden\"");
+    expect("segapd.install", "{}", "\"code\":\"forbidden\"");
+    remote_on = true;
+    expect("diag.coredump", "{\"erase\":true}", "\"ok\":true,\"data\":{}");
+    assert(!crash.task[0]);
+
+    // an image from the server
+    enum { SIZE = 300000 };
+    char sum[65], args[400];
+    upd = (segap_update_status_t){ 0 };
+    uint8_t *im = make_image(SIZE, sum);
+    memset(im + 48, 0, 32);
+    strcpy((char *)im + 48, "0.2.1-2");
+    ag_sha256_t s;
+    ag_sha256_begin(&s); ag_sha256_add(&s, im, SIZE); ag_sha256_end(&s, sum);
+    assert(expect_put(im, "fw1", SIZE, sum, 0, 196608, ESP_OK, 196608));
+#define INSTALL(v, size, more) (snprintf(args, sizeof args, "{\"blobId\":\"fw1\",\"size\":%d,\"sha256\":\"%s\",\"version\":\"%s\"%s}", size, sum, v, more), args)
+    expect("segapd.install", INSTALL("0.2.1-2", SIZE, ""), "isn't complete");
+    assert(expect_put(im, "fw1", SIZE, sum, 196608, SIZE - 196608, ESP_OK, SIZE));
+    expect("segapd.install", INSTALL("0.2.1-3", SIZE, ""), "The image holds version '0.2.1-2', not 0.2.1-3");
+    expect("segapd.install", INSTALL("0.2.1-2", SIZE - 1, ""), "another size or SHA-256");
+    expect("segapd.install", INSTALL("0.2.1-2", SIZE, ",\"holdMin\":61"), "\"code\":\"invalid\"");
+    expect("segapd.install", INSTALL("0.1.0-1", SIZE, ""), "installed already");
+    expect("segapd.install", INSTALL("newest", SIZE, ""), "version must look like");
+    upd.trial = true;
+    expect("segapd.install", INSTALL("0.2.1-2", SIZE, ""), "\"code\":\"busy\"");
+    upd.trial = false;
+    // an upgrade from a release is under way: what is noted down of it stays
+    segap_secret_set("agent.upgrade", "0.1.0-1 0.2.2-1");
+    for (int i = 0; i < 2; i++) {
+        upd.state = i ? SEGAP_UPDATE_READY : SEGAP_UPDATE_LOADING;
+        expect("segapd.install", INSTALL("0.2.1-2", SIZE, ""), "\"code\":\"busy\",\"message\":\"An update is under way already\"");
+        assert(!strcmp(secret_of("agent.upgrade"), "0.1.0-1 0.2.2-1") && !inst.installs);
+    }
+    upd.state = SEGAP_UPDATE_NONE;
+    segap_secret_set("agent.upgrade", NULL);
+    next_error = ESP_ERR_INVALID_ARG;
+    strcpy(next_why, "This firmware is for another chip");
+    expect("segapd.install", INSTALL("0.2.1-2", SIZE, ""), "This firmware is for another chip");
+    assert(!secret_of("agent.upgrade") && !inst.installs);
+    expect("segapd.install", INSTALL("0.2.1-2", SIZE, ",\"holdMin\":60"), "\"ok\":true,\"data\":{\"version\":\"0.2.1-2\"}");
+    assert(inst.installs == 1 && inst.size == SIZE && inst.hold_s == 3600 && !strcmp(inst.sha, sum) && !strcmp(secret_of("agent.upgrade"), "0.1.0-1 0.2.1-2") && !dropped("fw1"));
+    strcpy(upd.version, "0.2.1-2");
+    expect("segapd.upgrade.status", "{}", "\"phase\":\"started\",\"version\":\"0.2.1-2\"");
+    free(im);
+    // after the restart: kept, then given back
+    strcpy(ident.version, "0.2.1-2");
+    upd = (segap_update_status_t){ .trial = true };
+    expect("segapd.upgrade.status", "{}", "0.2.1-2 runs on trial: it stays once it has proven itself");
+    upd.hold_s = 1800;
+    expect("segapd.upgrade.status", "{}", "0.2.1-2 runs on trial: it goes back 30 minutes after its start unless somebody keeps it");
+    expect("segapd.confirm", "{}", "\"ok\":true,\"data\":{}");
+    assert(kept == 1 && !upd.trial);
+    next_error = ESP_ERR_NOT_FOUND;
+    strcpy(next_why, "There is no other firmware on this device that could run");
+    expect("segapd.back", "{}", "\"code\":\"unavailable\",\"message\":\"There is no other firmware");
+    expect("segapd.back", "{}", "\"ok\":true,\"data\":{}");
+    assert(went_back_n == 1 && !strcmp(secret_of("agent.upgrade"), "0.1.0-1 0.2.1-2 back"));
+    strcpy(ident.version, "0.1.0-1");
+    expect("segapd.upgrade.status", "{}", "\"rolledBack\":true");
+    segap_secret_set("agent.upgrade", NULL);
+    upd = (segap_update_status_t){ 0 };
+    // what the reports say
+    safe_mode = SEGAP_SAFE_1;
+    crash = (segap_crash_t){ .task = "sg_usb", .version = "0.2.1-901", .reason = "assert failed: x" };
+    t = tel_message(7, false);
+    assert(has(t, "\"safeMode\":1,\"crash\":\"0.2.1-901 in sg_usb: assert failed: x\""));
+    free(t);
+    safe_mode = SEGAP_SAFE_NO;
+    memset(&crash, 0, sizeof crash);
+    // safe mode 2: a change is stored, and nobody waits for a network that doesn't follow it
+    default_config();
+    cfg_later = true;
+    waits = 0;
+    expect("config.put", "{\"config\":{\"ssid\":\"later\"},\"baseRev\":\"rev0\"}", "\"applied\":false");
+    assert(!waits && cfg_writes == 1 && !trial);
+    cfg_later = false;
+    default_config();
+}
+
 static void test_caps(void) {
+    char *yes = proto_hello(&ident, "m", "r", NOW, PROTO_CAN_HOLD_IMAGES | PROTO_CAN_REMOTE), *no_room = proto_hello(&ident, "m", "r", NOW, PROTO_CAN_REMOTE), *off = proto_hello(&ident, "m", "r", NOW, 3);
+    assert(has(yes, "\"diag.console\"") && has(yes, "\"segapd.install\"") && has(no_room, "\"diag.console\"") && !has(no_room, "\"segapd.install\"") && !has(off, "\"diag.console\"") && !has(off, "\"segapd.install\""));
+    assert(has(off, "\"diag.coredump\"") && has(off, "\"segapd.trial\""));
+    free(yes); free(no_room); free(off);
     char *all = proto_hello(&ident, "m", "r", NOW, PROTO_CAN_HOLD_IMAGES | PROTO_CAN_UPGRADE), *few = proto_hello(&ident, "m", "r", NOW, 0);
     static const char *const always[] = { "\"node.sign\"", "\"node.tunnel\"", "\"node.confirm\"", "\"usb.pair\"", "\"addressing\"" }, *const sometimes[] = { "\"node.blob\"", "\"segapd.upgrade\"" };
     for (int i = 0; i < 5; i++) assert(has(all, always[i]) && has(few, always[i]));
@@ -1902,6 +2092,13 @@ static void print_messages(void) {
     print_op("res.watch", "watch.set", "{\"seconds\":0}");
     print_op("res.watch", "watch.set", "{\"seconds\":300}");
     print_op("res.logs", "logs.get", "{\"kind\":\"usb\"}");
+    print_op("res.console", "diag.console", "{\"line\":\"status\"}");
+    print_op("res.coredump", "diag.coredump", "{}");
+    crash = (segap_crash_t){ .size = 1000, .task = "sg_usb", .sha = "0123456789abcdef", .version = "0.2.1-901", .pc = 0x4ff01234, .reason = "assert failed: x" };
+    print_op("res.coredump", "diag.coredump", "{\"offset\":0}");
+    print("tel", tel_message(40, false));
+    memset(&crash, 0, sizeof crash);
+    print_op("res", "segapd.confirm", "{}");
     print_op("res.ping", "diag.ping", "{\"target\":\"example.com\"}");
     print_op("res.ping", "diag.ping", "{\"target\":\"10.9.9.9\"}");
     print_op("res", "rc32.login.set", "{\"serial\":\"0E5EA100DD60\",\"user\":\"\",\"pass\":\"x\"}");
@@ -2081,6 +2278,7 @@ int main(int argc, char **argv) {
 #endif
         test_ops();
         test_caps();
+        test_remote();
         test_session();
         test_noise();
         puts("test_agent ok");

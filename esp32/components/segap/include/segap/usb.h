@@ -69,9 +69,11 @@ esp_err_t segap_usb_login_set(const char *serial, const char *user, const char *
 
 // One line on the board's console and its answer, one conversation at a time per board.
 // SEGAP_ANSWER_JSON: the answer is the JSON line; SEGAP_ANSWER_OK: the text after "OK"; an "ERR ..." line is ESP_FAIL with the
-// board's text; SEGAP_ANSWER_TEXT: everything printed within timeout_ms. Refused: line ends and other control characters in
+// board's text; SEGAP_ANSWER_TEXT: everything printed within timeout_ms, sooner over after a line "OK ...", "ERR ..." or a JSON object and
+// 0.3 s of silence. Without such a line (but for "log") the board's answer is still to come: for 30 s, or until it is there, the next
+// conversation gets ESP_ERR_INVALID_STATE. Refused: line ends and other control characters in
 // line, more than 6000 characters. *answer: caller owns (free), NULL on errors; may be a secret: don't log it.
-// ESP_ERR_NOT_FOUND: no such board. ESP_ERR_INVALID_STATE: still in use after timeout_ms. [waits: 2 * timeout_ms]
+// ESP_ERR_NOT_FOUND: no such board. ESP_ERR_INVALID_STATE: still in use after timeout_ms, at most 5 s. [waits: timeout_ms + 5 s]
 typedef enum { SEGAP_ANSWER_JSON, SEGAP_ANSWER_OK, SEGAP_ANSWER_TEXT } segap_answer_t;
 esp_err_t segap_usb_console(const char *serial, const char *line, segap_answer_t kind, uint32_t timeout_ms, char **answer, segap_why_t *why);
 

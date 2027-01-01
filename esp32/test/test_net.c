@@ -33,6 +33,10 @@ static void test_config(void) {
 
     c = cfg("{}");
     assert(!c.ap.enabled && c.ap.channel == 6 && c.ap.max_clients == 10 && c.up.n_order == 3 && c.up.order[2] == NET_ETH && c.ap.security == NET_WPA2);
+    // a newer version's document: the first network that is on, its boards as "usb", the rest left out
+    c = cfg("{\"ssid\":\"A\",\"groups\":[{\"id\":\"g1\",\"on\":[\"radio0\",\"wifi:u2\"],\"canReach\":[\"g2\"]},{\"id\":\"g2\",\"on\":[\"halow:u4\"]}],"
+            "\"esp32\":{\"uplinks\":[\"usbeth\",\"usb:u2\",\"wifi\",\"usb.u1\",\"usbport\",\"eth\"]}}");
+    assert(c.ap.enabled && !strcmp(c.ap.group_id, "g1") && c.up.n_order == 3 && c.up.order[0] == NET_USB && c.up.order[1] == NET_WIFI && c.up.order[2] == NET_ETH);
     // wrong types and values everywhere: defaults, no crash
     c = cfg("{\"ssid\":7,\"channel\":\"6\",\"maxClients\":-3,\"txPower\":1e300,\"groups\":{\"a\":1},\"blockedMacs\":\"x\",\"esp32\":[1,2],\"bandwidth40\":1}");
     assert(!c.ap.enabled && c.ap.channel == 6 && c.ap.max_clients == 10 && c.ap.tx_dbm == 0 && !c.ap.ht40);

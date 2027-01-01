@@ -109,7 +109,9 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
 <div id="app" hidden>
   <div class="note" id="next" hidden><p></p></div>
   <div class="note warn" id="warnings" role="status" hidden></div>
-  <div class="note" id="trial" hidden><p>This firmware is new and on trial. It is kept once the board has been online for a minute. Without that, the next restart brings back the one before.</p>
+  <div class="note bad" id="safe" hidden><p><b>Safe mode.</b> The board crashed several times, so only what is needed to reach it runs. Install another firmware, or start it normally again.</p>
+    <p><button id="safe-off">Leave safe mode (restarts)</button></p><p class="msg" role="status"></p></div>
+  <div class="note" id="trial" hidden><p id="trial-text"></p>
     <p><button id="keep">Keep it now</button></p><p class="msg" role="status"></p></div>
   <div id="cards">
   <section><h2>Overview</h2><ul id="overview"></ul></section>
@@ -180,7 +182,7 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
     <details><summary>Update the firmware</summary>
     <form id="firmware-form">
       <label>Firmware file (.bin)<input type="file" name="file" accept=".bin,application/octet-stream" required></label>
-      <p class="hint">The board checks that the file fits it, restarts, and tries the new firmware. If that one doesn't get online, the next restart brings the old one back.</p>
+      <p class="hint">The board checks that the file fits it, restarts, and tries the new firmware. If that one doesn't get online, or doesn't reach the management server of an enrolled board, the old one comes back by itself.</p>
       <progress max="1" value="0" hidden></progress>
       <button class="main">Upload and restart</button><p class="msg" role="status"></p>
     </form></details>
@@ -192,9 +194,13 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
       <label>The new password again<input type="password" name="again" autocomplete="new-password" required maxlength="64"></label>
       <button class="main">Change password</button><p class="msg" role="status"></p>
     </form></details>
+    <details id="remote-box"><summary>Remote access for tests</summary>
+    <form id="remote-form"><p class="hint">Whoever controls the management server can run any firmware on this device while this is on. Images aren't signed yet. It also opens the console below and the crash dump to the server's administrators.</p>
+      <label class="check"><input type="checkbox" name="on">Remote access for tests is on</label>
+      <button>Save</button><p class="msg" role="status"></p></form></details>
     <details><summary>Restart or reset</summary>
       <form id="restart-form"><p class="hint">A restart takes about 20 seconds and keeps all settings.</p><button>Restart</button><p class="msg" role="status"></p></form>
-      <form id="reset-form"><h3>Reset to a new board</h3><p class="hint">Deletes the settings, passwords, the enrollment and the Tailscale login. The firmware stays. Afterwards the board opens its first hotspot again, with a new password that is printed on its USB console.</p>
+      <form id="reset-form"><h3>Reset to a new board</h3><p class="hint">Deletes the settings, passwords, the enrollment, the Tailscale login and the stored log. The firmware stays, and an SD card is not erased. Afterwards the board opens its first hotspot again, with a new password that is printed on its USB console.</p>
       <label>Type RESET to confirm<input name="word" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
       <button class="danger">Delete everything</button><p class="msg" role="status"></p></form></details></section>
 
@@ -207,7 +213,14 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
     <form id="ping-form"><h3>Ping</h3>
       <label>Address or name<input name="target" value="1.1.1.1" required maxlength="100" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
       <label>Through<select name="uplink"><option value="">the connection in use</option><option value="usb">HaLow board</option><option value="wifi">Wi-Fi</option><option value="eth">Ethernet</option></select></label>
-      <button>Ping</button><p class="msg" role="status"></p></form></details></section>
+      <button>Ping</button><p class="msg" role="status"></p></form>
+    <div id="crash" hidden><h3>Last crash</h3><p id="crash-text"></p>
+      <div class="row"><a id="crash-get" href="/api/v1/crash" download>Download the dump</a><button id="crash-erase">Remove</button></div>
+      <p class="hint">The dump holds parts of the memory, perhaps with passwords in it. Give it only to people you trust.</p><p class="msg" role="status"></p></div>
+    <form id="console-form"><h3>Console</h3>
+      <label>Command<input name="line" required maxlength="600" value="help" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <label class="check"><input type="checkbox" name="dangerous">Allow commands that interrupt the device (restart, crash, safe, ...)</label>
+      <button>Run</button><p class="msg" role="status"></p><pre id="console-out" tabindex="0" aria-label="Output" hidden></pre></form></details></section>
 
   <section><h2>Log</h2>
     <details id="log-box"><summary>Show the log</summary>
@@ -410,6 +423,14 @@ function drawNotes(s, sv) {
   $("warnings").hidden = !warnings.length;
   $("warnings").replaceChildren(...warnings.map(w => el("p", { textContent: w })));
   $("trial").hidden = !(s.update && s.update.trial);
+  $("trial-text").textContent = "This firmware is new and on trial. It is kept once the board has been " + (sv.enrolled ? "connected to its management server" : "online") +
+    " for a minute. Without that, the one before comes back, by itself or with the next restart.";
+  $("safe").hidden = !s.safeMode;
+  const c = s.crash;
+  $("crash").hidden = !c;
+  if (c) $("crash-text").textContent = c.reason + ". Task " + c.task + ", firmware " + (c.version || "unknown") + ", at " + c.pc + (c.size ? "" : ". There is no dump of it") + ".";
+  $("crash-get").hidden = !(c && c.size);
+  if (!$("remote-box").open) $("remote-form").elements.on.checked = !!s.remote;
 }
 
 let wifiDrawn = "";
@@ -471,6 +492,17 @@ form("login-form", async f => { await api("POST", "login", { password: f.passwor
 form("password-form", async f => { same(f); await api("POST", "password", { old: f.old.value, password: f.password.value }); clear(f); return "The password is changed. Other browsers must log in again."; });
 button("logout", async () => { await api("POST", "logout"); settings = now = null; location.reload(); });
 button("keep", async () => { await api("POST", "firmware/keep"); await poll(); }, $("trial").querySelector(".msg"));
+
+button("safe-off", async () => { await api("POST", "console", { line: "safe off", dangerous: true }); restarting("The board restarts", "It starts normally again. This takes about 20 seconds."); }, $("safe").querySelector(".msg"));
+button("crash-erase", async () => { await api("POST", "crash/erase"); await poll(); }, $("crash").querySelector(".msg"));
+form("remote-form", async f => { await api("POST", "remote", { on: f.on.checked }); return f.on.checked ? "On. The server sees it in a moment." : "Off."; });
+form("console-form", async f => {
+  const out = $("console-out");
+  out.hidden = true;
+  const r = await api("POST", "console", { line: f.line.value.trim(), dangerous: f.dangerous.checked }, 30);
+  out.textContent = r.output || "No output.";
+  out.hidden = false;
+});
 
 const wifi = $("wifi-form").elements;
 function chooseWifi(ssid, open) {

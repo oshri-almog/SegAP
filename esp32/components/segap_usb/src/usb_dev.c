@@ -709,7 +709,9 @@ static void port_run(void) {
 }
 
 static void usb_task(void *arg) {
+    int watch = segap_watch_add("sg_usb", SEGAP_WATCH_S);
     for (;;) {
+        segap_alive(watch);
         pump(100);
         while (new_n) {
             uint8_t a = new_addr[0];

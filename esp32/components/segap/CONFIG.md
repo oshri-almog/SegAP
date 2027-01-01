@@ -29,8 +29,8 @@ and its history work on it unchanged. `config_rules.c` checks it; the texts belo
      top-level settings (section 2).
 - Stored text: compact JSON, keys sorted in every object, UTF-8, no line end. Its SHA-256 (hex, lower case) is the revision.
   Order of keys is therefore no change, and a put with the same content writes nothing and answers the same revision.
-- On flash: two files, each with the text, the private part (Wi-Fi passwords by SSID), a counter, a "trial" mark and a CRC over
-  all of it. The newest good one counts. A new password alone changes no revision, but it is written, goes on trial and is
+- On flash: two files, each with the text, the private part (Wi-Fi passwords by SSID, and since 0.2.1 whatever else a later version keeps
+  there: section 9), a counter, a "trial" mark and a CRC over all of it. The newest good one counts. A new password alone changes no revision, but it is written, goes on trial and is
   reported (`SEGAP_CFG_UPLINKS`).
 
 **Why the Wi-Fi passwords are masked.** The server encrypts and masks only `groups[].password`
@@ -183,3 +183,23 @@ All texts of this section are **ESP**.
 
 `ssid`: `segap_config_t.hotspot_name`, else `SegAP-` and the MAC's last 4 hex digits. The password uses no characters that look
 alike (0 O 1 l I) and is printed on the USB console, which is the one place where it is shown.
+
+## 9. A document that a newer version wrote
+
+A board can go back from 0.3 to this version, for ten minutes or for good, and must stay manageable with the document it finds.
+
+- **Loading never refuses anything.** What runs: the first network that is switched on, `usb:<id>` in `esp32.uplinks` as `usb`, the first
+  `internetSource` whose board is plugged in. Keys this version doesn't know stay where they are.
+- **Wrong, and not in this version, are two lists** (`cfg_rules_check`). Wrong is refused as ever. The refusals marked here only say "this
+  firmware can't", and refuse a change only while the document in force has none of them; else a newer version wrote it
+  (`segap_cfg_newer()`), and they become lines in the log: several networks switched on, `shareSubnet`, `groups[].uplink` and
+  `esp32.uplinks` with a name of 0.3 (`usb:<id>` or `usb.<id>` of an existing link, `usbeth`, `usbport`), `canReach` to another network,
+  `devicesSeeEachOther` false, `staticLeases`, a link's `tailscale`, several `internetSource`, 5 GHz.
+- **The private part** is carried along: an entry whose name is longer than 32 bytes can't be a Wi-Fi network's. `usbLinks[].halow.password`
+  is taken out of the document and masked like `esp32.wifi[].password`; its name there is `usbLinks[].halow.password of link ` + the
+  link's id. It goes when the link, or the password in it, goes.
+- **HaLow boards are left as the newer version set them up:** no automatic "the board is the router again", no new link for a board without
+  one, and a board that is this device's client already gets no other settings.
+- `network.enable` leaves the other networks on.
+- Safe mode 2 (DESIGN.md) runs with the document before the last change, in memory only. Changes are made to the last one, which the server and the
+  page go on seeing; they are stored without a trial and count after safe mode. `SEGAP_BY_BOARD` changes nothing meanwhile.

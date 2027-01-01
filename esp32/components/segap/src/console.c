@@ -1,4 +1,6 @@
-// The commands on the board's USB port (or UART0): what the setup page offers, for a board without a network.
+// The commands on the board's USB port (or UART0): what the setup page offers, for a board without a network. Some of them, and a few
+// for looking after the board, also run for the server and the setup page (segap_console_run, console_rules.h).
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,12 +9,19 @@
 #include "driver/uart_vfs.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
+#include "console_rules.h"
+#include "esp_heap_caps.h"
+#include "freertos/semphr.h"
 #include "line.h"
 #include "text.h"
 
-#define WORDS 6
+#define WORDS 8
 typedef struct { const char *name, *usage; void (*run)(int n, char **w); } command_t;
 static const command_t commands[];
+static SemaphoreHandle_t lock;      // one command at a time: `raw` and `patience`
+static const char *raw;             // the line as it was typed, for the HaLow boards: they have their own rules for quotes
+#define PATIENCE 20000
+static uint32_t patience = PATIENCE;        // ms that a HaLow board's command may take
 
 static const char *jstr(const cJSON *o, const char *key) {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
@@ -30,7 +39,7 @@ static void usage(const char *name) {
 
 static void result(esp_err_t e, segap_cfg_result_t *res) {
     const cJSON *p;
-    if (e == ESP_OK) printf(res->changed ? "Saved.\n" : "Nothing to change.\n");
+    if (e == ESP_OK) printf(!res->changed ? "Nothing to change.\n" : res->later ? "Saved. It counts after safe mode (\"safe off\").\n" : "Saved.\n");
     else if (!res->problems) printf("Not saved: %s\n", esp_err_to_name(e));
     cJSON_ArrayForEach(p, res->problems) printf("Not saved: %s\n", p->valuestring);
     cJSON_Delete(res->problems);
@@ -59,6 +68,7 @@ static void cmd_status(int n, char **w) {
     printf("Hotspot:    %s, \"%s\", channel %d, address %s, %d devices %s\n", jstr(h, "state"), jstr(h, "ssid"), jint(h, "channel"), jstr(h, "ip"),
            cJSON_GetArraySize(jget(h, "clients")), jstr(h, "reason"));
     cJSON_ArrayForEach(x, jget(s, "boards")) printf("RC32:       %s, serial %s, %s, address %s %s\n", jstr(x, "name"), jstr(x, "serial"), jstr(x, "state"), jstr(x, "ip"), jstr(x, "error"));
+    if (segap_safe_mode()) printf("SAFE MODE %d: only what is needed to reach the board runs. \"safe off\" ends it\n", segap_safe_mode());
     printf("Tailscale:  %s %s %s %s\n", jstr(t, "state"), jstr(t, "ip"), jstr(t, "name"), jstr(t, "error"));
     printf("Server:     %s %s %s\n", jstr(v, "state"), jstr(v, "url"), jstr(v, "message"));
     printf("Settings:   revision %.8s", jstr(c, "rev"));
@@ -85,7 +95,7 @@ static void cmd_hotspot(int n, char **w) {
 }
 
 static void list_wifi(void) {
-    cJSON *doc = segap_cfg_get(NULL);
+    cJSON *doc = segap_cfg_stored(NULL);
     const cJSON *w, *list = jget(jget(doc, "esp32"), "wifi");
     if (!cJSON_GetArraySize(list)) printf("The board joins no Wi-Fi network yet.\n");
     cJSON_ArrayForEach(w, list) printf("  \"%s\"%s\n", jstr(w, "ssid"), *jstr(w, "password") ? "" : ", open");
@@ -114,7 +124,22 @@ static void cmd_enroll(int n, char **w) {
     else printf("Not started: %s\n", why.text[0] ? why.text : esp_err_to_name(e));
 }
 
+static void log_level(int n, char **w) {
+    static const char *const names[] = { "none", "error", "warn", "info", "debug" };
+    int level = -1;
+    for (int i = 0; n == 4 && i < 5; i++) if (!strcmp(w[3], names[i])) level = i;
+    if (level < 0 || segap_log_level(w[2], (esp_log_level_t)level) != ESP_OK) printf("Usage: log level <net|usb|ts|...> <none|error|warn|info|debug>\n");
+    else printf("The level of \"%s\" is \"%s\" until the next restart.\n", w[2], w[3]);
+}
+
 static void cmd_log(int n, char **w) {
+    if (n > 1 && !strcmp(w[1], "level")) { log_level(n, w); return; }
+    if (n > 1 && !strcmp(w[1], "prev")) {
+        char *t = segap_log_previous();
+        core_console_print(t ? t : "Nothing is left of the log before the last start.\n");
+        free(t);
+        return;
+    }
     int lines = n > 1 ? atoi(w[1]) : 50;
     char *t = segap_log_read(n > 2 ? w[2] : "app", lines);
     if (!t) { usage("log"); return; }
@@ -122,19 +147,162 @@ static void cmd_log(int n, char **w) {
     free(t);
 }
 
-// One line for the console of the HaLow board on USB, everything it prints for 3 s. For finding faults: its "config export" and
-// the like show its secrets, but whoever types here has the board in hand.
+// One line for the console of a HaLow board on USB. For finding faults: its "config export" and the like show its secrets, but whoever
+// types here has the board in hand; from a distance console_rules.c lets only some pass.
 static void cmd_rc32(int n, char **w) {
     segap_usb_board_t b;
-    char line[200] = "";
-    if (n < 2) { usage("rc32"); return; }
-    for (int i = 1; i < n; i++) { if (i > 1) strlcat(line, " ", sizeof line); strlcat(line, w[i], sizeof line); }
-    if (!segap_usb_boards(&b, 1)) { puts("No HaLow board is plugged in"); return; }
+    char serial[13];
+    const char *line = console_rc32(raw, serial);
+    if (!line || !*line) { usage("rc32"); return; }
+    if (serial[0] ? segap_usb_board(serial, &b) != ESP_OK : !segap_usb_boards(&b, 1)) { puts(serial[0] ? "This board isn't plugged in" : "No HaLow board is plugged in"); return; }
     segap_why_t why = { "" };
     char *a = NULL;
-    if (segap_usb_console(b.serial, line, SEGAP_ANSWER_TEXT, 3000, &a, &why) != ESP_OK) puts(why.text);
+    bool json = !strcmp(line, "status") || !strcmp(line, "clients") || !strcmp(line, "config");      // over when the object is
+    uint32_t most = json ? 5000 : !strcmp(line, "log") ? 3000 : UINT32_MAX;     // nobody knows when a log is complete
+    if (segap_usb_console(b.serial, line, json ? SEGAP_ANSWER_JSON : SEGAP_ANSWER_TEXT, patience < most ? patience : most, &a, &why) != ESP_OK) puts(why.text);
     else puts(a);
     free(a);
+}
+
+// ---------------------------------------------------------------- for looking after it
+
+static int by_time(const void *a, const void *b) {
+    const TaskStatus_t *x = a, *y = b;
+    return x->ulRunTimeCounter < y->ulRunTimeCounter ? 1 : x->ulRunTimeCounter > y->ulRunTimeCounter ? -1 : 0;
+}
+
+static void cmd_tasks(int n, char **w) {        // the load of the last second
+    UBaseType_t max = uxTaskGetNumberOfTasks() + 8, have, now;
+    TaskStatus_t *a = core_psram(max * sizeof *a), *b = core_psram(max * sizeof *b);
+    configRUN_TIME_COUNTER_TYPE t0, t1;
+    char *silent = core_psram(600);
+    if (a && b && silent) {
+        have = uxTaskGetSystemState(a, max, &t0);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        now = uxTaskGetSystemState(b, max, &t1);
+        for (UBaseType_t i = 0; i < now; i++) {
+            UBaseType_t k = 0;
+            while (k < have && a[k].xHandle != b[i].xHandle) k++;
+            b[i].ulRunTimeCounter -= k < have ? a[k].ulRunTimeCounter : 0;
+        }
+        qsort(b, now, sizeof *b, by_time);
+        printf("%u tasks. CPU: %% of one core in the last second; stack: bytes never used; state: X runs, R ready, B blocked, S suspended\n", (unsigned)now);
+        for (UBaseType_t i = 0; i < now; i++) printf("%-16s %5.1f %%  prio %2u  stack %5lu  %c\n", b[i].pcTaskName, b[i].ulRunTimeCounter * 100.0 / (t1 - t0 ? t1 - t0 : 1),
+                                                     (unsigned)b[i].uxCurrentPriority, (unsigned long)b[i].usStackHighWaterMark, "XRBSDI"[b[i].eCurrentState < 5 ? b[i].eCurrentState : 5]);
+        core_supervisor_text(silent, 600);
+        printf("Watched, silent for: %s\n", silent);
+    }
+    free(a);
+    free(b);
+    free(silent);
+}
+
+static void memory(const char *name, uint32_t caps) {
+    printf("%-22s %7u KB free, lowest %7u, largest block %7u\n", name, (unsigned)(heap_caps_get_free_size(caps) / 1024),
+           (unsigned)(heap_caps_get_minimum_free_size(caps) / 1024), (unsigned)(heap_caps_get_largest_free_block(caps) / 1024));
+}
+static void cmd_mem(int n, char **w) {
+    memory("internal, for DMA", MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    memory("internal", MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    memory("PSRAM", MALLOC_CAP_SPIRAM);
+}
+
+static void cmd_net(int n, char **w) {
+    segap_uplink_t u[SEGAP_UPLINKS];
+    segap_hotspot_t h;
+    segap_client_t c[SEGAP_CLIENTS];
+    esp_ip4_addr_t dns[2];
+    size_t k = segap_net_uplinks(u, SEGAP_UPLINKS);
+    for (size_t i = 0; i < k; i++) printf("%-5s %-4s %-4s " IPSTR " mask " IPSTR " gateway " IPSTR " internet %s%s %s %s\n", u[i].name, u[i].device, u[i].up ? "up" : "down",
+        IP2STR(&u[i].ip), IP2STR(&u[i].mask), IP2STR(&u[i].gateway), u[i].internet < 0 ? "unknown" : u[i].internet ? "yes" : "no", u[i].current ? ", in use" : "", u[i].ssid, u[i].problem);
+    segap_net_dns(dns);
+    printf("DNS   " IPSTR ", " IPSTR "\n", IP2STR(&dns[0]), IP2STR(&dns[1]));
+    segap_net_hotspot(&h);
+    printf("hotspot \"%s\" channel %u%s, " IPSTR " %s\n", h.ssid, h.channel, h.shared ? " (shared with the uplink)" : "", IP2STR(&h.ip), h.reason);
+    k = segap_net_clients(c, SEGAP_CLIENTS);
+    for (size_t i = 0; i < k; i++) printf("  %02x:%02x:%02x:%02x:%02x:%02x " IPSTR " %d dBm, %lu s %s\n", c[i].mac[0], c[i].mac[1], c[i].mac[2], c[i].mac[3], c[i].mac[4], c[i].mac[5],
+                                          IP2STR(&c[i].ip), c[i].rssi, (unsigned long)c[i].connected_s, c[i].hostname);
+}
+
+static void cmd_usb(int n, char **w) {
+    segap_usb_board_t *b = core_psram(SEGAP_USB_BOARDS * sizeof *b);
+    segap_why_t why = { "" };
+    size_t k = b ? segap_usb_boards(b, SEGAP_USB_BOARDS) : 0;
+    for (size_t i = 0; i < k; i++) printf("%s \"%s\" link %s, mode %s, firmware %s, address " IPSTR ", ours " IPSTR ", %s %s\n", b[i].serial, b[i].name, b[i].link_id[0] ? b[i].link_id : "-",
+                                          b[i].mode, b[i].fw, IP2STR(&b[i].ip), IP2STR(&b[i].own_ip), b[i].up ? "up" : "not up", b[i].error);
+    if (!k) printf("No board.\n");
+    if (segap_usb_problem(&why)) printf("%s\n", why.text);
+    free(b);
+}
+
+// ---- crashes, shown and made
+
+typedef enum { TEST_PANIC, TEST_HANG } test_t;
+static struct { test_t what; char task[17]; } test;
+
+static void test_task(void *arg) {              // stack in PSRAM, as half of the real ones: the dump has to cope with that
+    vTaskDelay(pdMS_TO_TICKS(2000));            // so that the answer still goes out
+    if (test.what == TEST_PANIC) abort();
+    bool there = core_supervisor_test(test.task);
+    segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, there ? "test: the task %s stands still now" : "test: there is no task %s", test.task);
+    vTaskDeleteWithCaps(NULL);
+}
+
+static void show_crash(void) {
+    segap_crash_t c;
+    guard_rec_t r;
+    printf("Last start: %s\n", segap_last_start());
+    core_guard_get(&r);
+    printf("Bad starts in a row: %u, way to the server: %s%s%s%s\n", r.bad, r.way[0] ? r.way : "none yet", r.no_way ? " (left out for now)" : "", r.off[0] ? ", left out: " : "", r.off);
+    if (!segap_crash(&c)) { printf("No crash is stored.\n"); return; }
+    printf("Last crash: task %s, firmware %s (ELF %s), PC 0x%08lx, %s\n", c.task, c.version, c.sha, (unsigned long)c.pc, c.reason);
+    if (c.size) printf("Its dump has %lu bytes.\n", (unsigned long)c.size);
+    else printf("There is no dump of it.\n");
+}
+
+static void cmd_crash(int n, char **w) {
+    const char *what = n == 2 ? w[1] : "";
+    if (!strcmp(what, "show")) { show_crash(); return; }
+    if (!strcmp(what, "erase")) { printf(segap_crash_erase() == ESP_OK ? "Removed.\n" : "The flash can't be written.\n"); return; }
+    if (!strcmp(what, "radio")) { segap_net_radio_kill(); printf("The radio is held in reset until the next restart.\n"); return; }
+    bool hang = !strncmp(what, "hang-", 5) && what[5];
+    if (!hang && strcmp(what, "panic")) { usage("crash"); return; }
+    test.what = hang ? TEST_HANG : TEST_PANIC;
+    strlcpy(test.task, hang ? what + 5 : "", sizeof test.task);
+    if (core_task(test_task, "sg_test", 4096, NULL, 3, false, NULL) == ESP_OK) printf(hang ? "The task stops in 2 s.\n" : "The board crashes in 2 s.\n");
+}
+
+static void cmd_safe(int n, char **w) {
+    int mode = n < 2 ? -1 : !strcmp(w[1], "off") ? 0 : !strcmp(w[1], "on") || !strcmp(w[1], "1") ? 1 : !strcmp(w[1], "2") ? 2 : -1;
+    if (mode < 0) { printf("Safe mode: %d\n", segap_safe_mode()); usage("safe"); return; }
+    core_guard_mode(mode);
+    segap_restart(mode ? "safe mode was asked for" : "leaving safe mode", 1500);
+    printf("The board restarts in %s.\n", mode ? "safe mode" : "normal mode");
+}
+
+static void cmd_fw(int n, char **w) {
+    segap_why_t why = { "" };
+    if (n != 2 || strcmp(w[1], "back")) { usage("fw"); return; }
+    printf("%s\n", segap_update_back(&why) == ESP_OK ? "The board restarts with the other firmware." : why.text);
+}
+
+static void cmd_uplink(int n, char **w) {
+    static const char *const faults[] = { "none", "link", "gateway", "internet" };
+    int f = -1;
+    for (int i = 0; n >= 4 && !strcmp(w[1], "fault") && i < 4; i++) if (!strcmp(w[3], faults[i])) f = i;
+    int seconds = n == 5 ? atoi(w[4]) : 60;
+    segap_why_t why = { "" };
+    if (f < 0 || n > 5) { usage("uplink"); return; }
+    if (segap_net_uplink_fault(w[2], (segap_fault_t)f, (uint32_t)(seconds < 0 ? 0 : seconds), &why) != ESP_OK) printf("%s\n", why.text);
+    else if (f) printf("%s fails for %d s from now on.\n", w[2], seconds);
+    else printf("%s is itself again.\n", w[2]);
+}
+
+static void cmd_remote(int n, char **w) {
+    if (n == 2 && (!strcmp(w[1], "on") || !strcmp(w[1], "off"))) {
+        if (segap_remote_allow(w[1][1] == 'n') != ESP_OK) printf("The flash can't be written.\n");
+    } else if (n != 1) { usage("remote"); return; }
+    printf("Remote access for tests is %s.\n", segap_remote_allowed() ? "on: whoever controls the management server can run any firmware on this device" : "off");
 }
 
 static void cmd_reset(int n, char **w) {
@@ -160,21 +328,98 @@ static const command_t commands[] = {
     { "wifi", "wifi <name> <password>            joins a Wi-Fi network; password \"\" = open network", cmd_wifi },
     { "forget", "forget <name>                     doesn't join that network any more", cmd_forget },
     { "enroll", "enroll <link>, or enroll <server> <code>", cmd_enroll },
-    { "log", "log [lines] [app|radio|usb]", cmd_log },
-    { "rc32", "rc32 <command>                    one command for the HaLow board on USB, e.g. rc32 status", cmd_rc32 },
+    { "log", "log [lines] [app|radio|usb], log prev (before the last start), log level <tag> <level>", cmd_log },
+    { "rc32", "rc32 [serial] <command>           one command for a HaLow board on USB, e.g. rc32 status", cmd_rc32 },
     { "restart", "restart", cmd_restart },
+    { "net", "net                               uplinks and hotspot in detail", cmd_net },
+    { "usb", "usb                               the boards on USB", cmd_usb },
+    { "tasks", "tasks                             load and stacks", cmd_tasks },
+    { "mem", "mem", cmd_mem },
+    { "crash", "crash show|erase; for tests: crash panic|radio|hang-<task>, e.g. crash hang-agent", cmd_crash },
+    { "safe", "safe on|2|off                     safe mode, from the next start on (restarts)", cmd_safe },
+    { "fw", "fw back                           the other firmware again (restarts)", cmd_fw },
+    { "uplink", "uplink fault <usb|wifi|eth> <none|link|gateway|internet> [seconds]     for tests", cmd_uplink },
+    { "remote", "remote [on|off]                   remote access for tests", cmd_remote },
     { "reset", "reset yes                         back to a new board", cmd_reset },
     { 0 } };
 
-static void run(char *line) {
-    char *w[WORDS];
+static void run(char *line) {       // with `lock` held
+    char *w[WORDS], serial[13];
     if (!sg_utf8_ok(line)) { printf("The terminal must send UTF-8.\n"); return; }
+    if (console_rc32(line, serial)) { raw = line; cmd_rc32(0, NULL); return; }
     int n = sg_split(line, w, WORDS);
     if (n == 0) return;
     if (n == -1) { printf("A quote is not closed.\n"); return; }
     if (n < 0) { printf("Too many words. Names with blanks need quotes.\n"); return; }
     for (const command_t *c = commands; c->name; c++) if (!strcmp(c->name, w[0])) { c->run(n, w); return; }
     printf("Unknown command. \"help\" lists them.\n");
+}
+
+// ---------------------------------------------------------------- from a distance
+
+#define REMOTE "remote"             // secret store: "1" on, "0" off
+static atomic_bool remote;
+
+// 0.2.1 itself writes "on" at its first start, so that later versions, which are off without a stored value, find it: a board that is
+// looked after from a distance must not lose these tools with the update that needs them most.
+// After a factory reset it is off as in any later version: somebody gives the board away, or wants it as it came.
+#define REMOTE_AT_FIRST "1"
+void core_remote_start(bool after_reset) {
+    static StaticSemaphore_t mem;
+    char v[4];
+    lock = xSemaphoreCreateMutexStatic(&mem);
+    esp_err_t e = segap_secret_get(REMOTE, v, sizeof v);
+    if (e == ESP_ERR_NOT_FOUND || after_reset) {
+        strcpy(v, after_reset ? "0" : REMOTE_AT_FIRST);
+        segap_secret_set(REMOTE, v);
+    }
+    atomic_store(&remote, v[0] == '1');
+}
+
+bool segap_remote_allowed(void) { return atomic_load(&remote); }
+
+esp_err_t segap_remote_allow(bool on) {
+    esp_err_t e = segap_secret_set(REMOTE, on ? "1" : "0");
+    if (e != ESP_OK) return e;
+    atomic_store(&remote, on);
+    segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "remote access for tests is %s", on ? "on" : "off");
+    return ESP_OK;
+}
+
+static esp_err_t catch(const char *line, uint32_t timeout_ms, char **out, segap_why_t *why) {
+    size_t size = 0;
+    char *copy = strdup(line);
+    FILE *f = copy ? open_memstream(out, &size) : NULL, *was = stdout;
+    if (!f) { free(copy); return segap_fail(why, ESP_ERR_NO_MEM, "Not enough memory"); }
+    patience = timeout_ms > 2000 ? timeout_ms - 1000 : 1000;
+    stdout = f;                     // this task's own: what the command prints goes into the memory
+    run(copy);
+    stdout = was;
+    patience = PATIENCE;
+    sg_wipe(copy, strlen(copy));
+    free(copy);
+    if (fclose(f) != 0 || !*out) return segap_fail(why, ESP_ERR_NO_MEM, "Not enough memory");
+    sg_scrub_text(*out);
+    return ESP_OK;
+}
+
+esp_err_t segap_console_run(const char *line, bool dangerous, uint32_t timeout_ms, char **out, segap_why_t *why) {
+    *out = NULL;
+    size_t n = line ? strlen(line) : 0;
+    if (!n || n > 600 || strpbrk(line, "\r\n")) return segap_fail(why, ESP_ERR_INVALID_ARG, "A command is one line of 1 to 600 characters");
+    console_class_t c = console_class(line);
+    if (c == CONSOLE_LOCAL) return segap_fail(why, ESP_ERR_NOT_ALLOWED, "This command works only on the device's own USB console");
+    if (c == CONSOLE_DANGEROUS && !dangerous) return segap_fail(why, ESP_ERR_NOT_ALLOWED, "This command can interrupt the device: send it with \"dangerous\"");
+    // A short wait, and it counts: nobody may be there any more when a command that restarts something finally runs, and the agent's workers
+    // are needed for other requests
+    if (timeout_ms < 1000 || timeout_ms > 30000) timeout_ms = timeout_ms < 1000 ? 1000 : 30000;
+    uint32_t wait = timeout_ms / 4 < 2000 ? timeout_ms / 4 : 2000;
+    int64_t t0 = core_ms();
+    if (!lock || xSemaphoreTake(lock, pdMS_TO_TICKS(wait)) != pdTRUE) return segap_fail(why, ESP_ERR_INVALID_STATE, "Another command is still running, try again when it is over");
+    segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "console from a distance: %.60s", line);
+    esp_err_t e = catch(line, timeout_ms - (uint32_t)(core_ms() - t0), out, why);
+    xSemaphoreGive(lock);
+    return e;
 }
 
 // ---------------------------------------------------------------- the port
@@ -223,7 +468,11 @@ static void console_loop(void *arg) {
             line_event_t e = sg_line_feed(&line, b[i], echo);
             fputs(echo, stdout);
             if (e == LINE_MORE) continue;
-            if (e == LINE_DONE) run(line.text);
+            if (e == LINE_DONE) {
+                xSemaphoreTake(lock, portMAX_DELAY);
+                run(line.text);
+                xSemaphoreGive(lock);
+            }
             sg_line_reset(&line);
             fputs("> ", stdout);
         }

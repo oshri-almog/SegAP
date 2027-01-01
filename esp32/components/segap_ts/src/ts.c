@@ -29,6 +29,9 @@ static SemaphoreHandle_t lock, lib_lock;
 static TaskHandle_t task;
 static login_t next_login;                  // waits for sg_ts
 static bool login_waits, reset_waits;
+static atomic_bool restart_waits;
+static int watch;                           // segap_busy() before what the library may take its time for
+#define LIB_S 400                           // STOP_TRIES * 30 s, then a start
 static segap_ts_status_t shown;
 static atomic_bool uplink_moved;
 static atomic_llong wanted_ms;              // ts_facts_t.wanted_ms
@@ -286,8 +289,14 @@ static void act(ts_do_t what, const ts_facts_t *f) {
 
 static void ts_task(void *arg) {
     load();
+    watch = segap_watch_add("sg_ts", SEGAP_WATCH_S);
     for (;;) {
+        segap_busy(watch, LIB_S);
         take_orders();
+        if (atomic_exchange(&restart_waits, false) && ml) {
+            segap_log(ESP_LOG_INFO, SEGAP_LOG_TS, "Starting Tailscale again");
+            lib_stop();                         // started again below, or when the uplink and the clock are there
+        }
         ts_facts_t f = facts();
         show(&f);
         ts_do_t what = ts_next(&f);
@@ -296,6 +305,7 @@ static void ts_task(void *arg) {
             f = facts();
             show(&f);
         }
+        segap_alive(watch);
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(what == TS_DO_NOTHING ? 1000 : 50));
     }
 }
@@ -339,6 +349,12 @@ void segap_ts_reset(void) {
     login_waits = false;
     mbedtls_platform_zeroize(&next_login, sizeof next_login);
     xSemaphoreGive(lock);
+    xTaskNotifyGive(task);
+}
+
+void segap_ts_restart(void) {
+    if (!task) return;
+    atomic_store(&restart_waits, true);
     xTaskNotifyGive(task);
 }
 

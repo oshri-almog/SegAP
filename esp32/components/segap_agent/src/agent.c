@@ -79,6 +79,8 @@ static char no_key[160];
 static bool server_changed;                     // while connected: another server, or none
 static uint8_t *buf;
 static int64_t next_report = REPORT_MS;         // while there is no connection
+static int watch;                               // segap_alive()
+static bool remote_told;                        // the switch for remote access, as the hello said
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -205,7 +207,10 @@ static void arms_task(void *arg) {
 
 // ---------------------------------------------------------------- the session's callbacks (sg_agent)
 
-static bool send_bytes(void *arg, const void *data, size_t n) { return ag_link_write(&line, data, n); }
+static bool send_bytes(void *arg, const void *data, size_t n) {
+    segap_alive(watch);             // a long report over a slow link is no silence
+    return ag_link_write(&line, data, n);
+}
 
 static void answered(const op_result_t *r, bool late) {
     bool sent = session_send(&ses, r->text);        // takes the text
@@ -274,7 +279,7 @@ static void tell_config(void) {
     char rev[SEGAP_REV_SIZE];
     segap_cfg_rev(rev);
     if (changing || !ses.welcomed || !rev[0] || !strcmp(rev, ses.known_rev)) return;
-    cJSON *cfg = segap_cfg_get(rev);
+    cJSON *cfg = segap_cfg_stored(rev);
     if (!cfg) return;
     cJSON *data = cJSON_CreateObject();
     cJSON_AddStringToObject(data, "rev", rev);
@@ -335,6 +340,7 @@ static bool take_orders(void);
 static void run_session(void) {
     int64_t next_look = 0, next_ping = 0;
     while (session_tick(&ses, now_ms())) {
+        segap_alive(watch);
         uint32_t f = atomic_exchange(&flags, 0);
         if (f & F_ORDER && take_orders()) {     // another server, or none
             server_changed = true;
@@ -353,6 +359,12 @@ static void run_session(void) {
         take_answers(true);
         if (now_ms() >= next_look) {
             next_look = now_ms() + 1000;
+            if (segap_remote_allowed() != remote_told && !changing) {       // the server learns it from a hello only
+                session_close(&ses, 1000);
+                ses.end = END_SOON;
+                strcpy(ses.end_text, "remote access for tests was switched: signing in again");
+                return;
+            }
             tell_config();
             tell_confirms();
             tell_switched();
@@ -410,6 +422,7 @@ static session_end_t connect_once(esp_ip4_addr_t ip, char *text, int64_t *lasted
     *lasted = 0;
     snprintf(text, 160, "Connecting to %.100s", server.host);
     show(SEGAP_AGENT_CONNECTING, text);
+    segap_busy(watch, 300);                     // warming, TCP, TLS and the answer wait up to 20 s each, some twice
     segap_net_host_set(server.host, ip);        // for others who use the name: here the address is given
     if (segap_ts_warm(ip, 20000) != ESP_OK) {
         snprintf(text, 160, "Can't reach %.90s over Tailscale", server.host);
@@ -424,8 +437,9 @@ static session_end_t connect_once(esp_ip4_addr_t ip, char *text, int64_t *lasted
     }
     session_io_t io = { send_bytes, esp_random, on_welcome, on_request, confirm_config, NULL };
     segap_cfg_rev(rev);
+    remote_told = segap_remote_allowed();
     char *hello = proto_hello(segap_ident(), segap_board()->model, rev, segap_time_ms(),
-        (ag_psram_total() >= BLOB_PSRAM ? PROTO_CAN_HOLD_IMAGES : 0) | (release_possible() ? PROTO_CAN_UPGRADE : 0));
+        (ag_psram_total() >= BLOB_PSRAM ? PROTO_CAN_HOLD_IMAGES : 0) | (release_possible() ? PROTO_CAN_UPGRADE : 0) | (remote_told ? PROTO_CAN_REMOTE : 0));
     session_no++;
     if (session_begin(&ses, &io, hello, rev, now_ms()) && session_input(&ses, left, left_n, now_ms())) run_session();
     free(hello);
@@ -695,6 +709,7 @@ static int64_t report_offline(void) {
 static bool pause_ms(uint32_t ms) {
     int64_t end = now_ms() + ms;
     for (;;) {
+        segap_alive(watch);
         take_answers(false);
         uint32_t f = atomic_exchange(&flags, 0);
         if (f & F_ORDER && take_orders()) return true;
@@ -703,6 +718,7 @@ static bool pause_ms(uint32_t ms) {
         if (left <= 0) return false;
         int64_t next = report_offline();
         if (next < left) left = next > 0 ? next : 1;
+        if (left > 30000) left = 30000;         // for segap_alive()
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(left));
     }
 }
@@ -710,6 +726,7 @@ static bool pause_ms(uint32_t ms) {
 static void agent_task(void *arg) {
     char text[160];
     int failures = 0;
+    watch = segap_watch_add("sg_agent", SEGAP_WATCH_S);
     segap_flash_run(flash_load, NULL);
     release_begin();
     for (;;) {
