@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 #include "esp_err.h"
+#include "freertos/FreeRTOS.h"
 #include "usb/usb_types_stack.h"
 #include "usb/usb_types_ch11.h"
 #include "sdkconfig.h"
@@ -20,6 +21,14 @@ extern "C" {
 #endif // CONFIG_USB_HOST_HUB_MULTI_LEVEL
 
 typedef struct ext_port_s  *ext_port_hdl_t;
+
+// SegAP P10: what a port needs now
+typedef enum {
+    EXT_PORT_NEED_NOTHING,
+    EXT_PORT_NEED_TIME,                 // something is connected and didn't come up: the next try is later
+    EXT_PORT_NEED_TRY,                  // the next try is now: serve() is to be called, with the hub at rest
+    EXT_PORT_NEED_REPLUG,               // the same, for a device that works
+} ext_port_need_t;
 
 // ------------------------ External Port API typedefs -------------------------
 
@@ -38,6 +47,10 @@ typedef struct {
     esp_err_t (*get_status)(void *port_hdl);
     esp_err_t (*set_status)(void *port_hdl, const usb_port_status_t *status);
     esp_err_t (*req_process)(void *port_hdl);
+    ext_port_need_t (*need)(void *port_hdl, TickType_t now);    // SegAP P10
+    void (*serve)(void *port_hdl, TickType_t now);              // SegAP P5, P10: does what need() named
+    void (*replug)(void *port_hdl);                             // SegAP P5
+    bool (*busy)(void *port_hdl);                               // SegAP P11: it is being handled, or waits for that
 } ext_port_driver_api_t;
 
 // ------------------------------ Events ---------------------------------------

@@ -16,6 +16,7 @@
 #include "usb/usb_types_ch11.h"
 #include "usbh.h"
 #include "ext_port.h"
+#include "usb_ext_private.h"
 #include "usb/usb_helpers.h"
 
 // Amount of attempts to reset the port with a device in case of a failure
@@ -63,7 +64,11 @@ struct ext_port_s {
             uint32_t has_enum_device: 1;    /**< Port has an enumerated device */
             uint32_t waiting_recycle: 1;    /**< Port is waiting to be recycled */
             uint32_t waiting_free: 1;       /**< Port is waiting to be freed */
-            uint32_t reserved25: 25;        /**< Reserved */
+            uint32_t reporting_connection: 1; /**< SegAP P1: Port is reporting a new device to the Hub Driver (EXT_PORT_CONNECTED) */
+            uint32_t replug: 1;             /**< SegAP P5: the device is to be taken off and enumerated again */
+            uint32_t failed: 1;             /**< SegAP P10: something is connected, and didn't come up */
+            uint32_t disable_later: 1;      /**< SegAP P10: to be disabled when its request has come back */
+            uint32_t reserved21: 21;        /**< Reserved */
         };
         uint32_t val;                       /**< Ports' flags value */
     } flags;                                /**< Ports' flags */
@@ -72,6 +77,8 @@ struct ext_port_s {
     usb_port_status_t status;               /**< Ports' status data */
     port_dev_state_t dev_state;             /**< Ports' device state */
     uint8_t dev_reset_attempts;             /**< Ports' device reset failure */
+    uint8_t tries;                          /**< SegAP P10: tries since something was plugged in */
+    TickType_t failed_at;                   /**< SegAP P10 */
 
     struct {
         // Port related constant members
@@ -539,6 +546,11 @@ static void handle_port_connection(ext_port_t *ext_port)
         break;
     case USB_PORT_STATE_DISCONNECTED:
     case USB_PORT_STATE_DISABLED:
+        if (ext_port->flags.waiting_recycle) {
+            // SegAP P5: another device, or the same again, before the one that was disabled is freed: handle_recycle() begins with it
+            ext_port->flags.replug = port_has_connection(ext_port);
+            break;
+        }
         if (port_has_connection(ext_port)) {
             if (ext_port->dev_state == PORT_DEV_PRESENT) {
                 ESP_LOGE(EXT_PORT_TAG, "Port%d mismatch state and device status", ext_port->constant.port_num);
@@ -655,13 +667,9 @@ static void handle_port_state(ext_port_t *ext_port)
         break;
     case USB_PORT_STATE_DISABLED:
         if (port_has_connection(ext_port)) {
-            // This logic does depend on the moment, when we propagate the EXT_PORT_DISCONNECTED event
-            // during the port disable.
-            if (!ext_port->flags.has_enum_device && ext_port->flags.waiting_recycle) {
-                // Port was disabled before enumeration, so the USBH device object was not created.
-                // Clean the recycle flag and complete port handling with device attached.
-                ext_port->flags.waiting_recycle = 0;
-            }
+            // SegAP P1, P5: a port that waits for a recycle gets one in every case, since port_disable() clears dev_state for a device the
+            // Hub Driver could not add. So the flag stays; cleared here, a recycle that comes later than the port's status would find
+            // it missing, and assert
         }
         break;
     case USB_PORT_STATE_RESETTING:
@@ -698,7 +706,9 @@ static void handle_port_state(ext_port_t *ext_port)
                         "Low", "Full", "High"
                     }[dev_speed]);
                     ext_port->dev_state = PORT_DEV_PRESENT;
+                    ext_port->flags.reporting_connection = 1;   // SegAP P1
                     port_event(ext_port, EXT_PORT_CONNECTED);
+                    ext_port->flags.reporting_connection = 0;
                 } else {
                     // Port enabled, device present, reset completed
                     ext_port->dev_reset_attempts = 0;
@@ -786,7 +796,18 @@ static void handle_recycle(ext_port_t *ext_port)
 
     ext_port->flags.waiting_recycle = 0;
 
-    if (ext_port->flags.status_lock) {
+    // SegAP P5: a request for this port is under way (a feature, or the status that follows it): the port is handled when its answer comes
+    const bool under_way = ext_port->flags.status_lock || ext_port->flags.status_outdated;
+    if (ext_port->state == USB_PORT_STATE_DISABLED && ext_port->flags.replug && !ext_port->flags.is_gone) {
+        ext_port->flags.replug = 0;
+        ext_port->state = USB_PORT_STATE_DISCONNECTED;      // as if something had been plugged in just now
+        ext_port->dev_reset_attempts = 0;
+        if (!under_way) {
+            port_set_actions(ext_port, PORT_ACTION_GET_STATUS);
+        }
+        return;
+    }
+    if (under_way) {
         // Port is awaiting the status
         return;
     }
@@ -796,9 +817,9 @@ static void handle_recycle(ext_port_t *ext_port)
     switch (ext_port->state) {
     case USB_PORT_STATE_DISABLED:
         // We don't need to do anything, as port will be handled after completing USB_FEATURE_PORT_ENABLE
-        if (ext_port->flags.is_gone) {
-            handle_complete(ext_port);
-        }
+        // SegAP P5: unless that is over already, as when the device's clients took their time. Nobody else would finish the port then, and
+        // while it waits the hub reports nothing
+        handle_complete(ext_port);
         break;
     default:
         ext_port->state = USB_PORT_STATE_DISCONNECTED;
@@ -1022,6 +1043,8 @@ static esp_err_t port_active(void *port_hdl)
     ESP_LOGD(EXT_PORT_TAG, "Port%d has an enumerated device", ext_port->constant.port_num);
 
     ext_port->flags.has_enum_device = 1;
+    ext_port->flags.failed = 0;     // SegAP P10
+    ext_port->tries = 0;
 
     return handle_complete(ext_port);
 }
@@ -1046,8 +1069,17 @@ static esp_err_t port_disable(void *port_hdl)
 
     ESP_LOGD(EXT_PORT_TAG, "Port%d disable", ext_port->constant.port_num);
 
-    EXT_PORT_CHECK(ext_port->state == USB_PORT_STATE_ENABLED, ESP_ERR_INVALID_STATE);
+    // SegAP P10: also in the second reset of an enumeration that is canceled. The original refuses it then, and nobody finishes the port
+    EXT_PORT_CHECK(ext_port->state == USB_PORT_STATE_ENABLED ||
+                   (ext_port->state == USB_PORT_STATE_RESETTING && ext_port->dev_state == PORT_DEV_PRESENT), ESP_ERR_INVALID_STATE);
 
+    if (ext_port->flags.reporting_connection) {
+        // SegAP P1: The Hub Driver could not add a USBH device for the connection it is being told of
+        // (no free channel, say), so there is none to report gone, and no recycle will come.
+        // A disable for any other reason, such as a cancelled enumeration, comes later, from
+        // a device that exists and will be recycled.
+        ext_port->dev_state = PORT_DEV_NOT_PRESENT;
+    }
     port_set_actions(ext_port, PORT_ACTION_DISABLE);
     return ESP_OK;
 }
@@ -1103,6 +1135,13 @@ static esp_err_t port_gone(void *port_hdl)
              ext_port->dev_state);
 
     bool has_device = false;
+    // SegAP P1: A device already reported disconnected, by handle_disable(), handle_port_state() or
+    // handle_port_connection(), but not yet recycled: its recycle still comes through the
+    // parent Hub, so this port must outlive it, whatever its state. The recycle calls this
+    // function again, with is_gone set, and that call lets the port be freed. A port whose
+    // device the Hub Driver never added is never marked: port_disable() sets that device
+    // not present first.
+    const bool awaiting_recycle = ext_port->flags.waiting_recycle && !ext_port->flags.is_gone;
 
     ext_port->flags.is_gone = 1;
     ext_port->flags.waiting_free = 1;
@@ -1130,6 +1169,10 @@ static esp_err_t port_gone(void *port_hdl)
         // Should never occur
         abort();
         break;
+    }
+
+    if (awaiting_recycle) {
+        has_device = true;
     }
 
     // If the port is in handling list, stop it
@@ -1216,6 +1259,60 @@ static esp_err_t port_req_process(void *port_hdl)
     return ESP_OK;
 }
 
+// SegAP P5, P10. A port that isn't handled now and has nobody to wait for is at rest; only then something new may begin.
+static ext_port_need_t port_need(void *port_hdl, TickType_t now)
+{
+    ext_port_t *ext_port = (ext_port_t *)port_hdl;
+    if (ext_port->flags.in_pending_list || ext_port->flags.waiting_recycle || ext_port->flags.is_gone) {
+        return ext_port->flags.failed ? EXT_PORT_NEED_TIME : EXT_PORT_NEED_NOTHING;
+    }
+    if (!port_has_connection(ext_port)) {
+        ext_port->flags.failed = 0;
+        ext_port->flags.replug = 0;
+        ext_port->tries = 0;
+        return EXT_PORT_NEED_NOTHING;
+    }
+    if (ext_port->dev_state == PORT_DEV_PRESENT) {
+        return ext_port->flags.replug && ext_port->state == USB_PORT_STATE_ENABLED ? EXT_PORT_NEED_REPLUG : EXT_PORT_NEED_NOTHING;
+    }
+    // Connected, at rest, no device: the enumeration failed, the reset did, or there was no channel for it
+    if (!ext_port->flags.failed || ext_port->failed_at == 0) {
+        ext_port->flags.failed = 1;
+        ext_port->failed_at = now ? now : 1;
+    }
+    const bool due = now - ext_port->failed_at >= usb_ext_pause(ext_port->tries);
+    return due || ext_port->flags.replug ? EXT_PORT_NEED_TRY : EXT_PORT_NEED_TIME;
+}
+
+static void port_serve(void *port_hdl, TickType_t now)
+{
+    ext_port_t *ext_port = (ext_port_t *)port_hdl;
+    if (ext_port->dev_state == PORT_DEV_PRESENT) {
+        ESP_LOGI(EXT_PORT_TAG, "Port%d: replug", ext_port->constant.port_num);
+        port_set_actions(ext_port, PORT_ACTION_DISABLE);        // handle_recycle() goes on
+        return;
+    }
+    if (ext_port->tries < 255) {
+        ext_port->tries++;
+    }
+    ESP_LOGI(EXT_PORT_TAG, "Port%d: try %d", ext_port->constant.port_num, ext_port->tries + 1);
+    ext_port->flags.replug = 0;
+    ext_port->failed_at = 0;
+    ext_port->state = USB_PORT_STATE_DISCONNECTED;
+    ext_port->dev_reset_attempts = 0;
+    port_set_actions(ext_port, PORT_ACTION_GET_STATUS);
+}
+
+static void port_replug(void *port_hdl)
+{
+    ((ext_port_t *)port_hdl)->flags.replug = 1;
+}
+
+static bool port_busy(void *port_hdl)
+{
+    return ((ext_port_t *)port_hdl)->flags.in_pending_list;
+}
+
 // -----------------------------------------------------------------------------
 // ------------------ External Port Processing Functions -----------------------
 // -----------------------------------------------------------------------------
@@ -1235,6 +1332,10 @@ const ext_port_driver_api_t ext_port_driver = {
     .get_status = port_get_status,
     .set_status = port_set_status,
     .req_process = port_req_process,
+    .need = port_need,
+    .serve = port_serve,
+    .replug = port_replug,
+    .busy = port_busy,
 };
 
 esp_err_t ext_port_install(const ext_port_driver_config_t *config)
@@ -1299,10 +1400,24 @@ esp_err_t ext_port_process(void)
         ESP_LOGD(EXT_PORT_TAG, "Port%d actions 0x%"PRIx32"", ext_port->constant.port_num, action_flags);
 
         if (action_flags & PORT_ACTION_HANDLE) {
-            handle_port(ext_port);
+            // SegAP P10: first what changed is acknowledged, then the port is disabled
+            if (ext_port->flags.disable_later && ext_port->state == USB_PORT_STATE_ENABLED && ext_port->status.wPortChange.val == 0) {
+                ext_port->flags.disable_later = 0;
+                action_flags |= PORT_ACTION_DISABLE;
+            } else {
+                if (ext_port->state != USB_PORT_STATE_ENABLED && ext_port->state != USB_PORT_STATE_RESETTING) {
+                    ext_port->flags.disable_later = 0;
+                }
+                handle_port(ext_port);
+            }
         }
         if (action_flags & PORT_ACTION_DISABLE) {
-            handle_disable(ext_port);
+            action_flags &= ~PORT_ACTION_RESET;     // SegAP P10: asked for before the cancellation
+            if (ext_port->flags.status_lock || ext_port->flags.status_outdated || ext_port->state == USB_PORT_STATE_RESETTING) {
+                ext_port->flags.disable_later = 1;  // SegAP P10: the hub's only control transfer is under way
+            } else if (ext_port->state == USB_PORT_STATE_ENABLED) {
+                handle_disable(ext_port);
+            }
         }
         if (action_flags & PORT_ACTION_RECYCLE) {
             handle_recycle(ext_port);

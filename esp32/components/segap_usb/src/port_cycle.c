@@ -1,70 +1,72 @@
 #include "port_cycle.h"
+#include <string.h>
 
 static uint32_t stamp(uint32_t now) { return now ? now : 1; }
 
-static uint32_t pause_ms(int tries) {
-    uint32_t p = PORT_PAUSE_MS;
-    while (--tries > 0 && p < PORT_PAUSE_MAX) p *= 2;
-    return p < PORT_PAUSE_MAX ? p : PORT_PAUSE_MAX;
+static const uint16_t pause_s[] = { 2, 5, 15, 30, 60, 120, 300, 600 };
+#define PAUSES ((int)(sizeof pause_s / sizeof pause_s[0]))
+
+static replug_t *place(replugs_t *r, uint32_t key, uint32_t now) {
+    replug_t *old = &r->p[0];
+    for (int i = 0; i < REPLUG_PLACES; i++) {
+        replug_t *p = &r->p[i];
+        if (p->key == key) { p->used_ms = now; return p; }
+        if (!old->key) continue;
+        if (!p->key || now - p->used_ms > now - old->used_ms) old = p;
+    }
+    memset(old, 0, sizeof *old);
+    old->key = key;
+    old->used_ms = now;
+    return old;
 }
 
-static port_act_t while_on(port_cycle_t *p, const port_input_t *in, uint32_t now) {
-    if (in->good > 0) {
-        p->silent = false;
-        if (!p->good_since) p->good_since = stamp(now);
-        if (now - p->good_since >= PORT_HEALTHY_MS) p->tries = 0;
-    } else {
-        p->good_since = 0;
-    }
-    if (in->devices == 0) {             // unplugged: a new one starts afresh
-        if (!p->empty_since) p->empty_since = stamp(now);
-        if (now - p->empty_since >= PORT_STUCK_MS) { p->tries = 0; p->silent = false; }
-    } else {
-        p->empty_since = 0;
-    }
-    bool failed = false;
-    if (in->devices > in->ready) {
-        if (!p->silent_since) p->silent_since = stamp(now);
-        failed = now - p->silent_since >= PORT_ANSWER_MS;
-        if (failed) p->silent = true;
-        if (in->good > 0) failed = false;       // behind a hub: the cycle would cut off the one that works
-    } else {
-        p->silent_since = 0;
-    }
-    // without a device the port must not be touched: the library would wait for a disconnection that never comes
-    if ((!in->wanted && !failed) || in->devices == 0) return PORT_NONE;
-    p->state = PORT_FREEING;
-    p->since = now;
+bool replug_due(replugs_t *r, uint32_t key, uint32_t now) {
+    replug_t *p = place(r, key, now);
+    p->good_ms = 0;
+    if (p->tries && (int32_t)(now - p->next_ms) < 0) return false;
+    p->next_ms = now + 1000u * pause_s[p->tries < PAUSES ? p->tries : PAUSES - 1];
     p->tries++;
-    p->silent_since = p->good_since = p->empty_since = 0;
-    return PORT_SWITCH_OFF;
+    return true;
 }
 
-port_act_t port_cycle_step(port_cycle_t *p, const port_input_t *in, uint32_t now) {
-    switch (p->state) {
-    case PORT_ON:
-        return while_on(p, in, now);
-    case PORT_FREEING:
-        // all_free comes after the library put its port in order; the number alone is trusted only much later
-        if (in->opened == 0 && (in->all_free || (in->devices == 0 && now - p->since >= PORT_ANSWER_MS))) {
-            p->state = PORT_PAUSE;
-            p->since = now;
-            p->stuck = false;
-        } else if (now - p->since >= PORT_STUCK_MS) {
-            p->stuck = true;
-        }
-        return PORT_NONE;
-    case PORT_PAUSE:
-        if (now - p->since < pause_ms(p->tries)) return PORT_NONE;
-        p->state = PORT_ON;
-        p->since = now;
-        return PORT_SWITCH_ON;
+void replug_good(replugs_t *r, uint32_t key, uint32_t now) {
+    for (int i = 0; i < REPLUG_PLACES; i++) {       // only places that had trouble are kept
+        replug_t *p = &r->p[i];
+        if (p->key != key) continue;
+        if (!p->good_ms) p->good_ms = stamp(now);
+        if (now - p->good_ms >= REPLUG_GOOD_MS) memset(p, 0, sizeof *p);
     }
-    return PORT_NONE;
 }
 
-void port_cycle_failed(port_cycle_t *p, uint32_t now) {
-    p->state = PORT_FREEING;
-    p->since = now;
-    p->tries++;
+int replug_tries(const replugs_t *r, uint32_t key) {
+    for (int i = 0; i < REPLUG_PLACES; i++) if (r->p[i].key == key) return r->p[i].tries;
+    return 0;
+}
+
+uint32_t root_cycle_wait(const root_cycle_t *c, uint32_t now) {
+    uint32_t gone = now - c->cycled_ms;
+    return !c->cycled || gone >= ROOT_PAUSE_MS ? 0 : ROOT_PAUSE_MS - gone;
+}
+
+bool root_cycle_step(root_cycle_t *c, const root_input_t *in, uint32_t now) {
+    // A hub that lost everything at once
+    if (in->behind > c->behind || (in->behind == c->behind && in->behind)) {
+        if (in->behind > c->behind || now - c->fall_ms > HUB_FALL_MS) { c->before = in->behind; c->fall_ms = 0; }
+        c->empty_ms = 0;
+        c->lost = false;
+    } else if (in->behind < c->behind) {
+        if (!c->fall_ms) c->fall_ms = stamp(now);
+        if (!in->behind && now - c->fall_ms <= HUB_FALL_MS) c->empty_ms = stamp(now);
+    }
+    c->behind = in->behind;
+    if (!in->hub) { c->lost = false; c->empty_ms = c->fall_ms = 0; c->before = 0; }     // pulled out itself, or off
+    if (c->empty_ms && now - c->empty_ms >= (c->before > 1 ? HUB_GONE_MS : HUB_GONE1_MS)) { c->lost = true; c->empty_ms = 0; }
+
+    // A port that carries an uplink in use carries a device that works, so it is never cycled for the sake of another device
+    bool want = in->hub_lost || c->lost || (in->stubborn && !in->good);
+    if (!want || root_cycle_wait(c, now)) return false;
+    c->cycled = true;
+    c->cycled_ms = now;
+    c->lost = false;
+    return true;
 }

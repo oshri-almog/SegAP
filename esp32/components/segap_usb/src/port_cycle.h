@@ -1,36 +1,49 @@
-// When the root port is switched off and on. The USB library never retries a device that failed its first requests, and only
-// a port cycle frees a device whose requests hang. Switching on again before everything is freed makes the library abort, so
-// the order is fixed: off, all devices closed and freed, a pause, on. Plain C, tested on a PC (test/test_console.c).
+// When a device or a whole USB port gets a new start, DESIGN 3.6 (package USBD). How it is done is the library's business (usb_ext.h):
+// it takes the device off, waits until everything is freed, resets its place and enumerates it again. Plain C, tested on a PC
+// (test/test_ecm.c).
+//
+// A replug concerns one place: a port of a hub, or a root port with a single device on it. Cycling a root port with a hub on it takes
+// everything behind the hub along, so it is the last means: when nothing else works there, at most every 10 minutes.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
 
-#define PORT_ANSWER_MS  3000    // a device normally answers its first requests within 0.6 s
-#define PORT_PAUSE_MS   500     // the first pause; doubles up to PORT_PAUSE_MAX
-#define PORT_PAUSE_MAX  32000
-#define PORT_HEALTHY_MS 60000   // that long without trouble: the next pause is short again
-#define PORT_STUCK_MS   10000
-
-typedef enum { PORT_ON, PORT_FREEING, PORT_PAUSE } port_state_t;
-typedef enum { PORT_NONE, PORT_SWITCH_OFF, PORT_SWITCH_ON } port_act_t;
+// ---- one place
+#define REPLUG_PLACES  8
+#define REPLUG_ROOT    3            // that many replugs without success: the root port is the next step
+#define REPLUG_GOOD_MS 60000        // works for that long: the pauses begin anew
 typedef struct {
-    port_state_t state;
-    uint32_t since;             // start of the state
-    uint32_t silent_since;      // a device is there that didn't finish its first requests; 0 = none
-    uint32_t good_since, empty_since;   // 0 = not so now
-    int tries;                  // cycles since the last good time
-    bool silent;                // the last device didn't answer
-    bool stuck;                 // the library doesn't free the devices
-} port_cycle_t;
+    uint32_t key;                   // replug_key()
+    int tries;
+    uint32_t next_ms, good_ms;      // good_ms: works since, 0 = it doesn't
+    uint32_t used_ms;
+} replug_t;
+typedef struct { replug_t p[REPLUG_PLACES]; } replugs_t;
+static inline uint32_t replug_key(uint8_t root, uint8_t hub, uint8_t port) { return 1u << 24 | (uint32_t)root << 16 | (uint32_t)hub << 8 | port; }
 
+// The device there hangs: whether it is replugged now. At once the first time, then after growing pauses up to 10 minutes.
+bool replug_due(replugs_t *r, uint32_t key, uint32_t now_ms);
+void replug_good(replugs_t *r, uint32_t key, uint32_t now_ms);      // called again and again while the device works
+int replug_tries(const replugs_t *r, uint32_t key);
+
+// ---- one root port
+#define ROOT_PAUSE_MS 600000
+#define HUB_FALL_MS   1000          // all of a hub's devices gone within that time, and none back after:
+#define HUB_GONE_MS   15000
+#define HUB_GONE1_MS  45000         // a single one: that may be a board that restarts, or one that was pulled out
 typedef struct {
-    int devices;                // all the library knows, also those that failed
-    int ready;                  // those that finished their first requests, hubs included
-    int opened;                 // those our driver holds open
-    int good;                   // those that work
-    bool all_free;              // the library's "all free" since the last call
-    bool wanted;                // a device needs the cycle
-} port_input_t;
-
-port_act_t port_cycle_step(port_cycle_t *p, const port_input_t *in, uint32_t now_ms);
-void port_cycle_failed(port_cycle_t *p, uint32_t now_ms);   // switching on was refused and it was switched off again
+    bool hub;                       // a hub is there
+    bool hub_lost;                  // the library says it stopped working
+    int behind;                     // devices behind hubs
+    int good;                       // devices that work, anywhere on this port
+    bool stubborn;                  // a device behind a hub that REPLUG_ROOT replugs didn't bring back
+} root_input_t;
+typedef struct {
+    bool cycled;
+    uint32_t cycled_ms;             // the last time
+    int behind, before;             // devices now; before they began to go
+    uint32_t fall_ms, empty_ms;     // since when they go; since when there is none. 0 = not so
+    bool lost;                      // the hub needs a new start
+} root_cycle_t;
+bool root_cycle_step(root_cycle_t *c, const root_input_t *in, uint32_t now_ms);     // true: cycle the port now
+uint32_t root_cycle_wait(const root_cycle_t *c, uint32_t now_ms);                   // ms until it may be cycled again

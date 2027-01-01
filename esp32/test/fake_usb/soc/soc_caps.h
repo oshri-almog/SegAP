@@ -1,0 +1,4 @@
+#pragma once
+#define SOC_USB_OTG_SUPPORTED 1
+#define SOC_USB_OTG_PERIPH_NUM 2
+#define SOC_USB_UTMI_PHY_NUM 1

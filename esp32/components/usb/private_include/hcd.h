@@ -565,6 +565,12 @@ urb_t *hcd_urb_dequeue(hcd_pipe_handle_t pipe_hdl);
  */
 esp_err_t hcd_urb_abort(urb_t *urb);
 
+// SegAP P7: channels of the port's controller that no pipe has
+int hcd_port_free_channels(hcd_port_handle_t port_hdl);
+
+// SegAP P12: channel errors that came without "channel halted", since the start
+uint32_t hcd_split_errors(void);
+
 #ifdef __cplusplus
 }
 #endif

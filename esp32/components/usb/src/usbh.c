@@ -529,6 +529,14 @@ static bool USB_HOST_ISR_ATTR _dev_set_actions(device_t *dev_obj, uint32_t actio
     return call_proc_req_cb;
 }
 
+// SegAP P12: a pipe whose channel doesn't stop counts as halted, and the device that had it is on its way out
+static inline void halt_check(esp_err_t ret)
+{
+    if (ret != ESP_ERR_TIMEOUT) {
+        ESP_ERROR_CHECK(ret);
+    }
+}
+
 /**
  * @brief Halt and flush non-default endpoints of a device with the mutex already acquired
  * @note The caller is responsible for acquiring the mutex
@@ -546,7 +554,7 @@ static inline void handle_epn_halt_flush_locked(device_t *dev_obj)
     for (int i = 0; i < NUM_NON_DEFAULT_EP; i++) {
         if (dev_obj->mux_protected.endpoints[i] != NULL) {
             ESP_LOGD(USBH_TAG, "EP%d halt flush", i);
-            ESP_ERROR_CHECK(hcd_pipe_command(dev_obj->mux_protected.endpoints[i]->constant.pipe_hdl, HCD_PIPE_CMD_HALT));
+            halt_check(hcd_pipe_command(dev_obj->mux_protected.endpoints[i]->constant.pipe_hdl, HCD_PIPE_CMD_HALT));
             ESP_ERROR_CHECK(hcd_pipe_command(dev_obj->mux_protected.endpoints[i]->constant.pipe_hdl, HCD_PIPE_CMD_FLUSH));
         }
     }
@@ -610,7 +618,7 @@ static inline void handle_epn_clear(device_t *dev_obj)
 static inline void handle_ep0_flush(device_t *dev_obj)
 {
     ESP_LOGD(USBH_TAG, "EP0 halt flush");
-    ESP_ERROR_CHECK(hcd_pipe_command(dev_obj->constant.default_pipe, HCD_PIPE_CMD_HALT));
+    halt_check(hcd_pipe_command(dev_obj->constant.default_pipe, HCD_PIPE_CMD_HALT));
     ESP_ERROR_CHECK(hcd_pipe_command(dev_obj->constant.default_pipe, HCD_PIPE_CMD_FLUSH));
 }
 

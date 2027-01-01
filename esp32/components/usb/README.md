@@ -1,5 +1,12 @@
 # USB Host Library
 
+> **This is SegAP's copy of espressif/usb 1.7.0** (Apache-2.0). It adds `usb/usb_ext.h`: where a device is, a new start for one place (a hub's
+> port or a root port) without touching the others, power and free channels per root port, and places where something is connected that
+> doesn't come up. `fsls_only` works with ESP-IDF 5.5.5. The patches are marked "SegAP P1" to "P13" in the sources;
+> [`private_include/usb_ext_private.h`](private_include/usb_ext_private.h) lists them with their origin. They have no second user: a newer release
+> of the library is taken by applying them again and running `test/run.sh usb_dev`, which runs this library and ESP-IDF's HAL on a model of
+> the two controllers, a hub, HaLow boards and a USB Ethernet adapter.
+
 [![Component Registry](https://components.espressif.com/components/espressif/usb/badge.svg)](https://components.espressif.com/components/espressif/usb) ![maintenance-status](https://img.shields.io/badge/maintenance-actively--developed-brightgreen.svg) ![changelog](https://img.shields.io/badge/Keep_a_Changelog-blue?logo=keepachangelog&logoColor=E05735)
 
 This component contains an implementation of a [USB Host Library](https://docs.espressif.com/projects/esp-usb/en/latest/esp32p4/usb_host.html).
