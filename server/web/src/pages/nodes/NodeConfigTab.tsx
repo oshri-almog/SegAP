@@ -14,7 +14,7 @@ import { Alert, Anchor, Badge, Box, Button, Checkbox, Group, JsonInput, List, Mo
 import { modals } from "@mantine/modals";
 import { IconAlertTriangle, IconCheck, IconClockHour4, IconDeviceFloppy, IconEye, IconListCheck, IconLock, IconRefresh, IconRotate, IconWand, IconWifi } from "@tabler/icons-react";
 import {
-  CONFIRM_S_MAX, CONFIRM_S_MIN, diffConfig, guardHits, type GuardHit, type NodeConfigCheck, type NodeConfigPutResult, type NodeSummary,
+  CONFIRM_S_MAX, CONFIRM_S_MIN, diffConfig, guardHits, ownsPath, type GuardHit, type NodeConfigCheck, type NodeConfigPutResult, type NodeSummary,
 } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
@@ -29,7 +29,6 @@ import { ErrorAlert, InfoAlert, Loading, RelativeTime } from "../../components/c
 import { formatDuration } from "../../lib/format";
 import { isObj, jsonEqual } from "../../lib/json";
 import { describeNetworkChange, isNetworkPath, networkChangeFromEdit } from "../../lib/jobs";
-import { ownsPath } from "../../lib/esp32";
 import { Problems } from "../devices/config/shared";
 import { NodeConfigForm } from "./NodeConfigForm";
 

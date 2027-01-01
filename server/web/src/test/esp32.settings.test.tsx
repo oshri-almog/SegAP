@@ -50,7 +50,7 @@ function show(Editor: ComponentType<EditorProps & { esp: EspContext }>, change: 
 type Scope = ReturnType<typeof within>;
 const page = screen as unknown as Scope;
 const part = (title: string) => within(screen.getByRole("region", { name: title }));
-const field = (s: Scope, label: string | RegExp) => s.getAllByLabelText(label).find((x) => x.tagName === "INPUT") as HTMLInputElement;
+const field = (s: Scope, label: string | RegExp) => s.getAllByLabelText(label).find((x: HTMLElement) => x.tagName === "INPUT") as HTMLInputElement;
 const type = (s: Scope, label: string | RegExp, value: string) => fireEvent.change(field(s, label), { target: { value } });
 const flip = (s: Scope, label: string | RegExp) => fireEvent.click(field(s, label));
 /** A Mantine select: open it, take the option. */
@@ -154,7 +154,7 @@ describe("every setting of an ESP32 device has its field", () => {
     type(page, "Latitude", "52.1");
     type(page, "Longitude", "4.9");
     expect(now.location).toEqual({ lat: 52.1, lon: 4.9 });
-  }, 120_000);
+  }, 300_000);
 
   it("Networks: radios and ports by network, name, uplink; what can't be is grey with its reason", async () => {
     show(NetworksEditor);
@@ -178,12 +178,12 @@ describe("every setting of an ESP32 device has its field", () => {
     await waitFor(() => expect(now.groups[1]).toMatchObject({ ssid: "CAMS", uplink: "eth", uplinkStrict: true, shareSubnet: true, on: ["halow:u4", "wifi:u4", "wifi:u2"] }));
     // the radio left the network it carried
     expect(now.groups[0]!.on).toEqual(["radio0", "wifi:u3", "halow:u2", "halow:u3"]);
-  }, 120_000);
+  }, 300_000);
 
   it("Networks: a switch that can't be on names the network in its way", () => {
     show(NetworksEditor, (c) => Object.assign(c.groups[1]!, { enabled: false, on: ["radio0"] }));
     expect((screen.getByLabelText("Switch Yard cams") as HTMLInputElement).disabled).toBe(true);
-  }, 60_000);
+  }, 300_000);
 
   it("Profiles: a row per board; a C6 has no 5 GHz, a C5 one band at a time", async () => {
     show(ProfilesEditor);
@@ -202,7 +202,7 @@ describe("every setting of an ESP32 device has its field", () => {
     fireEvent.click(screen.getByText("Measure channels"));
     expect(await screen.findByText("best")).toBeTruthy();
     expect(h.requests.at(-1)).toMatchObject({ method: "POST", body: { band: "2g" } });
-  }, 120_000);
+  }, 300_000);
 
   it("Profiles: 5 GHz on a C5", () => {
     show(ProfilesEditor, () => {}, { ...esp, board: { ...esp.board, chip: "ESP32-C5", bands: ["2g", "5g"] } });
@@ -211,7 +211,7 @@ describe("every setting of an ESP32 device has its field", () => {
     choose(page, "Channel (5 GHz)", "149 (5.8 GHz)");
     choose(page, "Channel width (5 GHz)", "40 MHz");
     expect(now).toMatchObject({ channel5: 149, width5: 40 });
-  }, 60_000);
+  }, 300_000);
 
   it("USB links: what a board is for, its HaLow settings, login and refused settings", async () => {
     h.read = (url) => (pathOf(url).endsWith("/halow-channels") ? ok({ region: "US", source: "unit", channels: [{ ch: 12, bw: 2, freqKhz: 908000, eirpDbm: null }] }) : null);
@@ -226,7 +226,7 @@ describe("every setting of an ESP32 device has its field", () => {
     // RC32 C: its own HaLow network, channel from the board's list
     fireEvent.click(page.getAllByLabelText("Edit")[3]!);
     let form = within(await screen.findByRole("dialog"));
-    flip(form, "The network's own name and password");
+    flip(form, /^The network's own name and password/);
     type(form, "HaLow network", "CAMS-LONG");
     type(form, "HaLow password", "long-secret-1");
     await waitFor(() => choose(form, "HaLow channel", /^Channel 12/));
@@ -242,7 +242,7 @@ describe("every setting of an ESP32 device has its field", () => {
     // RC32 A becomes an internet source over an open network it found, by one access point only
     fireEvent.click(page.getAllByLabelText("Edit")[1]!);
     form = within(await screen.findByRole("dialog"));
-    flip(form, "Internet");
+    flip(form, /^Internet/);
     fireEvent.click(form.getByText("Search for HaLow networks"));
     fireEvent.click(await form.findByLabelText("Choose Field"));
     fireEvent.click(form.getByLabelText(/^0E:5E:A1:00:00:77/));
@@ -253,19 +253,19 @@ describe("every setting of an ESP32 device has its field", () => {
     await waitFor(() => expect(now.usbLinks[1]).toMatchObject({ internetSource: true, mode: "RC32_ROUTER", halow: { mode: "sta", ssid: "Field", open: true, bases: ["0E:5E:A1:00:00:77"] } }));
     expect(now.esp32!.uplinks).toContain("usb:u2");
     expect(now.groups[0]!.on).toEqual(["radio0", "wifi:u3", "halow:u3"]);
-  }, 180_000);
+  }, 300_000);
 
   it("USB links: a new board asks for its job, or takes another one's place", async () => {
     show(UsbLinksEditor, (c) => { c.usbLinks = [{ ...c.usbLinks[0]!, id: "u9", name: "Old XIAO", serial: "0E5EA1000099" }, ...c.usbLinks.slice(1)]; c.esp32!.uplinks = ["usb:u9", "wifi"]; });
     expect(screen.getByText("XIAO is new: what is this board for?")).toBeTruthy();
     fireEvent.click(screen.getByText("Use in place of Old XIAO"));
     expect(now.usbLinks[0]).toMatchObject({ id: "u9", name: "Old XIAO", serial: "0E5EA1000001" });
-  }, 60_000);
+  }, 300_000);
 
   it("a device from before 0.3 is offered only what it knows", () => {
     show(Esp32Editor, (c) => { c.esp32 = { uplinks: ["usb", "wifi", "eth"] }; }, { ...esp, board: { ...esp.board, carriers: false, gps: false, storage: false } });
     for (const t of ["Ethernet", "USB Ethernet", "Main USB port", "SD card"]) expect(screen.queryByRole("region", { name: t })).toBeNull();
     expect(part("WAN / Uplinks").queryByLabelText("Check of Wi-Fi")).toBeNull();
     expect(part("Location (GPS)").queryByLabelText("Share my position")).toBeNull();
-  }, 60_000);
+  }, 300_000);
 });

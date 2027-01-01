@@ -8,12 +8,11 @@
  */
 import { Accordion, Badge, Group, NumberInput, PasswordInput, Select, SimpleGrid, Stack, Switch, TagsInput, Text, TextInput } from "@mantine/core";
 import {
-  fieldShown, getPath, HLR_SECTIONS, schemaFor, SECRET_MASK, validateUnitConfig, type HalowChannels, type HlrField, type NodeSummary,
+  fieldShown, getPath, HLR_SECTIONS, ownsPath, schemaFor, SECRET_MASK, validateUnitConfig, type HalowChannels, type HlrField, type NodeSummary,
 } from "@segap/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { api, seg } from "../../api/client";
-import { ownsPath } from "../../lib/esp32";
 
 type J = Record<string, unknown>;
 
@@ -144,20 +143,20 @@ export function NodeConfigForm({ node, value, base, onChange, readOnly }: { node
   const [wiring, setWiring] = useState(false);
   const schema = useMemo(() => schemaFor(node.fw, node.board), [node.fw, node.board]);
   const masked = !!node.mgmt?.caps?.mask;
+  const locked = (path: string) => ownsPath(node.owns?.parts ?? [], path);
   const problems = useMemo(() => {
     const m = new Map<string, string>();
     for (const p of validateUnitConfig(value, { fw: node.fw, board: node.board, masked })) {
       const i = p.indexOf(": ");
-      if (i > 0 && !m.has(p.slice(0, i))) m.set(p.slice(0, i), p.slice(i + 2));
+      // what the device sets is its business, and can't be changed here
+      if (i > 0 && !m.has(p.slice(0, i)) && !locked(p.slice(0, i))) m.set(p.slice(0, i), p.slice(i + 2));
     }
     return m;
-  }, [value, node.fw, node.board, masked]);
+  }, [value, node.fw, node.board, node.owns, masked]);
   const shown = schema.fields.filter((f) => getPath(value, f.path) !== undefined && fieldShown(f, value) && (wiring || !f.advanced));
   const sections = HLR_SECTIONS.filter((s) => shown.some((f) => f.section === s.id));
   const known = new Set(schema.fields.map((f) => f.path.split(".")[0]));
   const unknown = Object.keys(value).filter((k) => !known.has(k) && k !== "port_forwards" && k !== "display");
-  const owns = node.owns?.parts ?? [];
-  const locked = (path: string) => ownsPath(owns, path);
   return (
     <Stack gap="sm">
       <Group justify="space-between" wrap="wrap">

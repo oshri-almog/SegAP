@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { P4_SERIALS, p4Config } from "../demo/esp32";
 import { DemoBackend } from "../demo/backend";
 import { DEVICE_P4 } from "../demo/world";
-import { carriersOf, channelWarnings, enableConflict, espContext, formOf, formProblems, freeChannels, jobOf, jobText, movesAddresses, networkOn, ownsPath, replaceBoard, setCarrier, setEsp32, setJob, setPort, setUplinks, type JobForm } from "./esp32";
+import { carriersOf, channelWarnings, enableConflict, espContext, formOf, formProblems, freeChannels, jobOf, jobText, movesAddresses, networkOn, replaceBoard, setCarrier, setEsp32, setJob, setPort, setUplinks, type JobForm } from "./esp32";
 import { type PhoneConfig, readPhoneConfig, withoutLink } from "./phoneConfig";
 import { parseDeviceTelemetry } from "./telemetry";
 
@@ -122,10 +122,5 @@ describe("an ESP32 device's configuration", () => {
     expect(freeChannels(c, tel, 1)).toEqual([6]);
     const alone = setCarrier(setCarrier(setCarrier(c, "radio0", ""), "wifi:u2", ""), "wifi:u3", "");
     expect(freeChannels(alone, tel, 2)).toEqual([3, 9]);
-  });
-
-  it("locks what the device sets on a unit", () => {
-    expect(ownsPath(["usb", "wan.ifs.usb"], "wan.ifs.usb.dns1")).toBe(true);
-    expect(ownsPath(["usb", "halow"], "halow_x")).toBe(false);
   });
 });

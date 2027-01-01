@@ -42,9 +42,6 @@ export const boardOf = (tel: DeviceTelemetry, l: Pick<UsbLink, "id" | "serial">)
 /** What the device would refuse of its own parts (shared/src/esp32Config.ts); before 0.3 it checks them alone. */
 export const espProblems = (c: PhoneConfig, ctx: EspContext | null | undefined): string[] => (ctx?.board.carriers ? esp32Problems(c, ctx.facts) : []);
 
-/** Whether a unit's setting at [path] is one that the device it is plugged into sets (rc32[].owns: "usb", "wifi", "wan.ifs.usb"…). */
-export const ownsPath = (parts: readonly string[], path: string): boolean => parts.some((x) => path === x || path.startsWith(`${x}.`));
-
 /* ---------------------------------------------------------------- names */
 
 const linkOf = (c: PhoneConfig, id: string | null) => c.usbLinks.find((l) => l.id === id);

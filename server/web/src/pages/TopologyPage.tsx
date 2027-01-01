@@ -37,11 +37,11 @@ function readColorBy(): ColorBy {
   }
 }
 
-function LegendLine({ label, color, dashed = false }: { label: string; color: string; dashed?: boolean }) {
+function LegendLine({ label, color, dashed = false, dotted = false }: { label: string; color: string; dashed?: boolean; dotted?: boolean }) {
   return (
     <Group gap={6} wrap="nowrap">
       <Box component="svg" w={24} h={8} style={{ flexShrink: 0 }}>
-        <line x1="0" y1="4" x2="24" y2="4" stroke={color} strokeWidth="2.5" strokeDasharray={dashed ? "5 4" : undefined} />
+        <line x1="0" y1="4" x2="24" y2="4" stroke={color} strokeWidth="2.5" strokeDasharray={dotted ? "2 5" : dashed ? "5 4" : undefined} />
       </Box>
       <Text size="xs" style={{ whiteSpace: "nowrap" }}>
         {label}
@@ -82,7 +82,8 @@ function Legend({ colorBy, onColorBy, scheme, narrow }: { colorBy: ColorBy; onCo
             {LEGEND_TYPES.map((t) => (
               <LegendLine key={t} label={legendLabel(t)} color={linkColor(t, scheme)} />
             ))}
-            <LegendLine label="no reply, or a second way" color={NETMAP_COLORS[scheme].muted} dashed />
+            <LegendLine label="no reply" color={NETMAP_COLORS[scheme].muted} dashed />
+            <LegendLine label="a second way (HaLow beside USB)" color={NETMAP_COLORS[scheme].muted} dotted />
           </>
         ) : (
           <>

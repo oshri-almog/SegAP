@@ -66,6 +66,8 @@ export function DeviceStorage({ device, telemetry }: { device: DeviceSummary; te
     getNextPageParam: (last, pages) => (last.more ? pages.reduce((n, p) => n + p.files.length, 0) : undefined),
     enabled: isOperator && device.online && readable, retry: false, meta: { silent: true },
   });
+  const folders = FOLDERS.filter((f) => isAdmin || !f.admin).map(({ value, label }) => ({ value, label }));
+  if (!folders.some((f) => f.value === dir)) folders.push({ value: dir, label: dir });
   const files = list.data?.pages.flatMap((p) => p.files) ?? [];
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["devices", "storage", device.id] });
@@ -100,7 +102,7 @@ export function DeviceStorage({ device, telemetry }: { device: DeviceSummary; te
       {readable && (
         <SectionCard title="Files" p="xs">
           <Stack gap="sm">
-            <Select label="Folder" w={280} px="xs" allowDeselect={false} value={dir} onChange={(v) => v && setDir(v)} data={FOLDERS.filter((f) => isAdmin || !f.admin).map(({ value, label }) => ({ value, label }))} />
+            <Select label="Folder" w={280} px="xs" allowDeselect={false} value={dir} onChange={(v) => v && setDir(v)} data={folders} />
             {list.error && <ErrorAlert error={list.error} onRetry={() => void list.refetch()} />}
             <DataTable
               data={files}
@@ -108,12 +110,14 @@ export function DeviceStorage({ device, telemetry }: { device: DeviceSummary; te
               minWidth={480}
               empty={list.isFetching ? <Text size="sm" c="dimmed" p="md">Loading…</Text> : <Empty title="No files">This folder is empty.</Empty>}
               columns={[
-                { key: "name", header: "File", render: (f) => <Mono>{f.name}</Mono>, sort: (f) => f.name },
-                { key: "size", header: "Size", align: "right", render: (f) => formatBytes(f.size), sort: (f) => f.size },
+                { key: "name", header: "File", sort: (f) => f.name,
+                  // a folder's name ends with "/"
+                  render: (f) => (f.name.endsWith("/") ? <Anchor component="button" type="button" size="sm" onClick={() => setDir(`${dir}/${f.name.slice(0, -1)}`)}>{f.name}</Anchor> : <Mono>{f.name}</Mono>) },
+                { key: "size", header: "Size", align: "right", render: (f) => (f.name.endsWith("/") ? "" : formatBytes(f.size)), sort: (f) => f.size },
                 { key: "time", header: "Changed", render: (f) => (f.time ? formatDateTime(f.time * 1000) : DASH), sort: (f) => f.time },
                 {
                   key: "actions", header: "", align: "right",
-                  render: (f) => (
+                  render: (f) => !f.name.endsWith("/") && (
                     <Group gap={4} justify="flex-end" wrap="nowrap">
                       <Tooltip label="Download" withArrow>
                         <ActionIcon variant="subtle" component="a" href={buildUrl(`/devices/${seg(device.id)}/storage/file`, { path: `${dir}/${f.name}` })} download={f.name} aria-label={`Download ${f.name}`}><IconDownload size={16} /></ActionIcon>
