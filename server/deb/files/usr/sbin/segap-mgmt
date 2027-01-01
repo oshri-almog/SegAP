@@ -24,7 +24,9 @@ sudo segap-mgmt <command>
   backup-target USER@HOST:FOLDER [--port PORT]
                               copies every backup to another computer, too (over SSH)
   backup-target --test        tries it;  --off  ends it
-  restore NAME|FILE           the data of a backup instead of the present data
+  restore NAME|FILE [--key-stdin]
+                              the data of a backup instead of the present data. One from another server, or from before a
+                              new card, needs that server's key: it is asked for, or read from standard input
   import FILE|-               takes over the server from another computer (export.sh makes the file)
   show-key                    the secret key, for your safe: without it a backup's passwords can't be read
 
@@ -49,13 +51,16 @@ ask() {
 	[ "$answer" = yes ] || die "nothing was changed"
 }
 
-# read_hidden <question>: one line from the terminal into $answer, not shown
+# read_hidden <question> [all]: one line from the terminal into $answer, not shown. With "all", what was pasted behind it
+# goes to $rest, and not to the next question or the shell.
 read_hidden() {
 	old=$(stty -g </dev/tty) || return 1
 	trap 'stty "$old" </dev/tty; exit 130' INT TERM HUP
 	stty -echo </dev/tty || return 1
 	printf '%s' "$1" >/dev/tty
 	IFS= read -r answer </dev/tty || answer=''
+	rest=''
+	[ -z "${2:-}" ] || ! stty -icanon min 0 time 2 </dev/tty || rest=$(dd bs=4096 </dev/tty 2>/dev/null) # until nothing comes for 0.2 s
 	stty "$old" </dev/tty
 	trap - INT TERM HUP
 	printf '\n' >/dev/tty
@@ -69,29 +74,39 @@ runs_systemd() { booted || die "systemd doesn't run here"; }
 begin_change() {
 	runs_systemd
 	only_one || die "another restore, import or upgrade runs. Try again when it is done"
+	[ ! -e $UPGRADING ] || die "$UPGRADE_TEXT"
 	WAS=$(systemctl is-active $TARGET)
-	cluster_on || die "the database doesn't start. See: sudo journalctl -u $PGUNIT"
+	cluster_on || die "the database doesn't start. See: sudo journalctl -u $PGUNIT, and /var/log/postgresql/postgresql-17-$CLUSTER.log. If its files are damaged and you have a backup: these two commands DELETE the database and make a new, empty one; key, settings, backups and the Tailscale login stay. Then restore the backup.
+  echo creating | sudo tee $VAR/cluster
+  sudo dpkg-reconfigure segap-mgmt"
+	# What a power cut left of one that was loading.
+	drop segap_new
+	drop segap_setup
 }
 
 # ------------------------------------------------------------------ on and off
 
 facts() {
 	on() { systemctl is-active "$1" 2>/dev/null | head -n 1; }
-	kept=false
+	kept=false left=false
 	database=$(on $PGUNIT)
 	[ "$database" != active ] || ! has_database segap_old 2>/dev/null || kept=true
+	[ ! -e $IMPORTING ] || kept=true
+	[ "$database" != active ] || ! has_database segap_new 2>/dev/null || ! (only_one) || left=true
 	tool facts "version=$(dpkg-query -W -f '${Version}' segap-mgmt 2>/dev/null)" "server=$(on segap-mgmt.service)" \
 		"database=$database" "tailscale=$(on segap-mgmt-tailscaled.service)" \
 		"enabled=$(systemctl is-enabled --quiet $TARGET && echo true || echo false)" \
-		"tailscaleInstalled=$(have tailscaled && echo true || echo false)" "rehearsal=$(rehearsal && echo true || echo false)" "kept=$kept"
+		"tailscaleInstalled=$(have tailscaled && echo true || echo false)" "rehearsal=$(rehearsal && echo true || echo false)" "kept=$kept" "left=$left"
 }
 cmd_status() {
 	runs_systemd
 	facts | tool show
+	[ ! -e $UPGRADING ] || say "ATTENTION: $UPGRADE_TEXT"
 	healthy 2>/dev/null
 }
 
 cmd_start() {
+	[ ! -e $UPGRADING ] || die "$UPGRADE_TEXT"
 	systemctl reset-failed segap-mgmt.service $PGUNIT 2>/dev/null
 	systemctl "${1:-start}" $TARGET || die "systemd could not do it. See: systemctl status $TARGET"
 	wait_healthy 120 || die "the server doesn't answer yet. See: sudo journalctl -u segap-mgmt"
@@ -110,30 +125,48 @@ switch() {
 
 # ------------------------------------------------------------------ Tailscale
 
+# dns_in_the_way: the unit keeps the server's Tailscale away from 127.0.0.1, and this board asks a DNS server there. It would
+# still log in, but never get the page's certificate.
+dns_in_the_way() {
+	dns=$(sed -n 's/^nameserver[[:space:]]*\([^[:space:]]*\).*/\1/p' /etc/resolv.conf 2>/dev/null)
+	[ -n "$dns" ] && ! printf '%s\n' "$dns" | grep -qvxE '127\.0\.0\.1|::1' && systemctl show -P IPAddressDeny segap-mgmt-tailscaled.service | grep -q .
+}
+# dns_text <the command afterwards>
+dns_text() {
+	say "this board asks a DNS server on 127.0.0.1, and the server's Tailscale may not reach that address. Allow it: sudo systemctl edit segap-mgmt-tailscaled.service, with the two lines
+[Service]
+IPAddressDeny=
+Then your Tailscale network reaches all programs on 127.0.0.1 of this board: let its policy open only the ports 443 and 8443 of the server's machine. Afterwards: $1"
+}
+
+# own_name: the name of the server's machine, also while it is logged out: what its Tailscale was told, or the page's address
+own_name() {
+	n=$(as_user curl -fs -m 5 --unix-socket $TS_SOCKET http://local-tailscaled.sock/localapi/v0/prefs 2>/dev/null | tool get Hostname)
+	[ -n "$n" ] || n=$(setting MGMT_PUBLIC_URL | sed -n 's#^https://\([a-z][a-z0-9-]*\)\..*#\1#p')
+	echo "${n:-segap-mgmt}"
+}
+
 cmd_setup() {
-	name=segap-mgmt
+	name=''
 	while [ $# -gt 0 ]; do
 		case "$1" in
-		--name) name=${2:-}; [ $# -lt 2 ] || shift ;;
+		--name)
+			name=${2:-}
+			[ -n "$name" ] || die "which name? sudo segap-mgmt setup --name NAME"
+			shift
+			;;
 		*) die "unknown option $1" ;;
 		esac
 		shift
 	done
-	printf '%s\n' "$name" | grep -qxE '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?' || die "a machine's name has small letters, digits and dashes, 63 at most"
+	[ -z "$name" ] || printf '%s\n' "$name" | grep -qxE '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?' || die "a machine's name has small letters, digits and dashes, 63 at most"
 	runs_systemd
 	rehearsal && die "this is a rehearsal of the move: it must not go online. Import the real one, or begin anew: sudo apt purge segap-mgmt"
 	if ! have tailscaled || ! have tailscale; then
 		die "Tailscale isn't installed on this board. Install it: curl -fsSL https://tailscale.com/install.sh | sh
 Then again: sudo segap-mgmt setup. (The board's own Tailscale can stay logged out: the server logs in by itself.)"
 	fi
-	# The unit keeps tailscaled away from 127.0.0.1. It would still log in, but never get the page's certificate.
-	dns=$(sed -n 's/^nameserver[[:space:]]*\([^[:space:]]*\).*/\1/p' /etc/resolv.conf 2>/dev/null)
-	if [ -n "$dns" ] && ! printf '%s\n' "$dns" | grep -qvxE '127\.0\.0\.1|::1' && systemctl show -P IPAddressDeny segap-mgmt-tailscaled.service | grep -q .; then
-		die "this board asks a DNS server on 127.0.0.1, and the server's Tailscale may not reach that address. Allow it: sudo systemctl edit segap-mgmt-tailscaled.service, with the two lines
-[Service]
-IPAddressDeny=
-Then your Tailscale network reaches all programs on 127.0.0.1 of this board: let its policy open only the ports 443 and 8443 of the server's machine. And again: sudo segap-mgmt setup"
-	fi
+	! dns_in_the_way || die "$(dns_text "sudo segap-mgmt setup")"
 	cmd_start
 	n=0
 	until ts status --json >/dev/null 2>&1; do
@@ -143,6 +176,7 @@ Then your Tailscale network reaches all programs on 127.0.0.1 of this board: let
 	done
 	state() { ts status --json 2>/dev/null | tool get "$1"; }
 	if [ "$(state BackendState)" != Running ]; then
+		[ -n "$name" ] || name=$(own_name)
 		say "The server gets a machine of its own in your Tailscale network, named $name. Open the link on any device and log in:"
 		# In the background, as Ctrl-C reaches only this program: the other one has no terminal (as, lib.sh).
 		ts up --hostname="$name" --accept-dns=false --timeout=20m &
@@ -231,15 +265,18 @@ cmd_backup() {
 	off=''
 	systemctl is-active --quiet $PGUNIT || off=1
 	done=0
+	before=$(as_user cat /var/lib/segap-mgmt/backup/last.json 2>/dev/null)
 	systemctl start segap-mgmt-backup.service 2>/dev/null || done=1
 	[ -z "$off" ] || systemctl is-active --quiet segap-mgmt.service || systemctl stop $PGUNIT
 	last=$(as_user cat /var/lib/segap-mgmt/backup/last.json 2>/dev/null)
+	# One that only the second place didn't get counts, too.
+	[ "$last" = "$before" ] || [ -z "$(printf '%s' "$last" | tool get file)" ] || rm -f /var/lib/segap-mgmt/upgrading
 	[ $done = 0 ] || die "$(printf '%s' "$last" | tool get error | grep . || echo "the backup failed. See: sudo journalctl -u segap-mgmt-backup")"
 	say "Made: $(printf '%s' "$last" | tool get file)$([ "$(printf '%s' "$last" | tool get copied)" != true ] || echo ", and copied to the second place")"
 }
 cmd_backups() {
 	say "In $BACKUPS, the newest first:"
-	as_user sh -c "cd $BACKUPS && ls -lt --time-style=long-iso -- *.dump 2>/dev/null" | awk '{ printf "  %-32s %s %s %8.1f MB\n", $8, $6, $7, $5 / 1048576; n++ } END { if (!n) print "  none" }'
+	as_user sh -c "cd $BACKUPS && ls -ltq --time-style=long-iso -- *.dump 2>/dev/null" | awk '{ printf "  %-32s %s %s %8.1f MB\n", $8, $6, $7, $5 / 1048576; n++ } END { if (!n) print "  none" }'
 }
 
 cmd_backup_target() {
@@ -285,10 +322,11 @@ cmd_backup_target() {
 		ask "If they are the same, it is the right computer."
 		printf '%s\n' "$keys" | put_file $ETC/backup_known_hosts 644 root
 		printf 'USER=%s\nHOST=%s\nPORT=%s\nDIR=%s\n' "$user" "$host" "$ssh_port" "$dir" | put_file $ETC/backup-target 644 root
-		say "On $host, as $user: make the folder $dir, and add this one line to the file .ssh/authorized_keys. It opens file transfer only:"
+		say "On $host, as $user: make the folder $dir, and add this one line to the file .ssh/authorized_keys:"
 		say ""
 		say "restrict,command=\"internal-sftp\" $(cat $ETC/backup_key.pub)"
 		say ""
+		say "Use an account there that is only for this: whoever breaks into this board can read, change and delete all files of it."
 		say "Then try it here: sudo segap-mgmt backup-target --test"
 		return
 	fi

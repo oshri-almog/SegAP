@@ -88,25 +88,33 @@ MGMT_BACKUP_DIR=$BACKUPS
 END
 fi
 
+# With something in the note, the backup of an earlier upgrade is still missing.
+if { [ -s $UPGRADING ] || { [ -n "$2" ] && dpkg --compare-versions "$2" lt "$(dpkg-query -W -f '${Version}' segap-mgmt)"; }; } && [ "$(sql $ACCOUNT segap "select count(*) from pg_tables where schemaname = 'public' and tablename = 'schema_migrations'")" = 1 ]; then
+	# The new version may change the database, and the old one can't read that any more.
+	echo "Making a backup before the new version starts ..."
+	echo "no backup yet" >$UPGRADING
+	if as_user timeout 7200 /usr/bin/node --max-old-space-size=48 $LIB/backup.mjs --local >/dev/null </dev/null; then
+		rm -f /var/lib/segap-mgmt/upgrading
+	else
+		echo "THE BACKUP BEFORE THE UPGRADE FAILED, for the reason above. SegAP management server: $UPGRADE_TEXT" >&2
+	fi
+else
+	rm -f /var/lib/segap-mgmt/upgrading
+fi
+
 # Also in a system that isn't running (an image that is being made). Somebody's own "disable" stays.
-if deb-systemd-helper --quiet was-enabled $TARGET; then
+if [ ! -e $VAR/off ] && deb-systemd-helper --quiet was-enabled $TARGET; then
 	deb-systemd-helper enable $TARGET >/dev/null || :
 else
 	deb-systemd-helper update-state $TARGET >/dev/null || :
 fi
+rm -f /var/lib/segap-mgmt/off
 if ! booted; then
 	pg_ctlcluster --skip-systemctl-redirect 17 $CLUSTER stop >/dev/null 2>&1 || :
-	echo "The SegAP management server is installed. systemd doesn't run here: it starts at the next boot."
+	[ -e $UPGRADING ] || echo "The SegAP management server is installed. systemd doesn't run here: it starts at the next boot."
 	exit 0
 fi
 systemctl daemon-reload || :
-
-if [ -n "$2" ] && dpkg --compare-versions "$2" lt "$(dpkg-query -W -f '${Version}' segap-mgmt)" && [ "$(sql $ACCOUNT segap "select count(*) from pg_tables where schemaname = 'public' and tablename = 'schema_migrations'")" = 1 ]; then
-	# The new version may change the database, and the old one can't read that any more.
-	echo "Making a backup before the new version starts ..."
-	as_user timeout 1200 /usr/bin/node --max-old-space-size=48 $LIB/backup.mjs --local >/dev/null </dev/null ||
-		echo "SegAP management server: THE BACKUP BEFORE THE UPGRADE FAILED. See: sudo segap-mgmt status" >&2
-fi
 
 was=
 [ ! -f $NOTE ] || was=$(cat $NOTE)
@@ -116,7 +124,9 @@ if [ -z "$was" ]; then
 	was=no
 	! systemctl is-enabled --quiet $TARGET || was=yes
 fi
-if [ "$was" = yes ]; then
+if [ -e $UPGRADING ]; then
+	systemctl stop $PGUNIT || :
+elif [ "$was" = yes ]; then
 	systemctl reset-failed segap-mgmt.service >/dev/null 2>&1 || :
 	systemctl restart $TARGET || :
 	if wait_healthy 120; then
@@ -127,7 +137,7 @@ if [ "$was" = yes ]; then
 	fi
 else
 	systemctl stop $PGUNIT || :
-	echo "The SegAP management server was not running and stays off. To start it: sudo segap-mgmt start"
+	echo "The SegAP management server was not running and stays off. To start it: sudo segap-mgmt start$(systemctl is-enabled --quiet $TARGET || echo ", and at every boot: sudo segap-mgmt enable")"
 fi
 [ -n "$2" ] || echo "Next: sudo segap-mgmt setup"
 exit 0

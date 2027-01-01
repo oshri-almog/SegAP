@@ -2,7 +2,7 @@
 # Installs or upgrades the SegAP management server, without Docker, on a board or a computer with Debian 13 or Armbian
 # ("trixie", 64 bit):
 #
-#   curl -fsSLO https://raw.githubusercontent.com/oshri-almog/SegAP/master/server/deb/install.sh
+#   curl -fsSLO https://github.com/oshri-almog/SegAP/releases/download/mgmt-v0.1.0-1/install.sh
 #   sudo sh install.sh
 #
 # Options:
@@ -206,7 +206,9 @@ finish() {
 	[ -n "$INSTALLED" ] || {
 		say "Next, one of these:"
 		say "  a new server:                     sudo segap-mgmt setup"
-		say "  one that runs in Docker so far:   sudo segap-mgmt import FILE (server/tools/move/README.md)"
+		say "  one that runs in Docker so far:   sudo segap-mgmt import FILE"
+		say "  a backup, after a new card:       sudo segap-mgmt restore FILE, then sudo segap-mgmt setup"
+		say "How each goes: https://github.com/oshri-almog/SegAP/wiki/Management-server-on-a-small-board"
 	}
 	say "To remove it: sudo apt remove segap-mgmt (with its data: sudo apt purge segap-mgmt)"
 }

@@ -25,6 +25,8 @@ purge)
 	for f in /var/backups/segap-mgmt/*; do
 		[ ! -e "$f" ] || backups=1
 	done
+	# Those at the second place need the key as well.
+	[ ! -e /etc/segap-mgmt/backup-target ] || [ ! -e /etc/segap-mgmt/secret.env ] || { backups=1; mkdir -p /var/backups/segap-mgmt; }
 	if [ -d /var/backups/segap-mgmt ]; then
 		# From here on it is root's, so nobody else can put anything there.
 		chown root:root /var/backups/segap-mgmt
@@ -65,7 +67,7 @@ purge)
 	! getent group segapmanaguser >/dev/null || groupdel segapmanaguser >/dev/null 2>&1 || :
 	echo "Deleted: the SegAP management server's database, settings, secret key, Tailscale login and its user segapmanaguser."
 	if [ -n "$backups" ]; then
-		echo "Kept: its backups, with the key they need, in /var/backups/segap-mgmt (root only). A new installation uses them."
+		echo "Kept: its backups, with the key they need (also those at a second place), in /var/backups/segap-mgmt (root only). A new installation uses them."
 		echo "To delete them, too: sudo rm -r /var/backups/segap-mgmt"
 	fi
 	[ -z "$login" ] || echo "Its machine stays in your Tailscale network. Delete it on https://login.tailscale.com/admin/machines"

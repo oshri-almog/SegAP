@@ -95,7 +95,7 @@ for ARCH in $ARCHS; do
 	(cd files && find . -type f | sed 's#^\./##') >"$TMP/list"
 	while read -r f; do
 		case "$f" in
-		usr/sbin/* | usr/lib/segap-mgmt/ctl | usr/lib/segap-mgmt/db-setup | usr/lib/segap-mgmt/old-server | usr/lib/segap-mgmt/account.sh) mode=755 ;;
+		usr/sbin/* | usr/lib/segap-mgmt/ctl | usr/lib/segap-mgmt/db-setup | usr/lib/segap-mgmt/old-server | usr/lib/segap-mgmt/own-page | usr/lib/segap-mgmt/account.sh) mode=755 ;;
 		*) mode=644 ;;
 		esac
 		put $mode "files/$f" "$S/$f"

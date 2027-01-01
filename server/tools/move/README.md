@@ -6,8 +6,9 @@ be changed on any phone, router or unit.
 
 ## Steps
 
-1. Install the package `segap-mgmt` on the board. Its TimescaleDB must be the same version as the PC's: `export.sh`
-   says which one that is.
+1. Install the package `segap-mgmt` on the board. Its TimescaleDB must be the version of the PC's database or a newer one,
+   which still contains the older ones: `export.sh` says which one it is, and the import says what to do if it is missing.
+   The database keeps its version.
 2. Rehearse. On the PC, in Git Bash on Windows or in a shell on Linux:
    ```sh
    bash server/tools/move/export.sh --rehearsal
@@ -20,7 +21,8 @@ be changed on any phone, router or unit.
    ```
    This stops `server`, `tshelper` and `tailscale` on the PC (nothing is deleted) and takes the state of Tailscale along.
    Copy the file and import it in the same way.
-4. Delete the file on both sides. It holds the database and the secret keys.
+4. Delete the file on the PC. It holds the database and the secret keys. On the board the import deletes it when it has
+   worked; after one that failed, and that you don't repeat, delete it there, too.
 
 Without a file on the PC's disk: `bash export.sh --final --yes -o - | ssh USER@BOARD sudo segap-mgmt import -`
 
@@ -32,7 +34,8 @@ On the board `sudo segap-mgmt stop` and `sudo segap-mgmt disable`, then on the P
 docker compose -p segap-mgmt start tailscale tshelper server
 ```
 
-Never let both run: they would be the same Tailscale machine. What changed on the board meanwhile stays there.
+Never let both run: they would be the same Tailscale machine. What changed on the board meanwhile stays there. When the board
+isn't needed any more, delete its copy of the server and of the Tailscale login: `sudo apt purge segap-mgmt`.
 
 ## The file
 

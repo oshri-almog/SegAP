@@ -29,10 +29,31 @@ cat /tmp/resolv >/etc/resolv.conf
 (timeout -s INT 25 segap-mgmt setup --name made-up-name </dev/null >/tmp/setup 2>&1); sed -E 's#(login\.tailscale\.com/a/).*#\1...#; s/^/     /' /tmp/setup
 has "setup shows a login link" "$(cat /tmp/setup)" "https://login.tailscale.com/a/"
 pkill -f 'bin/tailscale --socket'; sleep 1
+# named <what>: the name in the setup without --name. It ends before anybody logs in.
+named() { (timeout -s INT 8 segap-mgmt setup </dev/null >/tmp/setup 2>&1); pkill -f 'bin/tailscale --socket'; has "$1" "$(cat /tmp/setup)" "in your Tailscale network, named $2."; }
+named "again without --name: the name it has" made-up-name
+yes_ "  another one, as the page or an admin may set it" as $U tailscale $TS set --hostname=another-name
+named "  that one" another-name # a restart keeps it only after a login: without one tailscaled stores nothing
+as $U tailscale $TS set --hostname=
+cp -p /etc/segap-mgmt/server.env /tmp/server.env; sed -i 's#^MGMT_PUBLIC_URL=.*#MGMT_PUBLIC_URL=https://kept-name.example.ts.net#' /etc/segap-mgmt/server.env
+named "its Tailscale knows none any more: the name in the page's address" kept-name
+cp -p /tmp/server.env /etc/segap-mgmt/server.env; as $U tailscale $TS set --hostname=
+named "a new server" segap-mgmt
 is "its log is the journal, and names the user" "$(journalctl -u segap-mgmt-tailscaled -o json -n 1 --no-pager | json _UID)" "$(id -u $U)"
 for u in segap-mgmt segap-mgmt-tailscaled segap-mgmt-tshelper; do
 	p=$(prop MainPID $u.service); echo "     memory of $u: $(awk '/^Pss:/ { print int($2 / 1024) }' "/proc/$p/smaps_rollup") MB"
 done
+
+section "somebody else where the page is published"
+segap-mgmt stop >/dev/null
+as nobody node -e 'require("http").createServer((q, a) => a.end("not the server")).listen(8080, "127.0.0.77")' &
+until_ 10 healthy
+systemctl start --no-block segap-mgmt.target; sleep 24
+hasnt "the server's Tailscale doesn't start" "$(pgrep -a tailscaled)" tailscaled
+has "  the log says why" "$(journal segap-mgmt-tailscaled)" "The server doesn't listen on 127.0.0.77:8080"
+pkill -u nobody node
+yes_ "it starts by itself when the server has its place back" until_ 60 pgrep tailscaled
+yes_ "  the server runs" healthy
 
 section "the old server still runs"
 echo "https://old-server.example.ts.net" >/etc/segap-mgmt/moved

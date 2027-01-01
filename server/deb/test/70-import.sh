@@ -58,6 +58,7 @@ x; sed -i "s#^MGMT_SECRET_KEY=.*#MGMT_SECRET_KEY=$(head -c 32 /dev/urandom | bas
 x; pack /root/x; head -c 200000 /root/x.tar >/root/y; mv /root/y /root/x.tar; bad_file "cut off" "damaged"
 x; pack /root/x; (cd /root/x && ln -sf /etc/shadow evil && tar -rf /root/x.tar evil); bad_file "a link in it" "something in it that export.sh doesn't make"
 x; pack /root/x; (cd /root/x && cp manifest m2 && tar -rf /root/x.tar --transform 's#m2#../../etc/evil#' -P m2); bad_file "a path in it" "something in it"
+x; echo "MGMT_SECRET_KEYS_OLD=NODE_OPTIONS=--version" >>/root/x/secret.env; sed -i 's/^MGMT_SECRET_KEYS_OLD=.*/&" X=1/' /root/x/secret.env; pack /root/x; bad_file "something else than keys" "no usable secret key"
 x; echo x >/root/x/tailscaled.state; pack /root/x; bad_file "a rehearsal with a Tailscale state" "must not have a Tailscale state"
 is "after all of them the server is as it was" "$(was) $(sites)" "$HERE_BEFORE 3"
 
@@ -65,7 +66,10 @@ section "a rehearsal"
 if /usr/bin/systemd-run --quiet --wait --collect --pipe -p User=$U -p IPAddressDeny=any -p IPAddressAllow=localhost /usr/bin/node /usr/lib/segap-mgmt/tool.mjs fence; then ok "systemd can close the network here"; else bad "systemd can't close the network here: the container needs more rights"; fi
 echo no >/tmp/answer
 no_ "over a server in use it asks" setsid segap-mgmt import $M.tar </dev/null; says "  it says so" "is in use"
+cp /etc/resolv.conf /tmp/resolv; echo "nameserver 127.0.0.1" >/etc/resolv.conf
 yes_ "the import" segap-mgmt import $M.tar --yes; sed 's/^/     /' /tmp/out
+cat /tmp/resolv >/etc/resolv.conf
+says "  a DNS server on 127.0.0.1: it warns, as setup does" "WARNING: this board asks a DNS server on 127.0.0.1"; says "    and says what to do" "sudo systemctl edit segap-mgmt-tailscaled.service"
 no_ "  the file is deleted" test -e $M.tar
 is "  its data" "$(db 'select count(*) from sites')" "$OLDSITES"
 has "  status says what it is" "$(segap-mgmt status)" "this is a copy for a look only"
@@ -87,18 +91,33 @@ no_ "the old one still runs" env SEGAP_MGMT_PAUSE=1 segap-mgmt import $M.tar --y
 yes_ "  the rehearsal stays fenced" test -e /etc/systemd/system/segap-mgmt.service.d/rehearsal.conf
 rm /tmp/old-runs
 R=$(was)
-no_ "one that fails at the last step" env SEGAP_MGMT_WAIT=0 segap-mgmt import $M.tar --yes; tail -n 2 /tmp/out | sed 's/^/     /'; says "  it says so" "the board is as it was"
+no_ "one that fails at the last step" env SEGAP_MGMT_WAIT=0 segap-mgmt import $M.tar --yes; tail -n 2 /tmp/out | sed 's/^/     /'; says "  it says so" "the board is as it was"; hasnt "  no warning with another DNS server" "$(cat /tmp/out)" "a DNS server on"
 is "  it is: keys, settings, databases" "$(was)" "$R"
 yes_ "  the rehearsal is back behind its fence" test -e /etc/systemd/system/segap-mgmt.service.d/rehearsal.conf
 no_ "  and has no Tailscale" pgrep tailscaled
 yes_ "  the file is still there" test -e $M.tar
+segap-mgmt import $M.tar --yes >/tmp/cut 2>&1 &
+until_ 300 eval 'databases | grep -q segap_old'; pkill -9 -f 'sbin/segap-mgmt import'; sleep 4
+has "cut off while the imported server is tried: status says so" "$(segap-mgmt status)" "one isn't finished, or an import"
+no_ "  another import waits" segap-mgmt import $M.tar --yes; says "  it says what to do" "sudo segap-mgmt restore --back"
+no_ "  keeping it isn't a way: the Tailscale login is missing" segap-mgmt restore --keep --yes
+yes_ "  back" segap-mgmt restore --back --yes
+is "  keys, settings, databases" "$(was)" "$R"
+yes_ "  the rehearsal is behind its fence" test -e /etc/systemd/system/segap-mgmt.service.d/rehearsal.conf
+no_ "  and has no Tailscale" pgrep tailscaled
+is "  nothing is left over" "$(ls -d /etc/segap-mgmt/*.before /etc/segap-mgmt/*.import /etc/segap-mgmt/importing /etc/segap-mgmt/moved 2>/dev/null)" ""
+echo again >/etc/segap-mgmt/importing
+no_ "cut off after that: there is no way back" segap-mgmt restore --back --yes; says "  it says what to do" "sudo segap-mgmt import FILE"
+echo "nameserver 127.0.0.1" >/etc/resolv.conf
 yes_ "from standard input" sh -c "segap-mgmt import - --yes <$M.tar"; sed 's/^/     /' /tmp/out
+cat /tmp/resolv >/etc/resolv.conf
+says "  a DNS server on 127.0.0.1: it warns" "WARNING: this board asks a DNS server on 127.0.0.1"; says "    and once more at the end" "NOT YET DONE: the DNS server"
 is "  address, name, cookies" "$(sed -n 's/^MGMT_PUBLIC_URL=//p; s/^MGMT_SERVER_NAME=//p; s/^MGMT_SECURE_COOKIES=//p' /etc/segap-mgmt/server.env | tr '\n' ' ')" "https://old-server.example.ts.net Old server true "
 no_ "  the fence is gone" ls /etc/systemd/system/segap-mgmt.service.d/rehearsal.conf
 is "  the Tailscale state is there, for its user only" "$(stat -c '%a %U' /var/lib/segap-mgmt/tailscale/tailscaled.state) $(grep -c made-up /var/lib/segap-mgmt/tailscale/tailscaled.state /var/lib/segap-mgmt/tailscale/tailscaled.state.before-import 2>/dev/null | head -n 1 | cut -d: -f2)" "600 $U 1"
 yes_ "  its Tailscale runs" until_ 30 pgrep tailscaled
 is "  data" "$(db 'select count(*) from sites') $(databases)" "$OLDSITES postgres segap"
-is "  nothing is left over" "$(ls -d /var/lib/segap-mgmt/work /etc/segap-mgmt/*.before /etc/segap-mgmt/*.import 2>/dev/null)" ""
+is "  nothing is left over" "$(ls -d /var/lib/segap-mgmt/work /etc/segap-mgmt/*.before /etc/segap-mgmt/*.import /etc/segap-mgmt/importing 2>/dev/null)" ""
 yes_ "  a backup of it" segap-mgmt backup
 segap-mgmt stop >/dev/null
 sleep 1
