@@ -5,7 +5,7 @@
 Manage many SegAP devices (phones with the SegAP app, and routers with SegAP on OpenWrt) and the HaLowRouter
 networks behind them from one web UI: configuration with history and rollback, live status, topology and maps,
 diagnostics and statistics, global config sets with schedules and bulk actions, a fleet-wide access policy, an
-address plan, HaLow meshes and firmware rollouts. Self-hosted with Docker, or without it from a Debian package; reachable **only over your tailnet**.
+address plan, HaLow meshes and firmware rollouts. Self-hosted with Docker, reachable **only over your tailnet**.
 
 ## Documentation
 
@@ -13,7 +13,7 @@ The manual is in the wiki:
 
 - [Install the management server](https://github.com/oshri-almog/SegAP/wiki/Install-the-management-server): requirements, setup, the Tailscale login, the
   first admin, the app (PWA), upgrades
-- [Management server on a small board](https://github.com/oshri-almog/SegAP/wiki/Management-server-on-a-small-board): the Debian package, backups, moving
+- [Management server on a small board](https://github.com/oshri-almog/SegAP/wiki/Management-server-on-a-small-board): the Debian package (not released yet), backups, moving
   from Docker and back
 - [Using the management server](https://github.com/oshri-almog/SegAP/wiki/Using-the-management-server): roles, phones and routers, enrolling
 - [Global config](https://github.com/oshri-almog/SegAP/wiki/Global-config): config sets, schedules, bulk actions, HaLow meshes

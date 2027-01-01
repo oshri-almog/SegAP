@@ -4,7 +4,7 @@ The Debian package `segap-mgmt` runs the server on a small board (64-bit ARM, 1 
 Debian 13 or Armbian, beside SegAP or alone. Docker stays the way for everything else, and nothing changes there.
 
 ```sh
-curl -fsSLO https://github.com/oshri-almog/SegAP/releases/download/mgmt-v0.1.0-1/install.sh
+# not released yet: build it (below), copy install.sh and the package to the board, and add --deb <file>
 sudo sh install.sh            # shows what it will do and asks; --yes, --dry-run, --version <v>, --deb <file>
 sudo segap-mgmt setup         # the Tailscale login, the page's address, the first admin
 sudo segap-mgmt show-key      # for your safe
@@ -87,6 +87,9 @@ it), then `sudo segap-mgmt setup`, with `--name` if the old one wasn't called `s
 - The server's Tailscale starts only when the server itself listens on 127.0.0.77: while that is off, another user of the
   board could listen there and get the admins' passwords. One gap stays: when the server crashes, it is back after 5 seconds,
   and its Tailscale runs on meanwhile. So give no account on the board to people you don't trust.
+- `restore` and `import` are to end the loading at 150 MB of free space. They look once a second, and in a test on a very
+  quick disk that was too late: the card was full, and the database stayed off until there was space (the data was still
+  there). Have much more free space than the backup needs.
 - After a move the server's Tailscale doesn't start while the board can see the old server. It sees it only if the board
   itself is in the same Tailscale network.
 - TimescaleDB stays at the version a database was made with, also through a move and a restore. `apt` brings newer ones,
