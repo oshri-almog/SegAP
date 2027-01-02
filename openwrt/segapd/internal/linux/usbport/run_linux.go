@@ -25,8 +25,13 @@ func execute(argv []string) error { return syscall.Exec(argv[0], argv, os.Enviro
 
 // fileLock is the one lock of all processes that change the port.
 func fileLock(wait time.Duration) (func(), error) {
-	if err := os.MkdirAll(RunDir, 0o755); err != nil {
-		return nil, err
+	if _, err := os.Stat(RunDir); err != nil { // the package makes it at boot
+		if err := os.MkdirAll(RunDir, 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.Chmod(RunDir, 0o755); err != nil { // not cut by the umask: segapd reads here
+			return nil, err
+		}
 	}
 	f, err := os.OpenFile(lockFile, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {

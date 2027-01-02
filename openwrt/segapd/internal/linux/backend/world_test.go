@@ -147,6 +147,39 @@ func TestTheTablesVanish(t *testing.T) {
 	}
 }
 
+// Without its firewall an access point is off the air before anything that can hang is asked: what stops hostapd is the root
+// helper's and systemd's work.
+func TestSilentBeforeTheStop(t *testing.T) {
+	p := fresh(t)
+	p.keep(cfg(only5, g1, g2), us)
+	p.up("5g")
+	silent, asked := false, 0
+	p.deny = func(what string) bool {
+		silent = silent || strings.Contains(what, "ip link set dev segap-5g down")
+		if !strings.Contains(what, "systemctl stop") {
+			return false
+		}
+		if asked++; !silent {
+			t.Errorf("%q while it was still on the air", what)
+		}
+		return true // no helper
+	}
+	p.flush()
+	p.badNft = "Error: Could not process rule: Operation not permitted"
+	p.run(2)
+	if p.deny = nil; asked == 0 || !silent {
+		t.Errorf("asked %d times, silent %v", asked, silent)
+	}
+	p.mu.Lock()
+	if p.devs["segap-5g"] != nil {
+		t.Error("its interface is still there, although hostapd couldn't be stopped")
+	}
+	p.mu.Unlock()
+	p.badNft = ""
+	p.run(60)
+	p.up("5g", g1.pw, g2.pw)
+}
+
 func TestTheGuard(t *testing.T) {
 	p := fresh(t)
 	p.keep(cfg(only5, g1), us)

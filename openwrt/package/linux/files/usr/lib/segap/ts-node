@@ -1,0 +1,65 @@
+#!/bin/sh
+# Starts the Tailscale of one network and prints its process number. segapd runs this as segapduser, inside the node's own user
+# and network namespace (segapd/internal/linux/priv/netns.go): "root" in here is segapduser, without any right on the device.
+#
+#   ts-node <run folder> <state folder> <tailscaled> [argument...]
+#
+# Tailscale talks to strangers on the internet. So it gets a view of its own (PI-USERS-DESIGN.md 14.8): the system's programs in
+# /usr, its login, the folder for its socket, a few devices, and its own processes. SegAP's settings, sockets and processes aren't
+# there, and nothing it writes is a file that segapd writes as well. Of the rights it keeps the two over its own network.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+if [ "$1" != --inside ]; then
+	# The first process after "unshare --pid" is number 1 in there. $! is its number out here, and stays: all that follows is "exec".
+	# shellcheck disable=SC2016 # for the inner shell
+	exec unshare --mount --ipc --pid sh -c 'log=$1; shift; "$@" </dev/null >>"$log" 2>&1 & echo $!' sh "$1/tailscaled.log" sh "$0" --inside "$@"
+fi
+RUN=$2 STATE=$3 PROGRAM=$4
+shift 4
+
+# show <folder or file> [ro]: it is there under the same name.
+show() {
+	if [ -d "$1" ]; then mkdir -p ".$1"; else mkdir -p ".${1%/*}"; : > ".$1"; fi
+	mount --rbind "$1" ".$1"
+	[ -z "${2:-}" ] || mount -o remount,bind,ro ".$1"
+}
+
+mkdir -p "$RUN/root" "$RUN/own"
+mount -t tmpfs -o mode=755,size=16m,nosuid,nodev tmpfs "$RUN/root"
+cd "$RUN/root"
+mkdir -p etc proc sys tmp old
+for d in bin sbin lib lib64; do
+	if [ -L "/$d" ]; then cp -P "/$d" "$d"; elif [ -d "/$d" ]; then show "/$d"; fi
+done
+show /usr
+for f in hosts passwd group nsswitch.conf ld.so.cache localtime; do
+	[ ! -e "/etc/$f" ] || cp "/etc/$f" "etc/$f"
+done
+cp "$RUN/etc/resolv.conf" etc/resolv.conf
+[ ! -d /etc/ssl/certs ] || show /etc/ssl/certs
+for d in null zero full random urandom net/tun; do show "/dev/$d"; done
+show "$STATE"
+# segapd reads these two as well: where this network's link is, and the name the management server gave. (A link would be one that an
+# earlier Tailscale made, to see in here what it leads to.)
+for f in slot hostname; do
+	if [ -f "$STATE/$f" ] && [ ! -L "$STATE/$f" ]; then
+		mount --bind "$STATE/$f" ".$STATE/$f"
+		mount -o remount,bind,ro ".$STATE/$f"
+	fi
+done
+show "$RUN/own"
+# A Tailscale that SegAP downloaded. segapd runs its other program, outside of here: nobody may change that from in here.
+case "$PROGRAM" in /usr/*) ;; *) show "${PROGRAM%/*}" ro ;; esac
+mount -t proc -o nosuid,nodev,noexec proc proc
+# Tailscale counts its interface's queues in there: a new one shows this namespace's. The kernel refuses it where something covers a part
+# of the device's own.
+mount -t sysfs -o ro,nosuid,nodev,noexec sysfs sys || echo "no /sys: Tailscale may not start"
+pivot_root . old
+cd /
+umount -l /old
+rmdir /old
+# No user namespace in this one: in there it would be root once more, for the kernel's rarer parts.
+echo 0 > /proc/sys/user/max_user_namespaces || :
+exec env -i PATH="$PATH" HOME="$RUN/own" TS_LOGS_DIR="$RUN/own" TS_DEBUG_FIREWALL_MODE=nftables \
+	setpriv --bounding-set=-all,+net_admin,+net_raw --inh-caps=-all --ambient-caps=-all --no-new-privs "$PROGRAM" "$@"

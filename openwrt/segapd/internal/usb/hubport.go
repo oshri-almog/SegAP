@@ -79,6 +79,9 @@ func hubPort(dev string) (hub string, port int, ok bool) {
 
 // hubPorts follows the boards' ports and resets the one of a board that doesn't come back.
 func (m *Manager) hubPorts(now time.Time) {
+	if m.ResetPort == nil {
+		return
+	}
 	for _, b := range m.scan.Boards {
 		if _, _, ok := hubPort(b.Dev); ok && !b.Foreign {
 			m.lost[b.Serial] = lostBoard{dev: b.Dev}

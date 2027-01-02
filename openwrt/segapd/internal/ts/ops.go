@@ -175,7 +175,7 @@ func (m *Manager) liveNode(id string) (*node, *Binary, error) {
 		return nil, nil, errNoNode
 	}
 	b := m.usableBin()
-	if b == nil || n.pid == 0 || !isNode(m.Sys, n.pid, n.spec.Socket) {
+	if b == nil || n.pid == 0 || !isNode(m.Sys, n.pid, m.Paths.daemonSocket(n.id)) || m.takeSocket(n.spec, false) != nil {
 		return nil, nil, errors.New("this network's Tailscale node isn't running yet")
 	}
 	return n, b, nil
@@ -360,6 +360,8 @@ type ExitState struct {
 	Name   string `json:"name,omitempty"`
 	Online bool   `json:"online"`
 	Active bool   `json:"active"` // the network's internet goes through it now (else its normal uplink)
+	// Blocked: while it isn't active the network has no internet at all (Paths.CantRun).
+	Blocked bool `json:"blocked,omitempty"`
 }
 
 // SubnetInfo is the network's subnet shared with the tailnet.
@@ -391,7 +393,7 @@ func (m *Manager) Nodes(cfg *config.Config) map[string]*NodeStatus {
 			ns.Version = m.bin.Version
 		}
 		if g.UsesExitNode() {
-			ns.Exit = &ExitState{IP: g.ExitIP(), Name: g.ExitNodeName}
+			ns.Exit = &ExitState{IP: g.ExitIP(), Name: g.ExitNodeName, Blocked: m.cantRun() != ""}
 		}
 		if g.ShareSubnet {
 			ns.Subnet = &SubnetInfo{CIDR: g.CIDR()}
@@ -413,6 +415,9 @@ func (m *Manager) Nodes(cfg *config.Config) map[string]*NodeStatus {
 		}
 		ns.Error = n.err
 		switch {
+		case m.cantRun() != "":
+			ns.State = "error"
+			continue
 		case m.bin == nil:
 			ns.State = "notInstalled"
 			continue

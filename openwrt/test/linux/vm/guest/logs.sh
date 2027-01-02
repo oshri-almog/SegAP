@@ -1,7 +1,7 @@
 #!/bin/bash
 # Prints a tar with everything that explains a failed test.
 O=/tmp/logs
-mkdir -p $O/run-segap $O/run-lab
+mkdir -p $O/run-segap $O/run-segap-root $O/run-lab
 cd $O || exit 1
 # (of every start of the machine, not only the last one)
 journalctl --no-pager -o short-precise > journal.txt 2>&1
@@ -24,6 +24,7 @@ for n in home nas inet lan2 c1 c2 c3 c4; do
 	timeout 10 ip netns exec $n iw dev 2>&1
 done > hosts.txt
 cp -r /run/segap/. run-segap/ 2>/dev/null
+cp -r /run/segap-root/. run-segap-root/ 2>/dev/null
 for f in /run/lab/*.log /run/lab/*.conf /run/lab/*.leases /run/lab/*.txt; do cp "$f" run-lab/ 2>/dev/null; done
 find . -type s -delete
 tar -cf - .

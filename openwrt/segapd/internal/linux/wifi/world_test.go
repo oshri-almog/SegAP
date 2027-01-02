@@ -1,6 +1,7 @@
 package wifi
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -74,7 +75,10 @@ type world struct {
 	early     bool              // but takes it as long as the access point doesn't run
 	full      string            // the line of the power without a limit for the whole radio
 	present   bool
+	drv       string // the adapter's driver ("": usbDrvN)
 }
+
+func (w *world) driver() string { return cmp.Or(w.drv, usbDrvN) }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
@@ -235,7 +239,7 @@ func (w *world) delDev(name string) {
 func (w *world) radioOn(phy, netdev string) {
 	w.f.Files["/sys/class/ieee80211/"+phy+"/macaddress"] = []byte(permMAC + "\n")
 	w.f.Links["/sys/class/ieee80211/"+phy+"/device"] = "../../../" + usbIf
-	w.f.Links["/sys/bus/usb/devices/"+usbIf+"/driver"] = "../../../../bus/usb/drivers/" + usbDrvN
+	w.f.Links["/sys/bus/usb/devices/"+usbIf+"/driver"] = "../../../../bus/usb/drivers/" + w.driver()
 	w.addDev(netdev, phy, permMAC)
 }
 
@@ -490,9 +494,9 @@ func (w *world) WriteFile(p string, data []byte) error {
 		w.t.Errorf("%s was written to %s", data, p)
 	}
 	switch p {
-	case usbDrv + "/" + usbDrvN + "/unbind":
+	case usbDrv + "/" + w.driver() + "/unbind":
 		w.radioOff()
-	case usbDrv + "/" + usbDrvN + "/bind":
+	case usbDrv + "/" + w.driver() + "/bind":
 		if w.bindFails > 0 {
 			w.bindFails--
 			return errors.New("input/output error")
@@ -547,31 +551,34 @@ type fakeSta struct {
 	joined    time.Time
 	away      bool // out of reach, or asleep and not answering
 	extra     string
-	listFails int // STA-NEXT after it fails so often
+	listFails int  // STA-NEXT after it fails so often
+	waits     bool // for the end of the password exchange
 	rx        int64
 	signal    int // -52, if 0
 }
 
 type fakeHostapd struct {
-	w       *world
-	conn    *net.UnixConn
-	mu      sync.Mutex
-	state   string
-	enabled time.Time
-	stas    []*fakeSta
-	pws     []string // the PSK file's lines
-	denied  []string // the blocked devices it knows
-	refuses string   // a command that fails
-	attach  []*net.UnixAddr
-	noise   int           // events before each answer
-	delay   time.Duration // before each answer
-	silent  bool          // it hangs
-	seen    time.Duration // age of the newest tracked device; <0: none
-	dead    bool
-	cmds    []string
-	claims  bool // its driver calls everything acknowledged that it sent
-	noPolls bool // its driver doesn't report answers to a poll
-	keeps   bool // it doesn't disconnect a device whose password is gone
+	w        *world
+	conn     *net.UnixConn
+	mu       sync.Mutex
+	state    string
+	enabled  time.Time
+	stas     []*fakeSta
+	pws      []string // the PSK file's lines
+	denied   []string // the blocked devices it knows
+	refuses  string   // a command that fails
+	attach   []*net.UnixAddr
+	debug    map[string]bool // who of them asked for more than the events
+	noise    int             // events before each answer
+	delay    time.Duration   // before each answer
+	silent   bool            // it hangs
+	silentAt string          // it doesn't answer this command
+	seen     time.Duration   // age of the newest tracked device; <0: none
+	dead     bool
+	cmds     []string
+	claims   bool // its driver calls everything acknowledged that it sent
+	noPolls  bool // its driver doesn't report answers to a poll
+	keeps    bool // it doesn't disconnect a device whose password is gone
 }
 
 // startHostapd runs with w.mu held.
@@ -626,7 +633,7 @@ func (h *fakeHostapd) serve() {
 		now := h.w.now()
 		h.mu.Lock()
 		h.cmds = append(h.cmds, cmd)
-		noise, delay, silent := h.noise, h.delay, h.silent
+		noise, delay, silent := h.noise, h.delay, h.silent || h.silentAt != "" && strings.HasPrefix(cmd, h.silentAt)
 		h.mu.Unlock()
 		if silent {
 			continue
@@ -643,6 +650,9 @@ func (h *fakeHostapd) serve() {
 func (h *fakeHostapd) event(text string) {
 	h.mu.Lock()
 	to := slices.Clone(h.attach)
+	if strings.HasPrefix(text, "<2>") {
+		to = slices.DeleteFunc(to, func(a *net.UnixAddr) bool { return !h.debug[a.Name] })
+	}
 	h.mu.Unlock()
 	for _, a := range to {
 		_ = h.conn.SetWriteDeadline(time.Now().Add(time.Second))
@@ -663,6 +673,9 @@ func (h *fakeHostapd) describe(i int, now time.Time) string {
 	flags := "[AUTH][ASSOC][AUTHORIZED][WMM]"
 	if !s.auth {
 		flags = "[WMM]"
+	}
+	if s.waits {
+		flags = "[AUTH][ASSOC][WMM]"
 	}
 	inactive, signal := now.Sub(s.heard), s.signal
 	if h.claims {
@@ -707,6 +720,15 @@ func (h *fakeHostapd) answer(cmd string, from *net.UnixAddr, now time.Time) stri
 		h.denied = nil
 	case "ATTACH":
 		h.attach = append(h.attach, from)
+		delete(h.debug, from.Name) // as hostapd: each begins with the events alone
+	case "LEVEL":
+		if !slices.ContainsFunc(h.attach, func(a *net.UnixAddr) bool { return a.Name == from.Name }) {
+			return "FAIL\n"
+		}
+		if h.debug == nil {
+			h.debug = map[string]bool{}
+		}
+		h.debug[from.Name] = arg == "2"
 	case "DETACH":
 		i := slices.IndexFunc(h.attach, func(a *net.UnixAddr) bool { return a.Name == from.Name })
 		if i < 0 {
@@ -780,12 +802,16 @@ func (h *fakeHostapd) join(mac string, vlan int, pw string) *fakeSta {
 	return s
 }
 
-func (h *fakeHostapd) leave(mac string) {
+// leave: the device says goodbye, with the reason of somebody who wants to leave.
+func (h *fakeHostapd) leave(mac string) { h.leaveFor(mac, 3) }
+
+func (h *fakeHostapd) leaveFor(mac string, reason int) {
 	h.mu.Lock()
 	if i := h.index(mac); i >= 0 {
 		h.stas = slices.Delete(h.stas, i, i+1)
 	}
 	h.mu.Unlock()
+	h.event("<2>deauthentication: STA=" + mac + " reason_code=" + strconv.Itoa(reason))
 	h.event("<3>AP-STA-DISCONNECTED " + mac)
 }
 

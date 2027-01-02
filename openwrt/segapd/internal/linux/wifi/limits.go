@@ -60,6 +60,18 @@ type Limits struct {
 	TryNoneFor time.Duration
 	TryGone    int // and for one that isn't heard any more
 	TryGoneFor time.Duration
+	TryLosses  int           // so often a device lost the access point before TryWell was over (lost.go),
+	TryLostIn  time.Duration // in so long
+	TryBack    time.Duration // how soon after its goodbye it joins again then,
+	TryAway    time.Duration // the same if the goodbye says that it didn't hear the access point any more,
+	TryLost    time.Duration // and how soon after it was last heard, if hostapd didn't notice its leaving
+	TryAnew    time.Duration // a leaving so short before the joining was only noticed by that
+	TrySoon    time.Duration // between two questions to a device that came back
+	TryReply   time.Duration // an answer takes less, also from a device that sleeps between the beacons
+	TryDoor    time.Duration // between two looks whether a device waits for the end of the password exchange (shut.go),
+	TryDoors   int           // so often one does that was connected before,
+	TryDoorGap time.Duration // each time at least so long after the time before: another exchange,
+	TryDoorIn  time.Duration // and the last time not longer ago (after some failures a device tries it every few minutes only)
 
 	// A MAC that changes its network at least Jumps times in JumpsIn is reported (roam.go).
 	Jumps   int
@@ -84,6 +96,9 @@ func DefaultLimits() Limits {
 		TryMax: 2 * time.Hour, TryAsk: 3 * time.Second, TryMost: 60, TryWell: 20 * time.Second, TryFresh: 10 * time.Second, TrySignal: -70,
 		TryGiven: 3, TryGiving: 10 * time.Second, TryHalf: 6, TryHalfFor: 18 * time.Second,
 		TryNone: 12, TryNoneFor: 45 * time.Second, TryGone: 25, TryGoneFor: 90 * time.Second,
+		TryLosses: 5, TryLostIn: 2 * time.Minute, TryBack: 6 * time.Second, TryAway: 35 * time.Second, TryLost: 7 * time.Second, TryAnew: 500 * time.Millisecond,
+		TrySoon: 900 * time.Millisecond, TryReply: 600 * time.Millisecond,
+		TryDoor: 2 * time.Second, TryDoors: 3, TryDoorGap: 8 * time.Second, TryDoorIn: 5 * time.Minute,
 		Jumps: 4, JumpsIn: 10 * time.Minute,
 	}
 }

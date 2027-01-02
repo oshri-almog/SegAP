@@ -10,6 +10,8 @@ import (
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
 
 // group is one network of a test's config: id, the subnet's third number, password, and more JSON (",..." or "").
@@ -104,6 +106,22 @@ func (p *pi) down(band string) {
 	p.t.Helper()
 	if p.hapd(band) != nil {
 		p.t.Errorf("the %s access point runs", band)
+	}
+}
+
+// A weak adapter is named in the answer to a change and in the status, not only among the device's radios.
+func TestAWeakAdapterIsNamed(t *testing.T) {
+	weak := dual()
+	weak.Driver = "rtl8192cu"
+	p := newPi(t, weak).daemon()
+	p.c.Init()
+	const text = "The Wi-Fi adapter wlan1 (rtl8192cu) often starts badly as an access point"
+	res := p.mustApply(cfg(only5, g1), us)
+	if n := strings.Count(strings.Join(res.Warnings, "\n"), text); n != 1 {
+		t.Errorf("apply: %q", res.Warnings)
+	}
+	if w := p.c.Status().Warnings; strings.Count(strings.Join(w, "\n"), text) != 1 {
+		t.Errorf("status: %q", w)
 	}
 }
 
@@ -386,5 +404,59 @@ func TestTheWebPagesPort(t *testing.T) {
 	p.keep(cfg(only5, g1), us)
 	if fw := p.nft["inet sgfw"]; !strings.Contains(fw, "tcp dport { 22, 9443 }") || strings.Contains(fw, "8443") {
 		t.Error(fw)
+	}
+}
+
+// noRoot is a System whose user has only the three rights.
+type noRoot struct{ system.System }
+
+func (noRoot) AsksRoot() {}
+
+// Without root a Tailscale node takes user namespaces. On a device that forbids them a network that is set to an exit node has no
+// internet, rather than the plain one without a word; what is at home, and every other network, stays as it was.
+func TestNoExitNodeNoInternet(t *testing.T) {
+	exit := g2
+	exit.more = `,"exitNodeIp":"100.101.102.103"`
+	first := func(p *pi, n *render.Plan, id string) string {
+		text := strings.TrimSpace(chain(n.Os.Fw, "fw_sg_"+id))
+		if !strings.Contains(text, "oifname @uplinks goto ok") {
+			p.t.Fatalf("%s: %s", id, text)
+		}
+		line, _, _ := strings.Cut(text, "\n")
+		return line
+	}
+	for _, x := range []struct{ root, off bool }{{true, true}, {false, false}, {false, true}} {
+		p := fresh(t)
+		if !x.root {
+			p.l.Sys = noRoot{p}
+		}
+		if x.off {
+			p.f.Files["/proc/sys/kernel/unprivileged_userns_clone"] = []byte("0\n")
+		}
+		runs := x.root || !x.off
+		c, err := config.Parse(cfg(only5, g1, exit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		si, err := p.l.Collect(p.c.Engine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		si.Platform = json.RawMessage(us)
+		p.l.AdaptSysInfo(c, si)
+		si.Ts = &render.TsInfo{Nodes: []render.TsNodeInfo{{ID: "g2", Slot: 1}}}
+		n := render.Render(c, si)
+		p.l.Compile(c, si, n)
+		if n.Os == nil {
+			t.Fatalf("%+v", n.Problems)
+		}
+		const open, shut = "ct state established,related goto ok", "ip daddr != @home4 goto no"
+		if got := first(p, n, "g1"); got != open {
+			t.Errorf("%+v: the other network: %s", x, got)
+		}
+		told := strings.Contains(strings.Join(n.Warnings, "\n"), "Net g2 has no internet: it is set to an exit node")
+		if got := first(p, n, "g2"); runs && (got != open || told) || !runs && (got != shut || !told) {
+			t.Errorf("%+v: %s, warnings %q", x, got, n.Warnings)
+		}
 	}
 }

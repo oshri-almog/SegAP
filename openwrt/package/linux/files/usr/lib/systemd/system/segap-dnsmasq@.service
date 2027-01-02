@@ -5,6 +5,10 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+# Its settings are segapduser's, so it must be no more than that.
+User=segapduser
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
 # -C: the user's own /etc/dnsmasq.conf and /etc/dnsmasq.d don't count here.
 ExecStart=/usr/sbin/dnsmasq -k -C /run/segap/dnsmasq-%i.conf
 Restart=no

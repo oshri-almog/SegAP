@@ -158,7 +158,7 @@ export interface TsNode {
   hostname: string | null;
   ip: string | null;
   authUrl: string | null;
-  exit: { ip: string | null; name: string | null; online: boolean | null; active: boolean | null } | null;
+  exit: { ip: string | null; name: string | null; online: boolean | null; active: boolean | null; blocked: boolean } | null;
   subnet: { cidr: string | null; approved: boolean | null } | null;
   version: string | null;
   memMB: number | null;
@@ -294,7 +294,7 @@ export function parseDeviceTelemetry(raw: unknown): DeviceTelemetry {
           hostname: strOf(n, "hostname"),
           ip: strOf(n, "ip"),
           authUrl: strOf(n, "authUrl"),
-          exit: exit && { ip: strOf(exit, "ip"), name: strOf(exit, "name"), online: bool(exit, "online"), active: bool(exit, "active") },
+          exit: exit && { ip: strOf(exit, "ip"), name: strOf(exit, "name"), online: bool(exit, "online"), active: bool(exit, "active"), blocked: bool(exit, "blocked") === true },
           subnet: subnet && { cidr: strOf(subnet, "cidr"), approved: bool(subnet, "approved") },
           version: strOf(n, "version"),
           memMB: num(n, "memMB"),

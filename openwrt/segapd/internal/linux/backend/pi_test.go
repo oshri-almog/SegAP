@@ -836,6 +836,8 @@ func (p *pi) ip(in string, argv []string, line string) error {
 		switch argv[5] {
 		case "up":
 			d.up = true
+		case "down":
+			d.up = false
 		case "address":
 			d.mac = argv[6]
 			p.f.Files[netDir+argv[4]+"/address"] = []byte(d.mac)
@@ -1657,7 +1659,7 @@ func (p *pi) state() map[string]string {
 	out := map[string]string{"rules": strings.Join(p.rules, "\n"), "tables": fmt.Sprint(p.tables), "neighbours": fmt.Sprint(p.neigh),
 		"routes": fmt.Sprint(p.routes), "nft": fmt.Sprint(slices.Sorted(maps.Keys(p.nft))), "monitor": fmt.Sprint(p.watched != 0)}
 	for f, d := range p.f.Files {
-		if strings.HasPrefix(f, "/run/segap/") || strings.HasPrefix(f, "/etc/segap/") || strings.HasPrefix(f, p.dir) || ownProc.MatchString(f) || strings.HasSuffix(f, "/boot_id") {
+		if strings.HasPrefix(f, "/run/segap/") || strings.HasPrefix(f, "/run/segap-root/") || strings.HasPrefix(f, "/etc/segap/") || strings.HasPrefix(f, p.dir) || ownProc.MatchString(f) || strings.HasSuffix(f, "/boot_id") {
 			continue
 		}
 		out[f] = strings.TrimSpace(string(d))

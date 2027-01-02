@@ -4,6 +4,7 @@
 cd "$(dirname "$0")" || exit
 D=../../../segapd/dist/pi-test
 rm -f $D/*.log
+bash folders.sh > $D/folders.log 2>&1
 bash package.sh > $D/package.log 2>&1
 bash installer.sh > $D/installer.log 2>&1
 bash upgrade.sh "$@" > $D/upgrade.log 2>&1

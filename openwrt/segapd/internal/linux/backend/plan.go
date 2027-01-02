@@ -101,7 +101,7 @@ func (l *Linux) newDraft(c *config.Config, si *render.SysInfo) *draft {
 		problem("", "The %s's network settings can't be read: %v", config.DeviceWord, err)
 	}
 	d.o = compile.Options{Platform: st, Radios: radios, GuiPort: l.GuiPort, SshPorts: l.sshPorts(), CloseForward: own,
-		UsbLan: usbport.LanZone(l.Sys)}
+		UsbLan: usbport.LanZone(l.Sys), NoNodes: noNodes(l.Sys)}
 	d.o.Idle = cc == "" && l.mayIdle()
 	if r := l.run; r != nil && r.sha == d.sha && reflect.DeepEqual(r.o.Platform, st) {
 		d.o.Radios = asTheyRun(radios, r.o.Radios)

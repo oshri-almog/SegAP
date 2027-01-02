@@ -132,7 +132,7 @@ type Manager struct {
 	// OnHandBack is told just before GL's tethering is given back (its ifup restarts GL's Tailscale, and so the
 	// management connection); it must not block.
 	OnHandBack func()
-	// ResetPort resets a hub's port when something is plugged in there (hubport.go); tests replace it.
+	// ResetPort resets a hub's port when something is plugged in there (hubport.go); tests replace it. nil: not here.
 	ResetPort func(node string, port int) (bool, error)
 	// NoTethering: there is no GL tethering to take a board from.
 	NoTethering bool

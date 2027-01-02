@@ -479,6 +479,29 @@ func TestClientLimitIsAWarning(t *testing.T) {
 	}
 }
 
+// An adapter that is known as a bad access point is taken when it is chosen, and the plan says so, in the same words as the device's page.
+func TestAWeakAdapterIsAWarning(t *testing.T) {
+	c, si, o := golden(t, "vlan")
+	if p := plan(c, si, o); strings.Contains(strings.Join(p.Warnings, "\n"), "The Wi-Fi adapter") {
+		t.Errorf("without one: %q", p.Warnings)
+	}
+	o.Radios[1].Driver, o.Radios[1].Weak = "rtl8192cu", "often starts badly"
+	p := plan(c, si, o)
+	n := 0
+	for _, w := range p.Warnings {
+		if w == o.Radios[1].WeakText() {
+			n++
+		}
+	}
+	if n != 1 || p.Os == nil || !strings.HasSuffix(o.Radios[1].WeakText(), " (rtl8192cu) often starts badly") {
+		t.Errorf("%d times %q in %q", n, o.Radios[1].WeakText(), p.Warnings)
+	}
+	o.Radios = append(o.Radios, platform.Radio{Netdev: "wlan9", PermMAC: "02:00:00:00:00:99", Driver: "mt7921u", Weak: "is bad", Bus: "usb", ApVlan: true})
+	if p := plan(c, si, o); strings.Contains(strings.Join(p.Warnings, "\n"), "wlan9") {
+		t.Errorf("one that isn't used: %q", p.Warnings)
+	}
+}
+
 // What the Wi-Fi manager needs of the radio beside hostapd's files.
 func TestOsRadio(t *testing.T) {
 	c, si, o := golden(t, "vlan")

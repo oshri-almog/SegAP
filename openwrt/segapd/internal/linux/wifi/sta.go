@@ -18,6 +18,7 @@ import (
 type station struct {
 	status.HostapdClient
 	keyID    string
+	assoc    bool          // it is associated: the password exchange can begin
 	known    bool          // it is authenticated or associated (else: a leftover hostapd is about to drop)
 	inactive time.Duration // since the driver last heard it; -1: not reported
 	cut      bool          // the answer was cut off: what is missing isn't known
@@ -53,6 +54,7 @@ func parseStation(text string) (station, bool) {
 	}
 	s := station{HostapdClient: status.HostapdClient{MAC: mac, ConnectedSec: -1}, keyID: kv["keyid"], inactive: -1, cut: cut}
 	s.Authorized = strings.Contains(kv["flags"], "[AUTHORIZED]")
+	s.assoc = strings.Contains(kv["flags"], "[ASSOC]")
 	s.known = strings.Contains(kv["flags"], "[AUTH]") || strings.Contains(kv["flags"], "[ASSOC]")
 	s.VlanID, _ = strconv.Atoi(kv["vlan_id"])
 	if v, err := strconv.Atoi(kv["signal"]); err == nil && v < 0 {

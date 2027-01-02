@@ -30,6 +30,9 @@ type Paths struct {
 	Storage   string    // a folder that is the storage as it is, on any disk (the nodes are in <Storage>/segap/ts)
 	Binaries  *Binaries // where Tailscale's programs may be, each looked up by itself
 	NftOnly   bool      // tailscaled is always told to use nftables
+	Runner    string    // render.TsInfo.Runner
+	// CantRun is why no network's node can run on this device, whatever is installed ("": it can). nil: as on a router.
+	CantRun func(system.System) string
 }
 
 // Binaries are the paths each of Tailscale's programs may have, the first that exists counts: a distribution's
@@ -88,9 +91,17 @@ func (p Paths) socket(id string) string {
 	return p.RunDir + "/" + id + ".sock"
 }
 
+// daemonSocket is the one its tailscaled was told to make (render.TsNode.OwnSocket).
+func (p Paths) daemonSocket(id string) string {
+	if p.Runner != "" {
+		return render.TsOwnSocket(p.RunDir, id)
+	}
+	return p.socket(id)
+}
+
 // info is a TsInfo with the places that aren't the router's.
 func (p Paths) info() *render.TsInfo {
-	ti := &render.TsInfo{}
+	ti := &render.TsInfo{Runner: p.Runner}
 	if p.RunDir != render.TsRunDir {
 		ti.RunDir = p.RunDir
 	}
@@ -167,6 +178,10 @@ type node struct {
 	prefs    *Prefs
 	stAt     time.Time
 	probeErr string
+	// resumed: an earlier segapd started it, its exit node is in use (resumeLocked), and it isn't taken over yet.
+	resumed bool
+	// oldSocket: the last question at spec.Socket had no answer. It may be an earlier tailscaled's (takeSocket).
+	oldSocket bool
 
 	op     string // a CLI operation running: set, logout
 	opErr  string
@@ -207,6 +222,9 @@ type Manager struct {
 	Arch  func() string
 	sleep func(time.Duration)
 
+	// taking: one takeSocket at a time. (With two, one could look at what the other then moves.)
+	taking sync.Mutex
+
 	mu         sync.Mutex
 	active     bool
 	cfg        *config.Config
@@ -221,6 +239,7 @@ type Manager struct {
 	mainUp     bool
 	install    *InstallState
 	gcDone     bool
+	looked     bool // resumeLocked has run
 	factsKey   string
 	// router is the router-level node (router.go).
 	router routerNode
@@ -314,8 +333,12 @@ func (m *Manager) Facts(cfg *config.Config, persist bool) *render.TsInfo {
 }
 
 func (m *Manager) factsLocked(cfg *config.Config, persist bool) *render.TsInfo {
+	if m.Paths.Runner != "" && !m.looked && cfg != nil {
+		m.looked = true
+		m.resumeLocked(cfg)
+	}
 	ti := m.Paths.info()
-	ti.MainUp = m.mainUp
+	ti.MainUp, ti.CantRun = m.mainUp, m.cantRun()
 	if m.storage.Usable() {
 		ti.Storage = m.storage.Path
 	}
@@ -353,6 +376,45 @@ func (m *Manager) factsLocked(cfg *config.Config, persist bool) *render.TsInfo {
 		ti.Nodes = append(ti.Nodes, render.TsNodeInfo{ID: id, Slot: m.nodes[id].slot})
 	}
 	return ti
+}
+
+// resumeLocked asks the nodes that an earlier segapd left running, before the first plan is made: a network whose exit node is in use
+// keeps it. Else that plan would send it out by the normal internet until the node is taken over and has been asked, for seconds.
+// (Not on a router, where it has always been so.)
+func (m *Manager) resumeLocked(cfg *config.Config) {
+	for _, g := range cfg.Groups {
+		if !g.Enabled || !g.UsesExitNode() || m.nodes[g.ID] != nil || m.cantRun() != "" {
+			continue
+		}
+		slot := m.readSlot(g.ID)
+		if slot == 0 {
+			continue
+		}
+		spec := m.specFor(g, slot)
+		ready, _ := m.Sys.ReadFile(spec.RunDir + "/netready")
+		pid, _ := strconv.Atoi(strings.TrimSpace(m.readText(m.pidFile(g.ID))))
+		if strings.TrimSpace(string(ready)) != strconv.Itoa(slot) || !isNode(m.Sys, pid, m.Paths.daemonSocket(g.ID)) ||
+			!system.Exists(m.Sys, "/sys/class/net/"+spec.Veth) || !system.Exists(m.Sys, "/var/run/netns/"+spec.Netns) || m.takeSocket(spec, false) != nil {
+			continue
+		}
+		data, err := m.Local.Get(spec.Socket, "/localapi/v0/status")
+		if err != nil {
+			continue
+		}
+		st, err := ParseStatus(data)
+		if err != nil || !exitUsable(st, spec.Exit) {
+			continue
+		}
+		n := &node{id: g.ID, slot: slot, st: st, stAt: m.Now(), exitActive: true, activeIP: spec.Exit, logged: st.BackendState, resumed: true}
+		if data, err := m.Local.Get(spec.Socket, "/localapi/v0/prefs"); err == nil {
+			n.prefs, _ = ParsePrefs(data)
+		}
+		if st.Self != nil {
+			n.nodeID = st.Self.ID
+		}
+		m.nodes[g.ID] = n
+		m.Logf("exit %s: still in use (node %s, tailscale %s)", g.ID, spec.Exit, st.BackendState)
+	}
 }
 
 // ---------------------------------------------------------------- the pass
@@ -568,6 +630,13 @@ func (m *Manager) specFor(g *config.Group, slot int) render.TsNode {
 	return spec
 }
 
+func (m *Manager) cantRun() string {
+	if m.Paths.CantRun == nil {
+		return ""
+	}
+	return m.Paths.CantRun(m.Sys)
+}
+
 // runNode keeps a wanted node running and configured.
 func (m *Manager) runNode(n *node, g *config.Group, now time.Time, devs map[string]bool) {
 	if n.slot == 0 {
@@ -575,7 +644,10 @@ func (m *Manager) runNode(n *node, g *config.Group, now time.Time, devs map[stri
 	}
 	spec := m.specFor(g, n.slot)
 	b := m.usableBin()
+	why := m.cantRun()
 	switch {
+	case why != "":
+		n.err, b = "SegAP can't run Tailscale for a network here: "+why, nil
 	case m.bin == nil:
 		n.err = "Tailscale isn't installed: install it to SegAP storage (an SD card or USB drive), or install the " + config.DeviceWord + "'s tailscale package"
 	case !m.bin.Detected:
@@ -583,6 +655,10 @@ func (m *Manager) runNode(n *node, g *config.Group, now time.Time, devs map[stri
 	case m.bin.Error != "":
 		n.err = m.bin.Error
 	}
+	if n.resumed && m.bin != nil && !m.bin.Detected && why == "" && n.activeIP == spec.Exit && now.Sub(n.stAt) < StaleAfter {
+		return // it goes on, while the program it runs is looked at
+	}
+	n.resumed = false
 	if b == nil {
 		if n.pid > 0 || n.ready {
 			m.downLocked(n)
@@ -624,6 +700,11 @@ func (m *Manager) runNode(n *node, g *config.Group, now time.Time, devs map[stri
 func (m *Manager) netUp(n *node, spec render.TsNode, now time.Time, devs map[string]bool) bool {
 	if n.ready && !devs[spec.Veth] {
 		m.Logf("tailscale %s: its link %s is gone: setting it up again", n.id, spec.Veth)
+		m.downLocked(n)
+	}
+	if n.ready && spec.Runner != "" && !system.Exists(m.Sys, "/var/run/netns/"+spec.Netns) {
+		// Here a process holds it, and that one has ended. tailscaled goes on in there, but no rule of it could be changed any more.
+		m.Logf("tailscale %s: its namespace %s is gone: setting it up again", n.id, spec.Netns)
 		m.downLocked(n)
 	}
 	if !n.ready {
@@ -728,7 +809,7 @@ func isNode(s system.System, pid int, sock string) bool {
 func (m *Manager) daemonUp(n *node, spec render.TsNode, b *Binary, now time.Time) bool {
 	if n.pid == 0 {
 		if data, err := m.Sys.ReadFile(m.pidFile(n.id)); err == nil {
-			if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && isNode(m.Sys, pid, spec.Socket) {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && isNode(m.Sys, pid, m.Paths.daemonSocket(n.id)) {
 				n.pid, n.daemon, n.started = pid, b.Daemon, now
 				m.Logf("tailscale %s: tailscaled (pid %d) is running: taken over", n.id, pid)
 			}
@@ -740,7 +821,7 @@ func (m *Manager) daemonUp(n *node, spec render.TsNode, b *Binary, now time.Time
 		n.fails, n.nextTry = 0, time.Time{}
 	}
 	if n.pid > 0 {
-		if isNode(m.Sys, n.pid, spec.Socket) {
+		if isNode(m.Sys, n.pid, m.Paths.daemonSocket(n.id)) {
 			if n.fails > 0 && now.Sub(n.started) >= StableAfter {
 				n.fails = 0
 			}
@@ -788,6 +869,9 @@ func (m *Manager) daemonUp(n *node, spec render.TsNode, b *Binary, now time.Time
 	}
 	_ = m.Sys.Remove(spec.Log)
 	_ = m.Sys.Remove(spec.Socket)
+	if spec.OwnSocket != "" {
+		_ = m.Sys.Remove(spec.OwnSocket)
+	}
 	pid, err := m.Sys.SpawnLow(spec.DaemonArgv()...)
 	if err != nil {
 		n.err = "can't start tailscaled: " + err.Error()
@@ -923,7 +1007,7 @@ func (m *Manager) killDaemon(n *node) {
 		}
 		n.upPid = 0
 	}
-	sock := m.Paths.socket(n.id)
+	sock := m.Paths.daemonSocket(n.id)
 	pid := n.pid
 	if pid == 0 {
 		// One an earlier segapd started (its namespace is being rebuilt).
@@ -968,7 +1052,7 @@ func (m *Manager) probe(n *node, spec render.TsNode, now time.Time) {
 		return
 	}
 	n.probing, n.probeAt = true, now
-	gen, sock, peers := n.gen, spec.Socket, spec.Exit != ""
+	gen, sock, peers, anew := n.gen, spec.Socket, spec.Exit != "", n.oldSocket
 	m.Go(func() {
 		path := "/localapi/v0/status?peers=false"
 		if peers {
@@ -976,7 +1060,15 @@ func (m *Manager) probe(n *node, spec render.TsNode, now time.Time) {
 		}
 		var st *Status
 		var pr *Prefs
-		data, err := m.Local.Get(sock, path)
+		var data []byte
+		err := m.takeSocket(spec, anew)
+		if err == nil || anew && system.Exists(m.Sys, sock) { // (The one it has is still the node's.)
+			var gerr error
+			if data, gerr = m.Local.Get(sock, path); gerr == nil || err == nil {
+				err = gerr
+			}
+		}
+		silent := err != nil
 		if err == nil {
 			st, err = ParseStatus(data)
 		}
@@ -990,7 +1082,7 @@ func (m *Manager) probe(n *node, spec render.TsNode, now time.Time) {
 		if m.nodes[n.id] != n || n.gen != gen {
 			return
 		}
-		n.probing = false
+		n.probing, n.oldSocket = false, silent
 		if err != nil {
 			n.probeErr = err.Error()
 			return
@@ -1004,6 +1096,43 @@ func (m *Manager) probe(n *node, spec render.TsNode, now time.Time) {
 			n.logged = s
 		}
 	})
+}
+
+// takeSocket makes spec.Socket from the socket that tailscaled made in its own folder (TsNode.OwnSocket). A second name leads to the
+// socket itself, whatever happens in that folder later; and that it is a socket is looked at where tailscaled can't change it.
+//
+// anew: also when there is one. Who didn't answer there may be an earlier tailscaled that has ended, and then another socket is in the
+// folder. Or it is the same one and was busy: then both names are one file already, and there is nothing to do. (mv refuses to move a
+// name over another one of the same file.)
+func (m *Manager) takeSocket(spec render.TsNode, anew bool) error {
+	if spec.OwnSocket == "" {
+		return nil
+	}
+	m.taking.Lock()
+	defer m.taking.Unlock()
+	have := system.Exists(m.Sys, spec.Socket)
+	if have && !anew {
+		return nil
+	}
+	name := spec.RunDir + "/socket" // (One that a killed segapd left is written over.)
+	if err := m.Sys.Exec("ln", "-P", "-f", "-T", spec.OwnSocket, name); err != nil {
+		return err
+	}
+	if kind, err := m.Sys.Query("stat", "-c", "%F", name); err != nil || strings.TrimSpace(kind) != "socket" {
+		_ = m.Sys.Remove(name)
+		return fmt.Errorf("%s isn't a socket but a %s", spec.OwnSocket, strings.TrimSpace(kind))
+	}
+	if have && m.sameFile(name, spec.Socket) {
+		return m.Sys.Remove(name)
+	}
+	return m.Sys.Exec("mv", "-f", "-T", name, spec.Socket)
+}
+
+// sameFile: both are names of one file.
+func (m *Manager) sameFile(a, b string) bool {
+	out, err := m.Sys.Query("stat", "-c", "%d:%i", a, b)
+	f := strings.Fields(out)
+	return err == nil && len(f) == 2 && f[0] == f[1]
 }
 
 // hasState: the node has a saved login.
@@ -1225,8 +1354,8 @@ func Cleanup(s system.System, p Paths, logf func(string, ...any)) error {
 		if err != nil {
 			continue
 		}
-		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && isNode(s, pid, p.socket(d)) {
-			killWait(s, pid, p.socket(d), time.Sleep)
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && isNode(s, pid, p.daemonSocket(d)) {
+			killWait(s, pid, p.daemonSocket(d), time.Sleep)
 		}
 	}
 	if out, err := s.Query("ip", "netns", "list"); err == nil {

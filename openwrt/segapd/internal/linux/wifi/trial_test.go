@@ -32,6 +32,8 @@ type air struct {
 	asks     int
 	h        *fakeHostapd
 	joinAt   time.Time
+	joins    func(*airDev) // a device has just joined
+	moment   func()        // before each second
 }
 
 type airDev struct {
@@ -48,6 +50,20 @@ type airDev struct {
 	sta     *fakeSta
 	loner   bool // it isn't let in: the wrong password
 	renewed bool
+
+	// It joins anew (lost_test.go), in the starts that are bad for it (nil: all). Seconds from its joining:
+	awake, leaves, every int // it is heard and hears until awake; says goodbye at leaves (0: it doesn't); joins again at every (0: never)
+	bad                  func(start int) bool
+	left                 bool
+	gaps                 []int // instead of every: seconds from each goodbye to the next joining, in turn
+	stays                []int // instead of leaves
+	visits               int
+	reason               int // of its goodbye (0: 3, it wants to leave)
+
+	// The password exchange doesn't come to its end, in these starts (shut_test.go).
+	shut    func(start int) bool
+	nextTry time.Time
+	tries   int
 }
 
 func always(int) bool { return true }
@@ -100,6 +116,9 @@ func (x *air) next() (tapFrame, bool) {
 func (d *airDev) port() string { return "segap-5g-v" + strconv.Itoa(d.vlan) }
 
 func (x *air) idle(d *airDev) bool {
+	if d.awake > 0 && x.w.now().Sub(d.joined) >= time.Duration(d.awake)*time.Second && x.badFor(d) {
+		return true
+	}
 	return d.mute || d.sleeps > 0 && x.w.now().Sub(d.joined) >= time.Duration(d.sleeps)*time.Second
 }
 
@@ -161,10 +180,13 @@ func dhcpFrame(kind byte, mac, ip string, server string) []byte {
 // second lets the devices do what they do in one second.
 func (x *air) second() {
 	w := x.w
+	if x.moment != nil {
+		x.moment()
+	}
 	if h := w.hostapd(); h != x.h {
 		x.h, x.joinAt = h, w.now().Add(3*time.Second)
 		for _, d := range x.devs {
-			d.sta = nil
+			d.sta, d.left, d.tries, d.nextTry = nil, false, 0, time.Time{}
 		}
 	}
 	if x.h == nil || w.now().Before(x.joinAt) || !w.m.State("segap-5g").Up {
@@ -173,9 +195,16 @@ func (x *air) second() {
 	for i, d := range x.devs {
 		gw := gatewayOf(d.vlan + x.moved)
 		server := gw.net.Addr().String()
+		if x.comesAndGoes(d); d.left || x.knocks(d) {
+			continue
+		}
 		if d.sta == nil {
 			d.joined, d.renewed = w.now(), false
-			d.sta = x.h.join(d.mac, d.vlan, pwA)
+			d.visits++
+			x.told(!d.loner, func() { d.sta = x.h.join(d.mac, d.vlan, pwA) })
+			if x.joins != nil {
+				x.joins(d)
+			}
 			x.h.with(func() { d.sta.away, d.sta.signal, d.sta.auth = true, d.signal, !d.loner }) // only its frames count
 		}
 		if d.loner || x.idle(d) || (int(w.now().Sub(d.joined).Seconds())-1)%3 != 0 {
@@ -226,7 +255,8 @@ func (x *air) start(devs ...*airDev) *air {
 func (x *air) weak() *air {
 	x.w.mu.Lock()
 	defer x.w.mu.Unlock()
-	x.w.f.Links["/sys/bus/usb/devices/"+usbIf+"/driver"] = "../../../../bus/usb/drivers/rtl8192cu"
+	x.w.drv = "rtl8192cu"
+	x.w.f.Links["/sys/bus/usb/devices/"+usbIf+"/driver"] = "../../../../bus/usb/drivers/" + x.w.drv
 	return x
 }
 

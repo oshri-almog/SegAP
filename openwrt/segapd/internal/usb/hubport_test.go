@@ -139,3 +139,22 @@ func TestTheKernelGivesUpSoonerWhileABoardIsAway(t *testing.T) {
 	}
 	want("stopped", "5000")
 }
+
+// Where segapd has no right to it (Linux, as segapduser) no port is reset, and the kernel's timeout stays as it is.
+func TestNoHubPortIsResetWithoutTheRight(t *testing.T) {
+	r := newRig(t)
+	r.m.ResetPort = nil
+	r.f.Files[descTimeout] = []byte("5000\n")
+	c := r.cfg(cfgWith(rc32Link("u1", serialA, ""), ""))
+	r.board("1-1.2", serialA, ProductNet, "eth1", 7)
+	r.pass(c)
+	r.unplug("1-1.2")
+	for range 5 {
+		r.clk.advance(portResetEvery)
+		r.pass(c)
+		r.q.drain()
+	}
+	if v := string(r.f.Files[descTimeout]); v != "5000\n" {
+		t.Errorf("the timeout is %q", v)
+	}
+}

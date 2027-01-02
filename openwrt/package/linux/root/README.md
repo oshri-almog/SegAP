@@ -21,10 +21,11 @@ For the management server's package: it brings the same `account.sh` under a pat
 | Place | What | Who |
 |---|---|---|
 | `/run/segap-root/helper.sock` | The helper's socket | root, and the group `segapduser`; the helper then asks the kernel for the user |
+| `/run/segap-root/usbport/`, `/etc/segap-root/usbport*.json` | The USB port: its state and settings | root; everybody may read |
 | `/var/lib/segap-root/passwd.json` | Who changed which password when, the switch `--server`, addresses that logged in. No password and no hash | root |
 
-`/run/segap` has its own line for `tmpfiles.d` (`../files/usr/lib/tmpfiles.d/segap.conf`); its owner changes when segapd runs
-as `segapduser`.
+The helper also does what segapd, which runs as `segapduser`, needs root for: `PI-USERS-DESIGN.md` 14.2 has the list. `folders.sh`
+changes the owner of segapd's folders for the package (14.4).
 
 Programs that run something as `segapduser` must change the user themselves (`setpriv`, `User=`): `su` refuses expired
 accounts also for root.

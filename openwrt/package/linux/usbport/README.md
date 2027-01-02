@@ -17,7 +17,7 @@ For the package:
   would go on without its program.
 - `postinst` of an upgrade: `systemctl try-restart segap-usbport-watch.service`. The port itself and the console keep
   running, so an upgrade over the cable doesn't cut itself off.
-- `purge` also deletes `/etc/segap/usbport*.json`, and `/run/segap/usbport` with what `down` leaves there.
+- `purge` also deletes `/etc/segap-root/usbport*.json`, and `/run/segap-root/usbport` with what `down` leaves there.
 
 The units: `segap-usbport` brings the port up at boot, unless `usbport-free` says no (`ExecCondition=`). It has no
 `Wants=` for the watcher, which `up` starts: else the watcher would run, and try to take the port, where the service

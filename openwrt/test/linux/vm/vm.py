@@ -300,6 +300,7 @@ def first_kernel(image, to):
 def copy_scripts(share):
     for part in ("guest", "tests"):
         shutil.copytree(f"{HERE}/{part}", f"{share}/{part}", dirs_exist_ok=True)
+    os.chmod(f"{share}/guest/udhcpc.sh", 0o755)  # a program; the repository has it as a plain file
     os.makedirs(f"{share}/package", exist_ok=True)
     shutil.copy(f"{HERE}/../package/lib.sh", f"{share}/package/")  # its stand-in for GitHub
 
@@ -318,6 +319,10 @@ def make_share(package):
         for f in os.listdir(folder):
             if re.fullmatch(r"segap_.*_amd64\.deb|install\.sh", f):
                 shutil.copy(f"{folder}/{f}", f"{share}/release/")
+        if not os.path.exists(f"{share}/release/install.sh"):
+            shutil.copy(f"{OPENWRT}/package/linux/install.sh", f"{share}/release/")
+        if os.path.isdir(f"{folder}/tailscale"):  # the real one, for 17-tailscale
+            shutil.copytree(f"{folder}/tailscale", f"{share}/tailscale", dirs_exist_ok=True)
     return share
 
 

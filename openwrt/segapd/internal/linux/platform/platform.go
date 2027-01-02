@@ -14,8 +14,14 @@ import (
 const (
 	EtcDir   = "/etc/segap"
 	RunDir   = "/run/segap"     // state, sockets, hostapd's and dnsmasq's files, leases: gone after a reboot
-	StateDir = "/var/lib/segap" // Tailscale logins and program, firmware images (upgrades: linux/debup, in root's folders)
-	Socket   = "/run/segapd.sock"
+	StateDir = "/var/lib/segap" // Tailscale logins and program, firmware images
+	Socket   = RunDir + "/segapd.sock"
+
+	// Root's own. segapduser may write in the three above, so root must not: a link there would lead it anywhere. Only
+	// ReadPlain is safe. The first two are readable for all and hold no secret.
+	RootEtcDir   = "/etc/segap-root"     // the USB port's settings
+	RootRunDir   = "/run/segap-root"     // the helper's socket, the USB port's state, what systemd-networkd was told
+	RootStateDir = "/var/lib/segap-root" // the accounts' record, upgrades
 
 	File     = EtcDir + "/platform.json"
 	PrevFile = EtcDir + "/platform.prev.json" // the one a rollback brings back
@@ -28,7 +34,8 @@ const (
 	DnsmasqDir  = RunDir + "/dnsmasq"  // the renderer's place for a router's dnsmasq file, which is never written here
 	UsbState    = RunDir + "/usb.json" // the USB loop's: the addresses and routes it set on the boards
 	GuiPort     = 8443
-	DefaultWord = "Raspberry Pi" // config.DeviceWord on one (Word)
+	TsNode      = "/usr/lib/segap/ts-node" // starts the Tailscale of a network, in a view of its own
+	DefaultWord = "Raspberry Pi"           // config.DeviceWord on one (Word)
 )
 
 // Word is what the messages call this device (config.DeviceWord).
@@ -47,7 +54,7 @@ func WebPort(s system.System) int { return WebPortIn(s, EtcDir) }
 // broken one (ReadPlain).
 func WebPortIn(s system.System, etcDir string) int {
 	read := s.ReadFile
-	if _, ok := system.Base(s).(system.Real); ok {
+	if Live(s) {
 		read = ReadPlain
 	}
 	var c struct {
@@ -119,6 +126,18 @@ type Radio struct {
 
 // StartsBadly: an access point on a USB adapter with this driver often comes up without moving any data.
 func StartsBadly(driver string) bool { return driver == "rtl8192cu" }
+
+// WeakText is the sentence about that, for every place that says it ("": nothing known).
+func (r Radio) WeakText() string {
+	name := r.Netdev
+	if name == "" {
+		name = r.Phy
+	}
+	if r.Weak == "" {
+		return ""
+	}
+	return "The Wi-Fi adapter " + name + " (" + r.Driver + ") " + r.Weak
+}
 
 // BuiltIn: the device's own chip, not something on USB.
 func (r Radio) BuiltIn() bool { return r.Bus != "usb" }

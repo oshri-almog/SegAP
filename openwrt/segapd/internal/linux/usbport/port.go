@@ -464,7 +464,7 @@ func (p *Port) busy() error {
 		Token  string `json:"token"`
 		BootID string `json:"bootId"`
 	}
-	if readJSON(p.Sys, platform.EtcDir+"/pending.json", &pd) && pd.Token != "" &&
+	if data, err := p.readSegapd(platform.EtcDir + "/pending.json"); err == nil && json.Unmarshal(data, &pd) == nil && pd.Token != "" &&
 		pd.BootID == readTrim(p.Sys, "/proc/sys/kernel/random/boot_id") {
 		return errors.New("a change of SegAP's settings waits: keep it or go back first")
 	}

@@ -42,7 +42,9 @@ if [ -d /run/systemd/system ]; then
 	systemctl stop segap.service || echo "SegAP: segap.service didn't stop as it should" >&2
 fi
 
-[ "$1" = remove ] || exit 0
+# The version that comes may be one that runs as root. This one's postinst takes the folders over again.
+to_root() { /usr/lib/segap/folders.sh to-root || echo "SegAP: its folders couldn't be given back to root" >&2; }
+[ "$1" = remove ] || { to_root; exit 0; }
 
 # An upgrade that waits for the next boot, or that is just checking the new version, would bring SegAP back.
 rm -f /var/lib/segap-root/upgrade/plan /var/lib/segap-root/upgrade/pid "$WAS"
@@ -57,6 +59,7 @@ if [ -d /run/systemd/system ]; then
 	systemctl stop segap-teardown.service segap-root.service || :
 	systemctl disable --now segap-heat.service >/dev/null 2>&1 || : # the processor gets its full speed back
 fi
+to_root
 # After the access points: a driver can only be changed while nothing uses the radio.
 for driver in segap-rtw88-sdio segap-rtw88-usb; do
 	if [ -e /var/lib/$driver ]; then

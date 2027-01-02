@@ -4,9 +4,10 @@
 //	steps.go   an apply: before.., DHCP, firewall, Wi-Fi, ..after
 //	stop.go    what a stop takes away and puts back
 //	watch.go   the periodic repair and the verdict (what it costs is listed there)
+//	vigil.go   the firewall, while everything else waits
 //	status.go  the devices, and what the user should know
 //
-// Its calls come one at a time, under the controller's lock.
+// Its calls come one at a time, under the controller's lock, but for Vigil and PortAppeared.
 package backend
 
 import (
@@ -66,6 +67,8 @@ type Linux struct {
 	coexist []string // warnings about other firewalls
 	mixed   string   // a warning about the country
 	refused string   // why systemd-networkd can't get SegAP's settings
+
+	vigil vigil // what runs beside all of this (vigil.go)
 }
 
 var (
@@ -127,9 +130,17 @@ const stateFile = platform.RunDir + "/state.json"
 func TsPaths() ts.Paths {
 	return ts.Paths{
 		RunDir: platform.RunDir + "/ts", FlashDir: platform.StateDir + "/ts", RouterDir: platform.RunDir + "/router",
-		Storage: "/var/lib", NftOnly: true,
+		Storage: "/var/lib", NftOnly: true, Runner: platform.TsNode, CantRun: noNodes,
 		Binaries: &ts.Binaries{CLI: []string{"/usr/bin/tailscale", "/usr/sbin/tailscale"}, Daemon: []string{"/usr/sbin/tailscaled", "/usr/bin/tailscaled"}},
 	}
+}
+
+// noNodes is why no network can have a Tailscale of its own here ("": it can). Without root it takes user namespaces.
+func noNodes(s system.System) string {
+	if !platform.Unprivileged(s) {
+		return ""
+	}
+	return platform.NoUserNamespaces(s)
 }
 
 // Options are the controller's. guiPort is the port the web page is served on (web.Port).

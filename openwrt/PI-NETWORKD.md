@@ -28,7 +28,7 @@ An interface gets the first `.network` file that fits, by file name. So SegAP's 
 - **`host.SystemdOff`** removes everything, from what is there, so also after a crash or with a file cut short. It runs
   when SegAP stops, after `ReleaseHeld`; the package's removal stops SegAP first. While the system shuts down it does nothing, so the next
   boot begins with the settings.
-- `/run/segap/networkd.reload` is there from before a file changes until networkd has read it. `/run/segap/networkd.conf` says
+- `/run/segap-root/networkd.reload` is there from before a file changes until networkd has read it. `/run/segap-root/networkd.conf` says
   which start of networkd runs with or without the settings. So a crash between two steps is repaired at the next call, and
   networkd is not started again without need.
 

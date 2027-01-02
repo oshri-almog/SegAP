@@ -146,7 +146,10 @@ export function NodeCard({ network, node }: { network: NetworkStatus; node: TsNo
             <Text span fw={600} c={exit.active ? "teal" : "orange"}>
               {exit.active ? "in use" : exit.online ? "not usable at the moment" : "offline"}
             </Text>
-            {!exit.active && ". The network uses the Pi's normal internet meanwhile."}
+            {!exit.active &&
+              (exit.blocked
+                ? ". The network has no internet. To use the Pi's normal internet, take the exit node out of the network's settings."
+                : ". The network uses the Pi's normal internet meanwhile.")}
           </Text>
         )}
         {subnet && (

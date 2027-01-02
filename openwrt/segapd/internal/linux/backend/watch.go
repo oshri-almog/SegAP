@@ -63,6 +63,7 @@ const (
 // Ensure repairs what others changed, and says what the guard thinks.
 func (l *Linux) Ensure(e *apply.Engine, tick int) apply.Verdict {
 	l.eng = e
+	l.vigil.looked.Store(int64(time.Since(began)))
 	l.settle(e)
 	v := apply.Verdict{}
 	if tick > 0 {
@@ -182,8 +183,18 @@ func (l *Linux) watchNft(e *apply.Engine, p *render.Plan, tick int, now time.Tim
 		_ = l.Sys.Remove(nftChanged) // first: what changes from here on is seen next time
 		look, l.watch.changed = true, true
 	}
+	if l.vigil.silenced.Swap(false) && l.watch.blocked == "" {
+		l.watch.blocked = "its tables were gone while segapd waited for something else" // as if it had been found here
+	}
 	if l.watch.blocked != "" {
 		look = now.Sub(l.watch.blockedAt) >= 5*time.Second
+	}
+	if l.vigil.reloaded.Swap(false) {
+		// From its files, which don't have every lease since then.
+		l.watch.changed = true
+		if err := errors.Join(l.loadFw(p, e.AclAddrs()), e.ReloadNft()); err != nil {
+			l.Logf("SegAP's firewall: %v", err)
+		}
 	}
 	if !look {
 		return
@@ -220,6 +231,7 @@ func (l *Linux) block(p *render.Plan, err error, now time.Time) {
 		l.Logf("SegAP's firewall can't be loaded (%v): stopping the access points", err)
 	}
 	l.watch.blocked, l.watch.blockedAt = err.Error(), now
+	l.APs.Silence()
 	for _, r := range p.Os.Radios {
 		if err := l.APs.Stop(r.Ifname); err != nil {
 			l.Logf("%v", err)

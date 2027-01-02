@@ -57,7 +57,7 @@ New package `seg/linux/usbport`, used by both the boot unit and segapd.
 
 ## 5. Switching without lockout
 
-**State:** `/etc/segap/usbport.json` and the previous copy. A change that waits is only in `/run/segap/usbport/pending.json`;
+**State:** `/etc/segap-root/usbport.json` and the previous copy. A change that waits is only in `/run/segap-root/usbport/pending.json`;
 `usbport.json` keeps the old settings until the change is kept. A restart or a power cut then has nothing to undo.
 
 ```json

@@ -28,6 +28,7 @@ install -D -m 755 $F/usr/lib/segap/account.sh /usr/lib/segap/account.sh
 /usr/lib/segap/account.sh segapmanaguser
 mkdir -p /etc/segap /run/segap
 chmod 700 /etc/segap /run/segap
+chown segapduser: /etc/segap /run/segap # "segapd run" changes to that user
 
 echo "== networks: a visitor on a VLAN port, a device in a SegAP network, one in Docker's"
 wire() { # namespace, bridge or "", the device here, address here, address there
@@ -110,7 +111,7 @@ PRINT=$(sed -n 's/.*Fingerprint=//p' /tmp/cert)
 has "the certificate names the page's address" "$(cat /tmp/cert)" "Address:10.7.7.1,"
 hasnt "but no SegAP network" "$(cat /tmp/cert)" "10.77.1.1"
 hasnt "and not Docker's" "$(cat /tmp/cert)" "10.99.1.1"
-is "the key's file" "$(stat -c '%a %U' /etc/segap/tls /etc/segap/tls/webui.pem | tr '\n' ' ')" "700 root 600 root "
+is "the key's file" "$(stat -c '%a %U' /etc/segap/tls /etc/segap/tls/webui.pem | tr '\n' ' ')" "700 segapduser 600 segapduser "
 $V sh -c "echo | openssl s_client -connect 10.7.7.1:8443 -tls1_1 -cipher 'ALL:@SECLEVEL=0'" >/tmp/old 2>&1 && bad "TLS 1.1 is taken" || ok "TLS 1.1 is refused"
 $V sh -c "echo | openssl s_client -connect 10.7.7.1:8443 -tls1_2" 2>/dev/null | grep -q "Protocol *: TLSv1.2" && ok "TLS 1.2 is taken" || bad "TLS 1.2"
 has "plain HTTP gets an error" "$($V curl -s -i http://10.7.7.1:8443/ | head -n 1)" " 400 "
@@ -254,9 +255,6 @@ fi
 
 echo "== as segapduser, with the network rights only"
 kill $DAEMON; wait $DAEMON 2>/dev/null
-rm -f /run/segapd.sock
-chown -R segapduser: /etc/segap /run/segap
-chmod 1777 /run # the local API's socket still is there
 NET=+net_admin,+net_raw
 setpriv --reuid=segapduser --regid="$(id -g segapduser)" --init-groups --bounding-set=-all,$NET --inh-caps=-all,$NET --ambient-caps=-all,$NET --no-new-privs \
 	segapd run >>/tmp/segapd.log 2>&1 &

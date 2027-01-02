@@ -678,6 +678,7 @@ func (l *Linux) apThere(band string) bool {
 
 // allDown takes every access point off the air at once: something they need is missing.
 func (l *Linux) allDown() {
+	l.APs.Silence()
 	if err := l.APs.StopAll(); err != nil {
 		l.Logf("%v", err)
 	}

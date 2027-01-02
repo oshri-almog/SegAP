@@ -63,7 +63,7 @@ func (m *Manager) AuthKeyLogin(id, key, hostname string, until time.Time) (strin
 		if m.bin.Error != "" {
 			problem = m.bin.Error
 		}
-	case n.pid == 0 || !isNode(m.Sys, n.pid, n.spec.Socket):
+	case n.pid == 0 || !isNode(m.Sys, n.pid, m.Paths.daemonSocket(n.id)):
 		problem = "this network's Tailscale node isn't running yet"
 	}
 	if problem != "" {

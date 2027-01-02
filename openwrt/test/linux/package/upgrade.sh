@@ -112,7 +112,13 @@ fi
 for v in $A $B; do variant "$(deb $v)" $v "/tmp/debs/$v.deb" :; done
 variant "$(deb $B)" $C /tmp/debs/bad.deb 'printf "%s run) exit 1 ;; esac\n" "$script" > usr/sbin/segapd'
 
+# calm: no cut comes any more, not even by a late program of the run before, and the last one is over (it was started by what it ends).
+calm() {
+	echo 999999 > /tmp/cut.at
+	while pgrep -f '^/bin/sh /tmp/die' > /dev/null; do sleep 0.05; done
+}
 prepare() { # <from> <to> <to's file>
+	calm
 	if [ "$(dpkg-query -W -f '${db:Status-Abbrev}${Version}' segap)" != "ii $1" ]; then dpkg -i "/tmp/debs/$1.deb" > /dev/null 2>&1; fi
 	find /var/cache/segap-root /var/lib/segap-root/upgrade -type f -delete
 	cp "/tmp/debs/$1.deb" "$CACHE/segap_$1_amd64.deb"
@@ -219,7 +225,12 @@ done
 cat > /tmp/die <<'END'
 #!/bin/sh
 echo dead > /tmp/cut.done
-pkill -9 -f 'upgrade/[r]un.sh|^apt-get |^/usr/bin/dpkg |^dpkg |info/segap\.(prerm|postinst|postrm)|/dpkg/tmp.ci/|/tmp/cut/'
+# Until nothing is left: a program that is started while pkill looks around would go on by itself, as after no power cut.
+for n in 1 2 3 4 5 6 7 8 9; do
+	pkill -9 -f 'upgrade/[r]un.sh|^apt-get |^/usr/bin/dpkg |^dpkg |info/segap\.(prerm|postinst|postrm)|/dpkg/tmp.ci/|/tmp/cut/' || break
+	[ $n = 1 ] || echo "round $n" >> /tmp/die.rounds
+	sleep 0.05
+done
 END
 chmod 755 /tmp/cut/* /tmp/die
 echo 'DPkg::Path "/tmp/cut:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin";' > /etc/apt/apt.conf.d/99segap-test
@@ -231,6 +242,7 @@ power() {
 	rm -rf /run/segap /run/segap-root /run/segapd.sock
 	find /run/fake -name '*.pid' -delete
 	mkdir -p /run/segap/hostapd /run/segap-root
+	! getent passwd segapduser > /dev/null || chown -R segapduser: /run/segap # as tmpfiles.d has it
 	(cd /etc/systemd/system/multi-user.target.wants && ls) | grep segap | grep -v upgrade | xargs systemctl start 2>/dev/null
 }
 # after <text> <from> <to>: the unit goes on until it ends; then one of the two works.
@@ -249,6 +261,7 @@ every() {
 		echo 0 > /tmp/cut.n; echo $at > /tmp/cut.at; rm -f /tmp/cut.done
 		run
 		[ -e /tmp/cut.done ] || break
+		calm
 		sleep 0.1
 		[ "$5" = kill ] || power
 		after "$1, $5 at $at ($(cut -c1-70 /tmp/cut.what))" "$2" "$3"
@@ -277,5 +290,5 @@ for i in $(seq 24); do
 	power
 	after "after $ms ms" $A $to
 done
-echo "     $back times $A, $forth times the new one"
+echo "     $back times $A, $forth times the new one; programs that one round of pkill left: $(grep -c . /tmp/die.rounds 2>/dev/null)"
 end

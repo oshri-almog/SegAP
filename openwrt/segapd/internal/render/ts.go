@@ -37,6 +37,11 @@ type TsInfo struct {
 	// RunDir and FlashDir replace TsRunDir and TsFlashDir where segapd keeps its files elsewhere ("": those).
 	RunDir   string `json:"runDir,omitempty"`
 	FlashDir string `json:"flashDir,omitempty"`
+	// Runner is a program that starts tailscaled in a view of its own instead of the private /etc's shell line, and prints its
+	// process number: <runner> <run dir> <state dir> <tailscaled> [argument...] ("": none, as on a router).
+	Runner string `json:"runner,omitempty"`
+	// CantRun is why no node can run on this device (ts.Paths.CantRun). Here, so that the plan is made again when it changes.
+	CantRun string `json:"cantRun,omitempty"`
 }
 
 // TsNodeInfo is one node.
@@ -329,8 +334,12 @@ type TsNode struct {
 	DNS      []string // the node's own resolvers: the group's public DNS, else 1.1.1.1
 	RunDir   string   // /var/run/segap/ts/<id>
 	Socket   string
-	EtcDir   string // the private /etc
-	StateDir string // where the login is kept (on the storage, or on flash)
+	// OwnSocket is where tailscaled makes its socket when TsInfo.Runner starts it: in a folder of its own, the only one of the run
+	// files that it sees. What it puts there can also be a link to another node's. So segapd makes Socket from it, a second name for
+	// the same socket outside of its reach, and goes by that alone ("": tailscaled makes Socket itself, as on a router).
+	OwnSocket string
+	EtcDir    string // the private /etc
+	StateDir  string // where the login is kept (on the storage, or on flash)
 	// StateView is the state directory as tailscaled sees it: a flash state dir is under /etc, which the private
 	// /etc hides, so it is bound to RunDir/state first.
 	StateView string
@@ -338,6 +347,7 @@ type TsNode struct {
 	NoLogs    bool
 	NftOnly   bool // TS_DEBUG_FIREWALL_MODE=nftables (TsInfo.NftOnly)
 	Log       string
+	Runner    string // TsInfo.Runner
 }
 
 // TsNodesFor describes the node of every enabled group that has one and a slot, in config order.
@@ -381,14 +391,19 @@ func NewTsNode(g *config.Group, n int, ti *TsInfo) TsNode {
 		t.DNS = []string{"1.1.1.1"}
 	}
 	if ti != nil {
-		t.Daemon, t.NoLogs, t.NftOnly = ti.Daemon, ti.NoLogs, ti.NftOnly
+		t.Daemon, t.NoLogs, t.NftOnly, t.Runner = ti.Daemon, ti.NoLogs, ti.NftOnly, ti.Runner
 	}
 	t.StateDir, t.StateView = TsStateDir(ti, g.ID), TsStateDir(ti, g.ID)
-	if strings.HasPrefix(t.StateDir, "/etc/") {
+	if t.Runner != "" {
+		t.OwnSocket = TsOwnSocket(base, g.ID)
+	} else if strings.HasPrefix(t.StateDir, "/etc/") {
 		t.StateView = run + "/state"
 	}
 	return t
 }
+
+// TsOwnSocket is TsNode.OwnSocket.
+func TsOwnSocket(runDir, id string) string { return runDir + "/" + id + "/own/tailscaled.sock" }
 
 // TsStateDir is where group id's node keeps its login.
 func TsStateDir(ti *TsInfo, id string) string {
@@ -449,11 +464,15 @@ func (t *TsNode) NetSteps() []TsStep {
 // the router Tailscale's /etc/resolv.pre-tailscale-backup.conf.
 func (t *TsNode) EtcSteps() []TsStep {
 	steps := []TsStep{cmd("rm", "-rf", t.EtcDir), cmd("mkdir", "-p", t.EtcDir)}
-	if t.StateView != t.StateDir {
-		steps = append(steps, cmd("mkdir", "-p", t.StateView))
-	}
-	for _, f := range []string{"ssl", "hosts", "passwd", "group"} {
-		steps = append(steps, TsStep{Argv: []string{"cp", "-a", "/etc/" + f, t.EtcDir + "/" + f}, IfExists: "/etc/" + f})
+	if t.Runner != "" {
+		steps = []TsStep{cmd("mkdir", "-p", t.EtcDir, t.StateDir)} // the runner takes the rest from /etc itself
+	} else {
+		if t.StateView != t.StateDir {
+			steps = append(steps, cmd("mkdir", "-p", t.StateView))
+		}
+		for _, f := range []string{"ssl", "hosts", "passwd", "group"} {
+			steps = append(steps, TsStep{Argv: []string{"cp", "-a", "/etc/" + f, t.EtcDir + "/" + f}, IfExists: "/etc/" + f})
+		}
 	}
 	var rc strings.Builder
 	rc.WriteString("# SegAP: the Tailscale node of " + oneLine(t.Name) + "\n")
@@ -466,6 +485,14 @@ func (t *TsNode) EtcSteps() []TsStep {
 // DaemonArgv starts tailscaled in the node's namespace, with the private /etc bound over /etc in the mount
 // namespace `ip netns exec` makes (and a flash state dir bound where tailscaled sees it first).
 func (t *TsNode) DaemonArgv() []string {
+	if t.Runner != "" {
+		argv := []string{"ip", "netns", "exec", t.Netns, t.Runner, t.RunDir, t.StateDir, t.Daemon,
+			"--tun=" + TsMainIface, "--statedir=" + t.StateDir, "--socket=" + t.OwnSocket, "--port=0"}
+		if t.NoLogs {
+			argv = append(argv, "--no-logs-no-support")
+		}
+		return argv
+	}
 	var s strings.Builder
 	if t.StateView != t.StateDir {
 		fmt.Fprintf(&s, "mount -o bind %s %s && ", shq(t.StateDir), shq(t.StateView))

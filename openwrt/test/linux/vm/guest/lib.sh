@@ -12,7 +12,12 @@ failed=$(cat $T/failed 2>/dev/null || echo 0) # of the phases before
 pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*"; failed=1; [ -z "${STOP:-}" ] || exit 1; }
 note() { echo "     $*"; }
-end() { exit "$failed"; }
+# end: also, nothing that segapd tried needs more rights than segapduser has (since the last start of the machine).
+end() {
+	local o; o=$(journalctl -o cat --no-pager -u segap.service 2>/dev/null | grep -iE 'permission denied|not permitted|interactive authentication|access denied' | sort | uniq -c | head -n 5)
+	[ -z "$o" ] || fail "segapd was refused something: $o"
+	exit "$failed"
+}
 is() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1: '$2' instead of '$3'"; fi; } # text got wanted
 yes_() { local t=$1 o rc; shift; o=$("$@" 2>&1) && pass "$t" || { rc=$?; fail "$t (exit $rc): $(tail -n 3 <<< "$o" | tr '\n' '|')"; }; }
 no_() { local t=$1 o; shift; if o=$("$@" 2>&1); then fail "$t: it worked: $(tail -n 2 <<< "$o" | tr '\n' '|')"; else pass "$t"; fi; }
@@ -160,6 +165,37 @@ services() {
 }
 own_ip() { ip -j -4 addr show "$1" | jq -r '.[0].addr_info[0].local // empty'; } # <the Pi's interface>
 
+# ---------------------------------------------------------------- Tailscale's stand-in (tailscale.py)
+
+# stand_in [folder]: both programs there; without one, as a package of the system installs them.
+stand_in() {
+	mkdir -p "${1:-/usr/sbin}"
+	install -m 755 /lab/guest/tailscale.py "${1:-/usr/sbin}/tailscaled"
+	install -m 755 /lab/guest/tailscale.py "${1:-/usr/bin}/tailscale"
+}
+EXIT_IP=100.101.102.103
+# exit_on, exit_off: the exit node "office" on the internet.
+exit_on() {
+	install -m 755 /lab/guest/tailscale.py /usr/local/bin/exit-node # (no program starts from /run)
+	in_ inet setsid /usr/local/bin/exit-node > /run/lab/exit-node.log 2>&1 < /dev/null &
+}
+exit_off() { pkill -f '^/usr/bin/python3 -I /usr/local/bin/exit-node'; }
+ts_() { ctl status | jq -r --arg id "$1" ".groups[] | select(.id == \$id).ts | $2"; } # <network> <jq filter>: its node
+ts_is() { [ "$(ts_ "$1" "$2")" = "$3" ]; }
+sign_in() { ctl ts_auth_key "{\"id\":\"$1\",\"key\":\"tskey-stand-in-0001\"}"; } # <network>
+node_pid() { cat "/run/segap/ts/$1/pid"; }
+# inside <network> <command>: as its Tailscale, with the rights and the view that has (the stand-in's "run").
+inside() { local g=$1; shift; /usr/bin/tailscale --socket="/run/segap/ts/$g.sock" run "$*"; }
+# login_has <network> <word>: the file of its Tailscale's login has that word in one of its entries.
+login_has() { python3 -Ic 'import base64, json, sys; sys.exit(not any(sys.argv[2].encode() in base64.b64decode(v) for v in json.load(open(sys.argv[1])).values()))' "/var/lib/segap/ts/$1/tailscaled.state" "$2"; }
+# with_ssh <network>: what somebody who has taken over its Tailscale writes there: who of the tailnet asks by SSH is root.
+with_ssh() {
+	python3 -Ic 'import base64, json, sys
+f = sys.argv[1]; t = json.load(open(f)); k = [k for k in t if k.startswith("profile-")][0]
+p = json.loads(base64.b64decode(t[k])); p["RunSSH"] = True; t[k] = base64.b64encode(json.dumps(p).encode()).decode()
+open(f, "w").write(json.dumps(t))' "/var/lib/segap/ts/$1/tailscaled.state"
+}
+
 # ---------------------------------------------------------------- the web page
 
 # page <command>...: the browser of somebody at home (page.py). OUT: what the driver keeps of the test.
@@ -174,7 +210,15 @@ shots() {
 	done
 	page size 1280 900
 }
-wide() { is "$1: nothing is wider than a phone" "$(page size 375 812; page js 'document.documentElement.scrollWidth <= 375'; page size 1280 900)" true; }
+# wide <page>: fits on a phone. The page needs a moment to change its form after the window did (as in "shots").
+wide() {
+	page size 375 812
+	sleep 1
+	is "$1: nothing is wider than a phone" "$(page js '(w => w <= 375 ? "fits" : w + " " +
+		[...document.querySelectorAll("body *")].filter(e => e.getBoundingClientRect().right > 376).slice(0, 4).map(e => e.tagName + "." + e.className).join(" ")
+		)(document.documentElement.scrollWidth)')" fits
+	page size 1280 900
+}
 # slowest: the page's calls that took longest, since it was loaded.
 slowest() { note "slowest calls: $(page js 'performance.getEntriesByType("resource").map(e => [Math.round(e.duration), e.name.replace(/.*api\//, "")]).sort((a, b) => b[0] - a[0]).slice(0, 8).map(e => e.join(" ms ")).join(", ")')"; }
 password_on_page() { page js 'document.querySelector("[data-testid=password]").innerText'; }

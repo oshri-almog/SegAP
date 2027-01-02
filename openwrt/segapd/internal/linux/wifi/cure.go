@@ -38,7 +38,7 @@ func (m *Manager) listen(a *ap) {
 		if errors.Is(c.do("DETACH", m.Limits.Command), errRefused) {
 			m.Logf("%s: hostapd had stopped sending events", a.ifname)
 		}
-		_ = c.do("ATTACH", m.Limits.Command)
+		_ = m.attach(a, c)
 	}
 	list, err := walk(c, m.Limits)
 	if err != nil {

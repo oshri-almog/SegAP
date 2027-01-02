@@ -60,7 +60,7 @@ func New(s system.System, logf func(string, ...any)) *Manager {
 	}
 	m := &Manager{Sys: s, Logf: logf, Limits: DefaultLimits(), PortsFile: platform.RunDir + "/ports.json", RunDir: platform.RunDir,
 		Now: time.Now, aps: map[string]*ap{}, visits: map[string]*visit{}, closed: make(chan struct{})}
-	if _, ok := system.Base(s).(system.Real); ok {
+	if platform.Live(s) {
 		m.tap = openTap
 	}
 	return m
@@ -120,7 +120,7 @@ func (m *Manager) Start(r render.OsRadio) error {
 	a.set(func() { a.r, a.gap, a.keep, a.rec, a.useless, a.note = r, 0, false, recovery{}, false, "" })
 	a.enter(phOff, "it is starting", m.now())
 	m.loadState(a)
-	a.duds, a.dudAt = 0, time.Time{} // somebody asked for this start
+	a.duds, a.dudAt, a.knew = 0, time.Time{}, regulars{} // somebody asked for this start
 	err := m.bindBack(a)
 	if err == nil {
 		err = m.begin(a, false)
@@ -227,6 +227,18 @@ func (m *Manager) Stop(ifname string) error {
 		m.dropState(a)
 	}
 	return err
+}
+
+// Silence takes every access point off the air at once, without hostapd's end: stopping that is the root helper's and systemd's
+// work, and can take long when one of them hangs. Stop or StopAll comes next.
+func (m *Manager) Silence() {
+	for n := range m.devs() {
+		if strings.HasPrefix(n, "segap-") && !strings.Contains(n, "-v") {
+			if err := m.Sys.Exec("ip", "link", "set", "dev", n, "down"); err != nil {
+				m.Logf("%s can't be switched off: %v", n, err)
+			}
+		}
+	}
 }
 
 // StopAll stops every access point there is, or was.

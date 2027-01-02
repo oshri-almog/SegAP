@@ -28,7 +28,7 @@ func busy(t *testing.T, w *world, n int) *fakeHostapd {
 }
 
 func (w *world) unbinds() int {
-	return w.called("echo " + usbIf + " > /sys/bus/usb/drivers/" + usbDrvN + "/unbind")
+	return w.called("echo " + usbIf + " > /sys/bus/usb/drivers/" + w.driver() + "/unbind")
 }
 
 func TestADeafAdapter(t *testing.T) {
