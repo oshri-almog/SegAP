@@ -112,7 +112,13 @@ fi
 for v in $A $B; do variant "$(deb $v)" $v "/tmp/debs/$v.deb" :; done
 variant "$(deb $B)" $C /tmp/debs/bad.deb 'printf "%s run) exit 1 ;; esac\n" "$script" > usr/sbin/segapd'
 
+# calm: no cut comes any more, not even by a late program of the run before, and the last one is over (it was started by what it ends).
+calm() {
+	echo 999999 > /tmp/cut.at
+	while pgrep -f '^/bin/sh /tmp/die' > /dev/null; do sleep 0.05; done
+}
 prepare() { # <from> <to> <to's file>
+	calm
 	if [ "$(dpkg-query -W -f '${db:Status-Abbrev}${Version}' segap)" != "ii $1" ]; then dpkg -i "/tmp/debs/$1.deb" > /dev/null 2>&1; fi
 	find /var/cache/segap-root /var/lib/segap-root/upgrade -type f -delete
 	cp "/tmp/debs/$1.deb" "$CACHE/segap_$1_amd64.deb"
@@ -255,7 +261,7 @@ every() {
 		echo 0 > /tmp/cut.n; echo $at > /tmp/cut.at; rm -f /tmp/cut.done
 		run
 		[ -e /tmp/cut.done ] || break
-		while pgrep -f '^/bin/sh /tmp/die' > /dev/null; do sleep 0.05; done # it was started by what it ends
+		calm
 		sleep 0.1
 		[ "$5" = kill ] || power
 		after "$1, $5 at $at ($(cut -c1-70 /tmp/cut.what))" "$2" "$3"
