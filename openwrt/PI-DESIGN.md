@@ -16,7 +16,7 @@ serves itself.
 | **(U1)**... | Unproven until it runs; the list is §14 |
 
 The program itself ran on a real Pi (Zero 2 W) three times: version 0.9.3-1 on 30 December 2026, the longest test (§17.8), 0.9.4-1 on
-1 January 2027 (§17.9), and 0.9.5-1, where nothing but a small helper runs as root, on 2 January 2027 before its release (§17.10). These
+1 January 2027 (§17.9), and 0.9.5-1, where nothing but a small helper runs as root, on 2 January 2027 before its release (§17.10, and with its corrections §17.11). These
 sections say what was seen, with the numbers, and what is still open. Whatever is neither there nor in §17.1 to §17.3 hasn't run on a Pi,
 only on a PC and in the virtual machine. The tests of 0.9.4-1 and 0.9.5-1 had one device, on 2.4 GHz.
 
@@ -92,8 +92,8 @@ list; names only feed hints and the order of the automatic choice (§6.4). What 
 
 | Adapter | Driver | As an access point |
 |---|---|---|
-| **RTL8812CU** (and the others of `rtw88_usb`: RTL8822CU, RTL8812BU, RTL8821CU) | `rtw88_8822cu` | **The best one tried**, both bands: 6 good starts of 6, up to 96 Mbit/s, 30 minutes with two devices without a lost ping (§17.8), and 6 of 6 again with 0.9.4-1 (§17.9). **But with the kernel's own driver it hears nobody after four USB errors** (§17.2). `sudo segap-rtw88-usb install` repairs that; the repair has survived 1040 errors, in an earlier form |
-| **RTL8192CU** | `rtl8192cu` | **Not recommended**, 2.4 GHz only: of ten starts 1 was good in one test and 2 in the next (§17.9, §17.10). Devices get no data, or lose the access point every few seconds |
+| **RTL8812CU** (and the others of `rtw88_usb`: RTL8822CU, RTL8812BU, RTL8821CU) | `rtw88_8822cu` | **The best one tried**, both bands: 6 good starts of 6, up to 96 Mbit/s, 30 minutes with two devices without a lost ping (§17.8), and 6 of 6 again with 0.9.4-1 (§17.9). At times it starts silent: nobody hears it, and SegAP doesn't notice (§17.11). **But with the kernel's own driver it hears nobody after four USB errors** (§17.2). `sudo segap-rtw88-usb install` repairs that; the repair has survived 1040 errors, in an earlier form |
+| **RTL8192CU** | `rtl8192cu` | **Not recommended**, 2.4 GHz only: of ten starts 1 was good in one test and 2 in the next (§17.9, §17.10), and 14 of 32 in the third (§17.11). In the others devices get no data, lose the access point every few seconds, or don't get in at all |
 | RT5370 | `rt2800usb` | Not tried. 2.4 GHz only; 30 clients reported [R]; goes on after USB errors [S] |
 | MT7612U | `mt76x2u` | Not tried. Both bands, best reports [R]; by its source it stops at the first USB error [S] |
 | `mt7921u` | | Not tried. Reports of crashes as an access point [R]; stops at the first USB error [S] |
@@ -497,8 +497,8 @@ What is true: the frames and bytes *received*, and an answer that only the devic
   - the device had left the last question unanswered, said goodbye at least 0.6 s after it, and was back within 6 seconds (a device that comes back is asked every second), or
   - hostapd hadn't noticed that it was gone, and it joins again within 7 seconds after it was last heard.
 
-  **The first rule is from the recorded behaviour of the real adapter, where the other two had noticed none of four such starts (§17.10). It has been tried with a copy of
-  that behaviour on simulated radios, not yet with the adapter itself.** After five lost visits of one device within 2 minutes an access point with `rtl8192cu` is started again, within the same limits (three at once, then pauses). With
+  The first rule is from the recorded behaviour of the real adapter, where the other two had noticed none of four such starts (§17.10). **With it all of five were noticed there, after 27 to 67 seconds; starting
+  again made one of them good (§17.11).** After five lost visits of one device within 2 minutes an access point with `rtl8192cu` is started again, within the same limits (three at once, then pauses). With
   any other driver the status names the device and says what to do, and nothing is started again: there the device itself is the likelier cause.
 - Not counted as lost, each for a reason: a phone at the edge of reach (a signal below -70 dBm empties its count), or one that stays away longer; a sensor that wakes up every few seconds or
   minutes and says goodbye (it answers until then), or sleeps for more than 7 seconds without one; a wrong password and a blocked device (they never get in); one that changed the band
@@ -507,6 +507,8 @@ What is true: the frames and bytes *received*, and an answer that only the devic
 - **A start that nobody gets into any more** (`wifi/shut.go`, new in version 0.9.5-1, `rtl8192cu` only). After a start that SegAP ended itself, a device that had been connected in it begins the
   password exchange three times, at least 8 seconds apart, and it never comes to its end. Then the access point is started again, within the same limits. It doesn't count when anybody has got in since
   (so nobody is thrown out by it), when the passwords are others now, when hostapd says that the device used another password, or when its signal is weak.
+  **With the real adapter it has noticed none of four such starts:** the device made two attempts or none within three minutes, as it waits longer after each failure (§17.11). In the virtual machine, where a device
+  tries more often, it works.
 - In the virtual machine, with the frames stopped at the device: started again 16 to 18 seconds after a device joined whose DHCP answers were lost, and
   after 53 seconds when nothing got through either way.
 - **What it can't tell apart:** a device that is switched off without a goodbye for less than 7 seconds, over and over, and is the only one. With `rtl8192cu` that costs
@@ -514,7 +516,7 @@ What is true: the frames and bytes *received*, and an answer that only the devic
 - **Somebody outside without the password** can send goodbyes in a device's name, as on every Wi-Fi with WPA2, and so throw it out. With `rtl8192cu`, as long as no device has stayed, SegAP takes that for a
   half-bad start: three new starts, then one after each pause. Once he lets a device stay for 20 seconds that is over (test 14). Of who tries wrong passwords nothing is kept, from however many MACs (`TestStrangersAtTheDoor`).
 - **What it can't see:** a start in which no device gets through the password exchange, when nobody was connected before: that looks like a wrong password. A start in which devices don't even
-  begin the exchange (both seen on the Pi: §17.9, §17.10): that looks as if they had gone away. A radio that stops moving data after the trial (that is the cure of a deaf radio, §17.2, which is blind with `rtl8192cu` for the reason
+  begin the exchange, or give up after two attempts (all seen on the Pi: §17.9 to §17.11): that looks as if they had gone away. An access point that nobody hears, as the RTL8812CU sometimes is (§17.11): that looks as if nobody were there. A radio that stops moving data after the trial (that is the cure of a deaf radio, §17.2, which is blind with `rtl8192cu` for the reason
   above), and a single silent device on another driver, until that cure acts.
 
 `rtw88` reports data frames as acknowledged too, without knowing it [S: rtw88/usb.c, "always ACK for others"], but waits for the chip's report on hostapd's
@@ -1173,7 +1175,7 @@ second way in for step 6.
 | 9 Stop, purge | Yes | |
 | 10 A second model | | All of it |
 
-Since then (§17.9, §17.10), on the same Pi: `install.sh` with a real download (0.9.4-1), and a node of SegAP's up to its login link, without a
+Since then (§17.9 to §17.11), on the same Pi: `install.sh` with a real download (0.9.4-1), and a node of SegAP's up to its login link, without a
 login (0.9.5-1). Everything else in the column "Not done" is still open.
 
 Before the first router release that contains package 0: apply, rollback, stop and an upgrade on one real router.
@@ -1250,7 +1252,7 @@ Then the first release, marked as a pre-release.
 | **U8** | Do the NetworkManager files keep it away from the first moment, also at boot? **Yes, since the file in `/etc` names SegAP's interfaces too (§7.3)** | J, L | Also run `nmcli device set` right after creation |
 | **U9** | `$SERVICE_RESULT` inside `ExecStop`; netns and nodes surviving a restart | J | A marker file written on a clean stop |
 | **U10** | `iw`, hostapd and the rfkill state on a fresh Trixie image | L | Installer text |
-| **U11** | Which USB adapter is stable as an access point on kernel 6.18, and on the Zero 2 W's USB power. **Not the RTL8192CU. The RTL8812CU was for 30 minutes without USB errors; with them it goes deaf, which `segap-rtw88-usb` repairs (§17.2)** | L | Change the recommendation |
+| **U11** | Which USB adapter is stable as an access point on kernel 6.18, and on the Zero 2 W's USB power. **Not the RTL8192CU. The RTL8812CU was for 30 minutes without USB errors; with them it goes deaf, which `segap-rtw88-usb` repairs (§17.2). At times it starts silent, cause unknown (§17.11)** | L | Change the recommendation |
 | **U12** | The GUI on the slowest supported Pi: login time, memory, bundle size; `.local` names and the certificate on phones | L | Fewer rounds are not an option; hash at low priority and show progress |
 | **U14** | Is `disable_dgaf=1` usable: DHCP answers, ARP, sleeping phones? | 1, P | Flat mode is not for untrusted guests |
 
@@ -1327,7 +1329,7 @@ the client limit, the 43455 chip. What package N must keep to:
   of them it still sends beacons but hears nobody until its driver is loaded again. Seen with injected and with real errors. Not fixed in any
   kernel as of 30 December 2026. Our fix, with three kernel commits, survived 1040 real errors in 28.6 minutes. `segap-rtw88-usb` builds it on the
   device when the user asks for it, as one module instead of four (`package/linux/rtw88-usb/README.md`). That form runs in Raspberry Pi OS's own
-  kernels in QEMU, against a played USB bus, where the kernel's own code goes deaf after four errors. On the real adapter it has run since, with traffic and over restarts (§17.9, §17.10), but without a USB error.
+  kernels in QEMU, against a played USB bus, where the kernel's own code goes deaf after four errors. On the real adapter it has run since, with traffic and over restarts (§17.9 to §17.11), but no USB error was seen then.
 - **Second fault, not cured by the fix:** on a badly disturbed bus the adapter stops *sending*, or drops off the bus and comes back.
 - **So SegAP watches for both.** Deaf: no client frame for a minute, then a monitor interface on the radio for 5 to 10 seconds; no frame twice in a
   row, *and* clients were lost. Not sending: clients that were active answer no ARP for 60 seconds. The remedy is one: stop hostapd, load the driver of
@@ -1349,7 +1351,7 @@ the client limit, the 43455 chip. What package N must keep to:
   router's country over, and the adapter was set to 30 dBm instead of the 20 dBm allowed. Above the limit: set it down, or stop.
 - `tx retries` and `tx failed` are always 0 with these drivers: not shown.
 - By their source, MT7612U and MT7921AU stop at the *first* such error; RT5370, ath9k and rtlwifi recover. Untested. Of the two that were tried,
-  the RTL8812CU with the repaired driver is the one to take, and the RTL8192CU isn't (§17.8).
+  the RTL8812CU with the repaired driver is the one to take, and the RTL8192CU isn't (§17.8, §17.11).
 - **Measured with a real load on the air:** an adapter that sends without a pause on 2.4 GHz cost the Pi's own Wi-Fi 20 to 40 % of its packets, also
   on another channel; the same on 5 GHz 0 to 0.2 %.
 - **5 GHz is the default on an adapter that has it** while the Pi's own Wi-Fi is on 2.4 GHz: an access point on 2.4 GHz next to it made the
@@ -1492,7 +1494,7 @@ radio as a station, both 2.4 GHz only. The set-up went through `segapd ctl`, not
   no data, and at times the Pi's own Wi-Fi loses the home at the same moment. hostapd alone, without SegAP, did it too (1 of 6). The RTL8812CU
   on the same channel: 6 good starts of 6, but it has a fault of its own after USB errors, which didn't come that day (§17.2). The cause isn't known. SegAP showed such an access point as up and did nothing about it. Now it warns of the
   adapter, takes another one by itself, and starts a bad one again (§6.1). That was tested with a fault made at the device, in the virtual machine; what it does
-  with this adapter is in §17.9 and §17.10.
+  with this adapter is in §17.9 to §17.11.
 - With the RTL8192CU on 2.4 GHz the Pi's own Wi-Fi lost the home several times. The guard then takes the last change back, or stops SegAP for 10
   minutes: as designed, but hard to understand for a user.
 - **The bus itself is still not to be trusted.** An hour after the tests, with SegAP stopped, the powered hub dropped off twice within 5 seconds, with
@@ -1524,8 +1526,8 @@ The Zero 2 W of §17.8, kernel 6.18.65, one device (the Pi's other adapter in a 
   help, the third with the driver loaded again.
 - **Half-bad starts weren't noticed.** The device joins, gets data for about 2 s, loses the access point (reason 4) and joins again: 40 times in 300 s, and nothing
   in the log. In `wifi/trial.go` each visit answers at first, so TryFresh holds the verdict back, and `sample()` begins anew with every visit. The version after
-  0.9.4-1 counts such visits and starts again (§6.1). As first written it noticed none of four with this adapter (§17.10).
-- **Open:** a start in which the password exchange never ends isn't noticed either; it looks like a wrong password. (Since 0.9.5-1 it is, when a device was connected in the start before: §6.1.)
+  0.9.4-1 counts such visits and starts again (§6.1). As first written it noticed none of four with this adapter (§17.10); corrected, it noticed all of five (§17.11).
+- **Open:** a start in which the password exchange never ends isn't noticed either; it looks like a wrong password. (0.9.5-1 has a rule for it when a device was connected in the start before, §6.1, which noticed none of four with this adapter: §17.11.)
 - Choosing this adapter gave no warning in the answer to `apply` or in `status`, only in `platform_get`. The version after 0.9.4-1 gives it in all three, in the same words.
 
 **Not repeated with this version on the Pi:** two devices at once, so their separation; the PC's test adapter was switched off.
@@ -1535,7 +1537,7 @@ The Zero 2 W of §17.8, kernel 6.18.65, one device (the Pi's other adapter in a 
 Before its release: the package of GitHub's run for commit 823054f, on the Zero 2 W of §17.8, with one device on 2.4 GHz. Installed with apt from
 the file. The USB hub didn't drop out, the kernel reported no WARNING, BUG or Oops, and the way in was never lost.
 
-**As it was tested it couldn't be released, because of fault 1 below. Faults 1 and 2 were corrected on the same day; the corrections have been tried in the virtual machine, not yet on the Pi.**
+**As it was tested it couldn't be released, because of fault 1 below. Faults 1 and 2 were corrected on the same day, and the corrections were then tried on this Pi: §17.11.**
 Everything else about running without root worked.
 
 **Seen, with the RTL8812CU**
@@ -1588,7 +1590,7 @@ normal internet for good; not seen, as there was no login (seen since in the vir
 **Fault 2, corrected since: half-bad starts of the RTL8192CU weren't noticed.** Of ten starts 2 were good, 4 gave no data, 4 were half bad (20 to 24 losses in 240 s).
 
 - **No data:** noticed each time, 18, 18, 133 and 151 s after the device began to try. Starting again made 1 of the 4 good. One was half bad afterwards, and
-  after two nobody could connect any more, which SegAP didn't notice. Now it does where the devices at least begin the password exchange (§6.1). (One more start without data, beside the ten, was
+  after two nobody could connect any more, which SegAP didn't notice. Since then there is a rule for it (§6.1), which doesn't help with this adapter (§17.11). (One more start without data, beside the ten, was
   noticed and good afterwards.)
 - **Half bad:** none of 4 noticed; log and status had only the general warning about this adapter. By hostapd's times each visit lasts 1.9 to 2.0 s and ends with
   the device's goodbye. `begins()` in `wifi/lost.go` counts such a visit only when SegAP's last question stayed unanswered and the device is back within
@@ -1597,7 +1599,7 @@ normal internet for good; not seen, as there was no login (seen since in the vir
   this driver a short visit with that goodbye counts, when the device is back within 35 seconds (§6.1). To count every short visit with a goodbye, whatever its reason, would also have worked for the
   recorded times (115, 59, 59 and 46 s, and never in the two good starts), but with a sensor that wakes up every few seconds the access point would have been started again and again.
 - With returns as recorded, the unit tests notice it after 83 seconds at the latest. In the machine (test 14: the same visits over the air, Debian's hostapd) it took 50 to 65 seconds, and a start
-  that nobody gets into was noticed after 27 to 48; a device that leaves as often because it wants to changes nothing. **Not tried with the adapter itself,** and whether the restart then cures it is unknown.
+  that nobody gets into was noticed after 27 to 48; a device that leaves as often because it wants to changes nothing. What it does with the adapter itself is in §17.11.
 - No false alarm in a good start; one that was left on for 10 minutes had 587 of 587 pings.
 
 **GitHub's run for that commit is red,** for a fault of its message: it names the machine's test "73", and `vm.py` takes only the full name, `73-from-root`. So that
@@ -1607,3 +1609,70 @@ test didn't run on this commit, and the upgrade that is cut at every step was sk
 download, by the page or `install.sh` (there was no release to fetch); the guest's way to the home and the Pi by IPv6; two devices at once, so their separation; a phone;
 5 GHz; a HaLow board; the board's own USB port; a power cut during the upgrade. The raw records were deleted on the Pi before they were copied; the numbers are
 from the notes made during the test.
+
+### 17.11 The corrections of 0.9.5-1 on the Raspberry Pi, 2 January 2027
+
+Before the release: the package of GitHub's run for commit bc897e3, on the Zero 2 W of §17.8 with kernel 6.18.65, one device on 2.4 GHz, five hours. The program
+that was installed and ran had the checksum of the one in the package.
+
+**Both corrections of §17.10 work with the real parts, and nothing was found in them that stands against a release.** Two things stay open: a start of the
+RTL8192CU that nobody gets into isn't noticed, and the RTL8812CU has a fault of its own that is older than this version.
+
+**Fault 1, a node that leaves a question unanswered**
+
+| Done | Seen |
+|---|---|
+| tailscaled paused for 12 s, 4 times (once after the upgrade below), and for 40 s, 3 times | The state was back within 0.1 s each time, with the same process and the same login link, and stayed. In the long pauses the status said "starting" after 11 to 13 s. The log shows the corrected path each time |
+| Signed out and in again, 10 times; and 10 times with a login that came too early and was refused | A new link after 2.9 to 3.9 s, and after 8.4 to 9.1 s. None stayed at "starting" |
+| tailscaled killed, 5 times; paused for 8, 11 and 14 s and then killed | Back each time, with a link about 7 s after its new start. That start waits longer each time, by design (5 to 80 s) |
+| segapd killed, 5 times | Runs again after 5.3 s, the link is there after 9.4 s, the same tailscaled |
+
+During the kills 2186 of 2186 pings were answered. Nobody signed in, so what an exit node in use does meanwhile has been seen in the virtual machine only.
+
+**Fault 2, the RTL8192CU:** 32 complete starts, each with a device that tries to get in. (8 more were cut off: below.)
+
+| The first start was | Starts | Noticed | Good after SegAP's new starts |
+|---|---|---|---|
+| good | 14 | – | none was started again |
+| without data | 11 | 11, after 11 to 187 s | 10: after the first new start 5, the second 4, the third (driver loaded again) 1 |
+| half bad | 5 | 5, after 27, 28, 28, 34 and 67 s | 1, after the first |
+| one that nobody gets into | 2 | 0, as §6.1 says | – |
+
+- The times count from the device's first try. hostapd does receive the goodbyes with reason 4 from real devices, five of five in each of these half-bad starts, and
+  `wifi/lost.go` noticed them by five lost visits. In the morning, without its first rule, it had noticed none of 4.
+- So starting again helps against a start without data, and rarely against a half-bad one. Of the 5 that didn't become good, one was half bad again after three new starts;
+  SegAP said so and named the time of its next try. In the other four nobody got in any more after a new start.
+- **A start that nobody gets into any more wasn't noticed: 0 of these 4, in 151 to 208 s.** `wifi/shut.go` wants three attempts at the password exchange. The device made two in three of
+  the cases and none in the fourth: it waits longer after each failure. Whether SegAP notices it later is unknown, as the case didn't come again while it was watched for longer. With two
+  attempts as the limit it might have noticed three of the four; what false alarms that brings hasn't been looked at.
+- **No false alarm.** None of the 25 starts that were good, at once or later, was started again. A good one was left on for 11 minutes while the device left and came back six times (5 to 60 s away, with and
+  without its radio switched off): 517 of 517 pings, the same hostapd. The harder case, six visits of 6 to 15 s before any device had stayed for 20 s: 294 of 294. With the RTL8812CU: 482 of 482 and 173 of 173.
+- **The Pi's own Wi-Fi** lost its connection in the 8 starts that were cut off, and SegAP stopped itself, as it should. That began after the Pi had moved to another, weaker network by itself: there
+  4 of 15 starts, before that 0 of 14 (counted up to 11:18). Both were on 2.4 GHz; SegAP warns about that.
+
+**New: the RTL8812CU sometimes starts silent.** The status says "running" and hostapd says ENABLED, but neither the device nor the Pi's own Wi-Fi hears the access point. The adapter still
+receives: it heard other devices, and 22 to 23 networks when it was asked for a scan. SegAP doesn't notice.
+
+- First seen in 12 starts in a row, after the adapter had been the test's *device* for three hours and then one good start. Stopping and starting didn't help. After a scan with the adapter as a station, while
+  SegAP was stopped, the next start was heard again.
+- Then 30 starts in a row, with stops in between: all good.
+- On purpose, the adapter used as a device first and then started as an access point: 7 of 18 starts were silent, and **5 of 18 with the public 0.9.4-1. So it isn't a fault of this version.** The start after a silent one was good in 4 of 6 cases.
+- In some of these starts, not in all, the kernel says "failed to do dpk calibration". 9 of these 12 silent starts (7 and 5) came when SegAP was started about 5 s after a stop, but so were the 30 good ones. It looks like the driver or the
+  chip; **the cause isn't known**, and whether loading the driver again or plugging the adapter in again helps hasn't been tried.
+- The repaired driver (`segap-rtw88-usb`) was in use the whole time. Whether the kernel's own does it too wasn't tried.
+- An idea for a later version: after a start, let another radio listen for the access point's beacons where there is one.
+
+**Package**
+
+| Question | Answer |
+|---|---|
+| Purge | 70 s, nothing left |
+| Upgrade from the public 0.9.4-1 with three networks on, one with a Tailscale of its own (not signed in) | 60 s. Access point away for 36.7 s, a device without its network for 40 s, the page for about 12 s. Settings and the node's machine key as before, no failed unit, everything but the helper as `segapduser` |
+| A restart with the networks on | SSH after 62 s, all three networks and the node back, no failed unit |
+
+**The USB hub** had dropped out two hours before the test began ("disabled by hub (EMI?)"), with both adapters and the cable adapter, and came back only when the Pi was restarted. It didn't
+happen during the test. The cause still isn't known.
+
+**Small, and open:** the first answer to `apply` after SegAP had been stopped warned that the Pi's own Tailscale isn't running, although it was. The warning was gone from the status at once.
+
+**Not tried:** what §17.10 names, except the pauses. Also: a device that disappears without a goodbye; somebody outside who forges goodbyes, with the real adapter.

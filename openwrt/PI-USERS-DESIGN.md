@@ -752,13 +752,16 @@ The run on GitHub found one more fault of the corrections: without the group `sy
 one on the card (when an old one was there as well), and no longer kept its log over a restart (`keptlog`, test 70).
 
 **Shown on a real Pi** (14.10): an upgrade from 0.9.4-1 with its settings and a node's machine key, back, and up again; the repaired driver of the RTL8812CU
-through stops, a restart and a reload by the helper, without a WARNING, BUG or Oops of the kernel's; a node up to its login link.
+through stops, a restart and a reload by the helper, without a WARNING, BUG or Oops of the kernel's; a node up to its login link. Then, with the corrected `takeSocket`, a node's Tailscale paused for 12 and
+for 40 seconds, tailscaled and segapd killed five times each, and the upgrade once more.
 
 **Still open on real boards:** everything else with "unit tests" in 14.1; a HaLow board on the USB port; the board's own USB port through an upgrade
 that is done over it; a node's real login and its exit node; the board's own node.
 
-**Before the release:** the corrected `takeSocket` (14.10) tried once on a real Pi, and a green run on GitHub for the commit that is released, with `73-from-root` in it. The run of
-commit 823054f had asked for it as "73", which is no test's name.
+**GitHub's run for the program that was tried on the Pi** (commit bc897e3) is green: 10, 14, 16, 17, 20, 30, 73 and 82, and `upgrade.sh` in full.
+
+**Before the release:** a green run on GitHub for the commit that is released, with `73-from-root` in it. The tag has to be on a commit of `master`, so that is a commit after the merge.
+(The run of commit 823054f had asked for the test as "73", which is no test's name.)
 
 **To decide or to do:**
 
@@ -856,7 +859,7 @@ board; it has no limit for memory or processes of its own, and no filter for sys
 
 ### 14.10 On a real Pi (2 January 2027)
 
-Version 0.9.5-1 before its release, on a Zero 2 W; the whole test is in `PI-DESIGN.md` 17.10.
+Version 0.9.5-1 before its release, on a Zero 2 W; the whole test is in `PI-DESIGN.md` 17.10, and the one after the corrections in 17.11.
 
 - **The users are as 2.1 and 14.8 want them.** segapd, hostapd, dnsmasq and a node's tailscaled run as `segapduser`, and only the helper as root. The node is in its own user and
   network namespace with two rights, and sees neither `/etc/segap` nor the sockets of segapd and the helper. The helper refused four wrong requests for the driver.
@@ -866,5 +869,5 @@ Version 0.9.5-1 before its release, on a Zero 2 W; the whole test is in `PI-DESI
 - **A fault, corrected on the same day:** when a node's Tailscale leaves one question unanswered, segapd never reached it again until the node was started
   anew. The second name for the socket (14.9) couldn't be moved over the first one when both were the same file already. Now that is no error, and where a new name can't be made, the one
   it has goes on. What 14.9 closed stays closed: a link in that place is never taken, and what is looked at can't be exchanged before it is moved (`TestTheSocketIsExchangedMeanwhile`: a node that puts a link there at the worst moment, and all the time). 16 and 17 pause Tailscale for 12 and 40 seconds;
-  `PI-DESIGN.md` 17.10 has the numbers. Not yet repeated on the Pi.
+  `PI-DESIGN.md` 17.10 has the numbers. **Seen on the Pi as well, on the same day:** after 7 such pauses the node was back within 0.1 s each time, with the same login link (`PI-DESIGN.md` 17.11).
 - **Not shown:** a real login, an exit node in use, and the board's own node, as the Pi has a Tailscale of its own.

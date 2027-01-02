@@ -39,7 +39,9 @@ Nothing happens by itself: SegAP's package only names the fault. Without the rep
 
 **What ran on real hardware:** the same repair in a full set of rtw88 modules on a Raspberry Pi Zero 2 W with 6.18.65 survived 1040 real errors in
 28.6 minutes, where the kernel's own driver stopped after 4. There the descriptor checks were in `rtw88_core`, as in newer kernels. Here they are in
-`rtw88_usb`, so that only this one module is replaced. **This form has not run on a real adapter yet**; the steps are below.
+`rtw88_usb`, so that only this one module is replaced. **This form has run on a real adapter since 1 January 2027** (RTL8812CU, the same Pi and kernel): installed and
+removed several times, 10 minutes of traffic, restarts, upgrades of SegAP, dozens of starts as an access point. No USB error was seen in that time, so what it does then on a
+real adapter is known from the earlier form only. Some starts were silent, cause unknown. Results: `../../../PI-DESIGN.md`, 17.9 to 17.11; the steps are below.
 
 **Not cured:** on a badly disturbed USB bus the adapter can also stop sending, or drop off the bus.
 
@@ -79,8 +81,8 @@ Without the adapter nothing loads the module.
 **Why not DKMS?** It would build it while the old kernel runs, and nothing would be tried before it stays.
 
 **Time and memory:** the compiler needs 134 MB at its peak (gcc 14, measured on a PC; 160 with debug information, which is therefore left out). Two files are compiled, one after
-the other: 3 to 4 seconds on the PC, 131 for the whole build with an emulated ARM processor. **For the Zero 2 W this is an estimate: one to three
-minutes.** Its free memory with SegAP running was 200 MB and the swap.
+the other: 3 to 4 seconds on the PC, 131 for the whole build with an emulated ARM processor. **On a Zero 2 W `install` took 48 to 62 seconds,** with SegAP running and
+at least 93 MB of memory left.
 
 ## For SegAP's package
 
