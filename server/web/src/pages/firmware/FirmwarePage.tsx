@@ -5,7 +5,7 @@
  * file is shows before it is sent: its board tag and version, read as the server will; a progress bar while it goes),
  * import a HaLowRouter release from GitHub once (for a site without internet), download, annotate and delete images.
  */
-import { Anchor, Badge, Button, Checkbox, FileInput, Group, Modal, Paper, Progress, Stack, Text, TextInput, Textarea } from "@mantine/core";
+import { Anchor, Badge, Button, Checkbox, FileInput, Group, Modal, Paper, Progress, Stack, Tabs, Text, TextInput, Textarea } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconBrandGithub, IconCpu, IconDownload, IconPencil, IconPlayerPlay, IconTrash, IconUpload } from "@tabler/icons-react";
 import {
@@ -14,7 +14,7 @@ import {
 } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { api, seg } from "../../api/client";
 import { notifyError, notifySuccess } from "../../api/errors";
 import { firmwareDownloadUrl, firmwareKeys, uploadFirmwareImage, useFirmwareImages } from "../../api/firmware";
@@ -24,6 +24,7 @@ import { CopyIcon, Empty, InfoAlert, Mono, PageHeader, QueryView, RelativeTime, 
 import { DEMO } from "../../demo/flag";
 import { boardLabel } from "../../lib/firmware";
 import { formatBytes } from "../../lib/format";
+import { SegapFirmware } from "./SegapFirmware";
 
 /** What [file] is, read in the browser as the server will read it (its first 8 MiB). */
 async function inspectFile(file: File): Promise<ImageInfo> {
@@ -187,7 +188,25 @@ function NotesDialog({ image, onClose }: { image: FirmwareImage; onClose: () => 
   );
 }
 
+/** The HaLow units' images, and those of SegAP's own ESP32 devices on a tab of their own. */
 export function FirmwarePage() {
+  const [q, setQ] = useSearchParams();
+  return (
+    <Tabs value={q.get("tab") === "segap" ? "segap" : "units"} onChange={(v) => setQ(v === "segap" ? { tab: "segap" } : {}, { replace: true })} keepMounted={false}>
+      <Tabs.List mb="md">
+        <Tabs.Tab value="units">HaLow units</Tabs.Tab>
+        <Tabs.Tab value="segap">SegAP for ESP32</Tabs.Tab>
+      </Tabs.List>
+      <Tabs.Panel value="units"><UnitImages /></Tabs.Panel>
+      <Tabs.Panel value="segap">
+        <PageHeader title="Firmware for ESP32 devices" subtitle="SegAP for the ESP32-P4 and its radios: what this server keeps and offers to its devices (SegAP 0.4)" />
+        <SegapFirmware />
+      </Tabs.Panel>
+    </Tabs>
+  );
+}
+
+function UnitImages() {
   const images = useFirmwareImages();
   const { isAdmin, isOperator } = useRole();
   const qc = useQueryClient();

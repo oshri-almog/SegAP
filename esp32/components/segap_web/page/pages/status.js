@@ -10,6 +10,7 @@ const NOT_ON = {
   eth: ["Ethernet", "A module on the header, or a connector on the device", "ethernet"],
   usbeth: ["USB Ethernet", "An adapter on the USB port or the hub", "ethernet"],
   gps: ["GPS receiver", "On the header; positions of HaLow boards work without one", "location", c => put(c, "esp32.gps.mode", "auto")],
+  espnow: ["ESP-NOW", "Sensors and switches with an ESP32, or this device's values for another gateway", "things"],
   storage: ["SD card", "Logs, traffic counts, track, copies of the settings", "card", c => put(c, "esp32.storage.enabled", true)],
 };
 var tailscaleState = s => TS[word(s?.state)] || ["", s?.state || "Not used"];
@@ -37,7 +38,7 @@ const deviceActions = (c, mac, ip) => {
     link("Fixed IP", "fixed/" + encodeURIComponent(mac) + "/" + (ip || "")),
     isBlocked(c, mac) ? button("Unblock", () => unblock(mac)) : button("Block", () => block(mac), { kind: "danger" })];
 };
-let c, hot, ups, devices, boards, rest, off, notes;
+let c, hot, ups, devices, boards, rest, sensors, off, notes;
 async function setHotspot(on) {
   const own = (live.segments || []).filter(s => s.on.startsWith("wifi:"));
   if (!on && !confirm("Stop every 2.4 GHz and 5 GHz hotspot?" + (own.length ? " " + list(own.map(s => radioName(c, s.on).split(" \u00b7")[0])) + " restart for it, about 15 seconds." : "") +
@@ -74,6 +75,8 @@ function drawNotes(s) {
       q.channels.map(x => x || "automatic").join(" and ") + ". " + (many ? "They restart" : "It restarts") + " for it, about 15 seconds.",
       row(button("Set up", () => save(x => setQuick(x, q), "The boards become hotspots of " + q.net.name + "."), { kind: "main" }))));
   }
+  if (!s.radio?.fw?.problem) out.push(radioNote(s));       // a problem is among the warnings
+  if (s.updates?.newer) out.push(note("", "SegAP " + s.updates.newer + " can be installed.", row(link("Updates", "system"))));
   const warnings = [...(s.warnings || [])];
   if (word(s.update?.state) === "failed" && s.update.message) warnings.push(s.update.message);
   if (warnings.length) out.push(note("warn", ...warnings));
@@ -83,18 +86,20 @@ pages.add({
   id: "status", title: "Status", group: "Status", bar: true, icon: "M1 5.5 5 2l4 3.5M2.2 4.8V9h5.6V4.8",
   async open(root) {
     c = (await cfg.get()).config;
-    hot = el("div"); ups = el("ul"); devices = el("ul"); boards = el("ul"); rest = el("ul"); off = el("div"); notes = el("div");
+    hot = el("div"); ups = el("ul"); devices = el("ul"); boards = el("ul"); rest = el("ul"); sensors = el("div"); off = el("div"); notes = el("div");
     root.append(notes, el("div", { className: "cards" }, card("Hotspot", hot), card("Uplinks", ups, row(link("Order and settings", "uplinks"))), card("Connected devices", devices, row(link("Map and all devices", "map"))),
-      card("HaLow boards", boards), card("Tailscale and server", rest), off));
+      card("HaLow boards", boards), card("Tailscale and server", rest), sensors, off));
   },
   draw(s) {
-    redraw(notes, [s.online, s.server?.enrolled, s.boards?.map(b => [b.serial, b.linkId, b.can]), s.warnings, s.update, s.hotspot?.channel, s.segments], () => drawNotes(s));
+    redraw(notes, [s.online, s.server?.enrolled, s.boards?.map(b => [b.serial, b.linkId, b.can]), s.warnings, s.update, s.hotspot?.channel, s.segments, radioKey(s), s.updates?.newer], () => drawNotes(s).filter(Boolean));
     redraw(hot, [s.hotspot?.state, s.hotspot?.reason, s.hotspot?.channel, s.hotspot?.ip, s.segments], () => drawHotspot(s));
     redraw(ups, s.uplinks, () => uplinkList(s));
     redraw(devices, s.hotspot?.clients, () => (s.hotspot?.clients || []).length ? s.hotspot.clients.map(x => item("good", x.hostname || x.mac, list(x.ip, signal(x.rssi), x.connectedS >= 0 && "for " + duration(x.connectedS)), ...deviceActions(c, x.mac, x.ip))) : [empty("None")]);
     redraw(boards, s.boards, () => (s.boards || []).length ? s.boards.map(boardItem) : [empty("None plugged in.")]);
     redraw(rest, [s.tailscale, s.server], () => [["Tailscale", tailscaleState(s.tailscale), s.tailscale?.error || s.tailscale?.ip, "tailscale"], ["Management server", serverState(s.server), s.server?.message || s.server?.name, "server"]]
       .map(([name, [kind, text], more, page]) => item(kind, name, list(text, more), link("Open", page))));
+    redraw(sensors, s.things, () => { const t = s.things, e = t?.espnow; if (!e || e.mode === "off") return []; const [kind, text] = thingsState(e);
+      return card("Devices & sensors", el("ul", {}, item(t.silent ? "bad" : kind, "ESP-NOW: " + text, list(e.why, count(t.devices, "device"), t.silent > 0 && t.silent + " silent"), link("Open", "things")))); });
     redraw(off, s.notOn, () => (s.notOn || []).length ? card("Not switched on", hint("SegAP can't notice these parts while they are off."), el("ul", {}, s.notOn.map(x => NOT_ON[x] || [x, "", "system"]).map(([name, text, page, on]) =>
       item("", name, text, on ? button("Switch on", () => save(on, name + " is switched on.", page), { ariaLabel: "Switch on: " + name }) : link("Switch on", page))))) : []);
   },

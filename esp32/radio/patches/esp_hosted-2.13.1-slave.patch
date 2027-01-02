@@ -1,0 +1,106 @@
+diff --git a/slave/main/CMakeLists.txt b/slave/main/CMakeLists.txt
+index 830cc8e..78d6d02 100644
+--- a/slave/main/CMakeLists.txt
++++ b/slave/main/CMakeLists.txt
+@@ -20,6 +20,10 @@ set(COMPONENT_SRCS
+ 	"slave_util.c"
+ )
+ 
++# SegAP: the lane and what uses it
++file(GLOB SEGAP_SRCS RELATIVE "${CMAKE_CURRENT_LIST_DIR}" "${CMAKE_CURRENT_LIST_DIR}/segap_*.c")
++list(APPEND COMPONENT_SRCS ${SEGAP_SRCS})
++
+ if(CONFIG_ESP_HOSTED_USE_MEMPOOL)
+ 	list(APPEND COMPONENT_SRCS
+ 		"${common_dir}/mempool/mempool_ll.c"
+diff --git a/slave/main/esp_hosted_coprocessor.c b/slave/main/esp_hosted_coprocessor.c
+index 850f7f9..9923bac 100644
+--- a/slave/main/esp_hosted_coprocessor.c
++++ b/slave/main/esp_hosted_coprocessor.c
+@@ -44,6 +44,7 @@
+ #include "slave_bt.h"
+ #endif
+ #include "stats.h"
++#include "segap_lane_cp.h"
+ #include "esp_mac.h"
+ #include "esp_timer.h"
+ #include "mempool.h"
+@@ -798,6 +799,11 @@ static void process_rx_pkt(interface_buffer_handle_t *buf_handle)
+ 	else if (buf_handle->if_type == ESP_HCI_IF) {
+ 		process_hci_rx_pkt(payload, payload_len);
+ 	}
++#else
++	/* SegAP: without Bluetooth these frames are the lane's */
++	else if (buf_handle->if_type == ESP_HCI_IF) {
++		segap_lane_cp_frame(payload, payload_len);
++	}
+ #endif
+ #if TEST_RAW_TP
+ 	else if (buf_handle->if_type == ESP_TEST_IF) {
+@@ -1319,6 +1325,9 @@ esp_err_t esp_hosted_coprocessor_init(void)
+ 
+ 	wakeup_host_mandate(100);
+ 
++	/* SegAP: before the task that sends the start message */
++	segap_lane_cp_start();
++
+ 	assert(xTaskCreate(host_reset_task, "host_reset_task" ,
+ 			CONFIG_ESP_HOSTED_DEFAULT_TASK_STACK_SIZE, NULL ,
+ 			CONFIG_ESP_HOSTED_DEFAULT_TASK_PRIORITY, NULL) == pdTRUE);
+diff --git a/slave/main/idf_component.yml b/slave/main/idf_component.yml
+deleted file mode 100644
+index 9e8358b..0000000
+--- a/slave/main/idf_component.yml
++++ /dev/null
+@@ -1,27 +0,0 @@
+-dependencies:
+-  cmd_system:
+-    path: ${IDF_PATH}/examples/system/console/advanced/components/cmd_system
+-  espressif/iperf:
+-    version: "~0.1.4"
+-  espressif/iperf-cmd:
+-    matches:
+-      - if: "idf_version >=6.0"
+-        version: "~0.1.3"
+-      - if: "idf_version <6.0"
+-        version: "~0.1.1"
+-  esp-qa/wifi-cmd:
+-    matches:
+-      - if: "idf_version >=6.0"
+-        version: "~0.2.0"
+-      - if: "idf_version >=5.5,<6.0"
+-        version: "~0.2.2"
+-      - if: "idf_version >=5.4,<5.5"
+-        version: "~0.1.8"
+-      - if: "idf_version >=5.3,<5.4"
+-        version: "~0.1.0"
+-  esp-qa/ping-cmd:
+-    version: "~1.0.0"
+-  espressif/mqtt:
+-    matches:
+-      - if: "idf_version >5.3"
+-        version: "~1"
+diff --git a/slave/main/sdio_slave_api.c b/slave/main/sdio_slave_api.c
+index 0d4f6be..a22648c 100644
+--- a/slave/main/sdio_slave_api.c
++++ b/slave/main/sdio_slave_api.c
+@@ -25,6 +25,7 @@
+ #include "slave_util.h"
+ #include "slave_config.h"
+ #include "mempool.h"
++#include "segap_lane_cp.h"
+ 
+ #if H_USE_MEMPOOL
+ // memory should be 4 byte aligned for DMA access
+@@ -307,6 +308,11 @@ void generate_startup_event(uint8_t cap, uint32_t ext_cap)
+ 	TLV_UINT32_TO_UINT8(SDIO_RX_BUFFER_SIZE, pos);
+ 	len += LENGTH_4_BYTE;
+ 
++	/* SegAP: 10 bytes, 46 of the 64 that the host takes */
++	size_t lane_len = segap_lane_cp_announce(pos);
++	pos += lane_len;
++	len += lane_len;
++
+ 	/* TLVs end */
+ 
+ 	event->event_len = len;

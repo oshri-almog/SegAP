@@ -15,6 +15,7 @@ import { adminRoutes } from "./routes/admin.js";
 import { deviceRoutes } from "./routes/devices.js";
 import { firmwareRoutes } from "./routes/firmware.js";
 import { esp32Routes } from "./routes/esp32.js";
+import { updateRoutes } from "./routes/updates.js";
 import { remoteRoutes } from "./routes/remote.js";
 import { softwareRoutes } from "./routes/software.js";
 import { geoRoutes } from "./routes/geo.js";
@@ -116,6 +117,7 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean | object } = {
   softwareRoutes(app, ctx);
   remoteRoutes(app, ctx);
   esp32Routes(app, ctx);
+  updateRoutes(app, ctx);
   nodeRoutes(app, ctx);
   jobRoutes(app, ctx);
   meshRoutes(app, ctx);

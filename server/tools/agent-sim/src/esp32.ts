@@ -5,12 +5,13 @@
  *
  * It checks a configuration with the shared rules (esp32Problems), fills in the networks' Wi-Fi names, keeps the passwords
  * of Wi-Fi uplinks and HaLow links to itself (the server gets the mask), gives each network's further radios a /26, and writes
- * names, passwords and channels to the boards. It answers the requests of 0.2.1 and 0.3; its SD card is a list of files.
+ * names, passwords and channels to the boards. It answers the requests of 0.2.1 and 0.3; its SD card is a list of files. With
+ * P4_CAPS_04 it is a 0.4 device: it looks for updates here, takes them when its switch is on, and hears two sensors over ESP-NOW.
  */
 import {
   allProblems, CAP_ADDRESSING, CAP_AUTO24, CAP_CARRIERS, CAP_COREDUMP, CAP_CONSOLE, CAP_ESP32, CAP_GPS, CAP_INSTALL, CAP_LOGIN_ASK, CAP_MULTINET,
-  CAP_STORAGE, CAP_TRIAL, CAP_TS_ROUTES, CAP_UPLINK_USE, CAP_USB_APPLY, carriersIn, carriersOf, esp32BoardOf, esp32FactsOf, mapEsp32Secrets, parseCarrier,
-  readEsp32, readPhoneConfig, SECRET_MASK, segapIpv4, uplinkName, wifiNames,
+  CAP_ESPNOW, CAP_STORAGE, CAP_THINGS, CAP_TRIAL, CAP_TS_ROUTES, CAP_UPDATES, CAP_UPLINK_USE, CAP_USB_APPLY, carriersIn, carriersOf, esp32BoardOf, esp32FactsOf, mapEsp32Secrets, parseCarrier,
+  readEsp32, readPhoneConfig, SECRET_MASK, segapIpv4, segapVersionCmp, uplinkName, wifiNames, type Thing, type Things, type UpdatesOffer, type UpdatesState,
 } from "@segap/shared";
 import { MgmtUnit } from "./hlr19.js";
 import { SimAgent, type OpAnswer, type SimOptions } from "./sim.js";
@@ -29,6 +30,10 @@ const macOf = (hex: string, first = hex.slice(0, 2)) => `${first}${hex.slice(2)}
 /** What the SegAP 0.3 firmware announces beside a relaying agent's. */
 export const P4_CAPS = ["openwrt", "usb-boards", "uplinks", CAP_ESP32, CAP_AUTO24, CAP_ADDRESSING, CAP_CONSOLE, CAP_COREDUMP, CAP_INSTALL, CAP_TRIAL, CAP_CARRIERS,
   CAP_UPLINK_USE, CAP_TS_ROUTES, CAP_LOGIN_ASK, CAP_USB_APPLY, CAP_GPS, CAP_STORAGE];
+
+/** SegAP 0.4 adds these, when its radio has our firmware. */
+export const P4_CAPS_04 = [...P4_CAPS, CAP_UPDATES, CAP_THINGS, CAP_ESPNOW];
+export const P4_BOARD = "firebeetle2-p4-rev1";
 
 const group = (id: string, name: string, third: number, over: J): J => ({
   id, name, password: `${name.toLowerCase().replace(/ /g, "-")}-pass-1`, gateway: `192.168.${third}.1`, prefix: 24, dhcpStart: `192.168.${third}.100`,
@@ -90,6 +95,19 @@ export class Esp32Sim extends SimAgent {
   /** Its own receiver's position ("gps.look", telemetry source gps); null: none (RC32 C's counts). */
   gps: { lat: number; lon: number } | null = null;
   card: "READY" | "EJECTED" = "READY";
+  /* 0.4: what the server offers, the switch "Firmware from the management server", what it asked for and what became of it. */
+  offer: UpdatesOffer | null = null;
+  serverAllowed = false;
+  wanted: { what: "device" | "radio"; sha256: string } | null = null;
+  /** Every updates.image: the error, or "version" or "build n" that it took. */
+  installed: string[] = [];
+  radioBuild = 1;
+  things: Thing[] = [
+    { id: "n:0e5ea1000051", via: "espnow", name: "Garden", listed: true, format: "segap", secure: true, key: true, send: true, everyMin: 10, silent: false, rssi: -61, battery: 88, lastS: 12,
+      heard: 120, lost: 1, values: [{ name: "temp", value: 21.5, unit: "°C", ageS: 12 }, { name: "valve", value: false, ageS: 12 }] },
+    { id: "n:0e5ea1000052", via: "espnow", name: null, listed: false, format: "raw", secure: false, key: false, send: false, everyMin: 0, silent: false, rssi: -80, battery: null, lastS: 40,
+      heard: 3, lost: 0, values: [] },
+  ];
   files = new Map<string, Buffer>([
     ["logs/2026-12-31.log", Buffer.from("log line\n".repeat(60_000))],
     ["logs/2027-01-01.log", Buffer.from("start\n")],
@@ -307,6 +325,9 @@ export class Esp32Sim extends SimAgent {
           { name: "usbport", present: true, up: null, role: "off", use: esp.usbPort.use, error: null },
         ],
         gps: this.gps ? { state: "fix", sats: 11, hdop: 0.8, fixAgeS: 1 } : { state: "none" }, safeMode: 0, crash: null,
+        ...(this.caps.includes(CAP_UPDATES) ? { update: { board: P4_BOARD, radio: { chip: "esp32c6", build: this.radioBuild, wanted: 1, needed: this.radioBuild < 1, problem: null },
+          auto: esp.update.auto, serverAllowed: this.serverAllowed, blocked: null, newer: null, last: null } } : {}),
+        ...(this.caps.includes(CAP_THINGS) ? { things: { ...this.thingList(), ...(now < this.watchUntil ? {} : { devices: this.things.map(({ values: _v, ...t }) => t) }) } } : {}),
       },
       uplinks: [
         { name: "usb.u1", link: "u1", label: "XIAO", up: true, gateway: "192.168.171.1", metric: 10, internet: true, ip: "192.168.171.2", state: current === "usb:u1" ? "ACTIVE" : "STANDBY", current: current === "usb:u1",
@@ -332,7 +353,88 @@ export class Esp32Sim extends SimAgent {
   override async connect() {
     const w = await super.connect();
     if (w.server?.features.includes("login.ask")) this.askLogins();
+    if (w.server?.features.includes("updates") && this.caps.includes(CAP_UPDATES)) this.look();
     return w;
+  }
+
+  /** Asks the server what it has for this device. */
+  look() {
+    this.event("updates.look", { board: P4_BOARD, project: "segap", version: this.version, test: readEsp32(this.config).update.test, radio: { chip: "esp32c6", build: this.radioBuild, wanted: 1 } });
+  }
+
+  /** Asks for the file it was offered: by itself ([automatic]), or because somebody pressed Install. */
+  want(what: "device" | "radio", automatic: boolean) {
+    const o = this.offer?.[what];
+    if (!o) return;
+    this.wanted = { what, sha256: o.sha256 };
+    this.event("updates.wanted", { ...this.wanted, automatic });
+  }
+
+  private updates(): UpdatesState {
+    const e = readEsp32(this.config).update;
+    const d = this.offer?.device;
+    return {
+      running: { version: this.version, board: P4_BOARD, trial: false },
+      radio: { chip: "esp32c6", version: "2.13.1", running: this.radioBuild, stored: this.radioBuild, wanted: 1, needed: this.radioBuild < 1, problem: null },
+      now: { state: "NONE", what: "device", source: "github", automatic: false, version: "", build: 0, done: 0, size: 0, message: "" },
+      auto: { mode: e.auto, hour: e.hour, test: e.test, zone: "server", utcOffsetMin: this.offer?.utcOffsetMin ?? 0, nextAt: null, blocked: null },
+      github: { possible: true, checkedAt: null, error: null, newer: null, versions: [] },
+      server: { possible: true, allowed: this.serverAllowed, checkedAt: null, error: this.offer?.reason ?? null,
+        device: d ? { version: d.version, test: d.test, size: d.size, notes: d.notes ?? "", newer: segapVersionCmp(d.version, this.version) > 0 } : null,
+        radio: this.offer?.radio ? { build: this.offer.radio.build, version: this.offer.radio.version, size: this.offer.radio.size } : null },
+      last: null, givenUp: [],
+    };
+  }
+
+  private thingList(): Things {
+    return { services: [{ via: "espnow", title: "ESP-NOW", mode: readEsp32(this.config).espnow.mode, state: "running", why: null, pairingS: 0, mac: "0e:5e:a1:00:00:01", channel: 1,
+      formats: ["raw", "json", "segap"], heard: 123, lost: 1, sent: 0, failed: 0, clientKey: false }], devices: this.things, more: false };
+  }
+
+  private updateOp(op: string, args: J): OpAnswer {
+    const no = (code: string, message: string): OpAnswer => ({ err: { code, message } });
+    const what = args["what"] === "radio" ? "radio" : "device";
+    switch (op) {
+      case "updates.offer":
+        this.offer = args as unknown as UpdatesOffer;
+        return { ok: {} };
+      case "updates.get": return { ok: this.updates() };
+      case "updates.check":
+        if (args["source"] === "server") this.look();
+        return { ok: {} };
+      case "updates.install":
+        if (args["source"] !== "server") return { ok: {} };
+        if (!this.serverAllowed) return no("forbidden", "Firmware from the management server is not allowed on this device's own page");
+        if (!this.offer?.[what]) return no("unavailable", "The management server has none");
+        this.want(what, false);
+        return { ok: {} };
+      default: {
+        const w = this.wanted;
+        if (!w || w.what !== what || (!args["error"] && w.sha256 !== args["sha256"])) return no("forbidden", "This device hasn't asked for that firmware");
+        this.wanted = null;
+        const blob = this.blobs.get(str(args["blobId"]));
+        if (!args["error"] && (!blob?.complete || blob.sha256 !== w.sha256)) return no("invalid", "No such image");
+        this.installed.push(str(args["error"]) || (what === "radio" ? `build ${String(args["build"])}` : str(args["version"])));
+        return { ok: {} };
+      }
+    }
+  }
+
+  private thingOp(op: string, args: J): OpAnswer {
+    if (op === "things.list") return { ok: this.thingList() };
+    if (op === "things.pair") return { ok: {} };
+    const t = this.things.find((x) => x.id === args["id"]);
+    if (op === "things.add") {
+      if (t) Object.assign(t, { name: args["name"], listed: true });
+      else this.things.push({ id: str(args["id"]), via: "espnow", name: str(args["name"]), listed: true, format: str(args["format"], "raw"), values: [] });
+      return { ok: {} };
+    }
+    if (!t) return { err: { code: "invalid", message: "No such device" } };
+    if (op === "things.forget") this.things = this.things.filter((x) => x !== t);
+    else if (op === "things.set") Object.assign(t, args);
+    else if (!t.send) return { err: { code: "forbidden", message: "Switching this device is allowed only on this device's own page" } };
+    else t.values = (t.values ?? []).map((v) => (v.name === args["name"] ? { ...v, value: args["value"] as boolean, ageS: 0 } : v));
+    return { ok: {} };
   }
 
   /** A change made on its setup page: what follows reaches the server as `config.changed`. */
@@ -403,7 +505,7 @@ export class Esp32Sim extends SimAgent {
         return { ok: {} };
       }
       case "storage.list": case "storage.read": case "storage.delete": case "storage.eject": case "storage.mount": case "storage.format": return this.cardOp(op, args);
-      default: return null;
+      default: return op.startsWith("updates.") ? this.updateOp(op, args) : op.startsWith("things.") ? this.thingOp(op, args) : null;
     }
   }
 

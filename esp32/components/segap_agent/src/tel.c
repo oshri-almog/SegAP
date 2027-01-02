@@ -5,6 +5,7 @@
 #include <string.h>
 #include "proto.h"
 #include "text.h"
+#include "updater.h"
 
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
@@ -156,6 +157,49 @@ cJSON *tel_gps(void) {
     ag_add_text_opt(o, "error", ag_json_str(s, "error"), 200);
     cJSON_Delete(s);
     return o;
+}
+
+// ---------------------------------------------------------------- sensors and switches
+
+static cJSON *value_named(cJSON *values, const char *name) {
+    cJSON *v;
+    cJSON_ArrayForEach(v, values) if (!strcmp(ag_json_str(v, "name"), name)) return v;
+    return NULL;
+}
+
+// Another SegAP nearby tells its position as the values "lat" and "lon": where it is, this device is too.
+static void blur_values(cJSON *values, int m) {
+    cJSON *v, *lat = cJSON_GetObjectItemCaseSensitive(value_named(values, "lat"), "value"), *lon = cJSON_GetObjectItemCaseSensitive(value_named(values, "lon"), "value");
+    if (m > 0 && cJSON_IsNumber(lat) && cJSON_IsNumber(lon)) {
+        cJSON *place = cJSON_CreateObject();
+        cJSON_AddNumberToObject(place, "lat", lat->valuedouble);
+        cJSON_AddNumberToObject(place, "lon", lon->valuedouble);
+        blur(place, m);
+        cJSON_SetNumberValue(lat, cJSON_GetObjectItemCaseSensitive(place, "lat")->valuedouble);
+        cJSON_SetNumberValue(lon, cJSON_GetObjectItemCaseSensitive(place, "lon")->valuedouble);
+        cJSON_Delete(place);
+    } else while ((v = value_named(values, "lat")) || (v = value_named(values, "lon"))) cJSON_Delete(cJSON_DetachItemViaPointer(values, v));
+}
+
+cJSON *tel_things(size_t max, bool values) {
+    cJSON *o = segap_things_json(max, values), *d;
+    segap_plan_t *p = segap_plan_get();
+    int m = places(p);
+    segap_plan_free(p);
+    cJSON_ArrayForEach(d, cJSON_GetObjectItemCaseSensitive(o, "devices")) {
+        cJSON_DeleteItemFromObjectCaseSensitive(d, "raw");
+        if (m) blur_values(cJSON_GetObjectItemCaseSensitive(d, "values"), m);
+    }
+    return o;
+}
+
+// NULL: no service and no device
+static cJSON *things(bool watched) {
+    cJSON *o = tel_things(watched ? 64 : 32, watched);
+    cJSON_DeleteItemFromObjectCaseSensitive(o, "more");
+    if (cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(o, "services")) || cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(o, "devices"))) return o;
+    cJSON_Delete(o);
+    return NULL;
 }
 
 // ---------------------------------------------------------------- HaLow boards
@@ -398,6 +442,7 @@ static cJSON *router(const segap_hotspot_t *h, const segap_plan_t *p) {
         cJSON_AddItemToArray(some, cJSON_CreateString(text));
     }
     cJSON_Delete(all);
+    cJSON_AddItemToObject(o, "update", updater_tel());
     return o;
 }
 
@@ -453,7 +498,7 @@ static cJSON *tailscale(void) {
     return list;
 }
 
-cJSON *tel_body(bool watched) {
+static cJSON *body(bool watched, bool kept) {
     int64_t now = segap_time_ms();
     char rev[SEGAP_REV_SIZE] = "";
     segap_hotspot_t h;
@@ -474,7 +519,9 @@ cJSON *tel_body(bool watched) {
     cJSON_AddNullToObject(phone, "battery");
     cJSON_AddItemToObject(phone, "location", location(cfg, now));
     cJSON_AddItemToObject(o, "rc32", boards(cfg, places(plan), now));
-    cJSON_AddItemToObject(o, "router", router(&h, plan));
+    cJSON *r = router(&h, plan), *t = kept ? NULL : things(watched);
+    if (t) cJSON_AddItemToObject(r, "things", t);
+    cJSON_AddItemToObject(o, "router", r);
     cJSON_AddItemToObject(o, "uplinks", uplinks(u, n));
     free(u);
     cJSON_AddItemToObject(o, "ts", tailscale());
@@ -485,9 +532,13 @@ cJSON *tel_body(bool watched) {
     return o;
 }
 
-char *tel_message(uint32_t seq, bool watched) {
-    cJSON *o = tel_body(watched);
+cJSON *tel_body(bool watched) { return body(watched, false); }
+
+static char *message(cJSON *o, uint32_t seq) {
     cJSON_AddStringToObject(o, "t", "tel");
     cJSON_AddNumberToObject(o, "seq", seq);
     return proto_print(o);
 }
+
+char *tel_message(uint32_t seq, bool watched) { return message(body(watched, false), seq); }
+char *tel_message_kept(uint32_t seq) { return message(body(false, true), seq); }

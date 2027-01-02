@@ -25,6 +25,9 @@ needs its place in `test/page/keys.js`.
 | `esp32.uplinks`, `uplinkFailbackS`, `uplinkCheck`, `uplinkProbe`, `esp32.wifi[]` | `uplinks` | Hardware, WAN / Uplinks |
 | *Use now*, back to automatic | `status`, `uplinks` | Overview |
 | `location`, `esp32.gps.*`, look again, raw sentences | `location` | Hardware, Location (GPS); raw only on the page |
+| `esp32.espnow.*` | `things` | Hardware, ESP-NOW |
+| sensors and switches: add, name, format, allow switching, switch, forget, key | `things` | Devices & sensors (the key only on the page) |
+| `esp32.update.*`, look for updates, install, firmware for the radio, the switch "Firmware from the management server" | `system` | Hardware, Updates; Software (file and switch only on the page) |
 | `esp32.storage.*` | `card` | Hardware, SD card |
 | files: list, load, delete; format, remove safely | `card` | Card |
 | Tailscale, enrollment, page password | `tailscale`, `server`, `system` | as today |

@@ -1,5 +1,6 @@
 // Between the files of segap_web only. web.c: the server, who may do what, pages. web_api.c: /api/v1/: who gets where, login, the small
 // calls. web_cfg.c: configuration, uplinks, channels. web_board.c: HaLow boards. web_map.c: the network map. web_card.c: position, SD card.
+// web_things.c: sensors and switches, the radio's own firmware. web_updates.c: updates from GitHub and the management server.
 // web_jobs.c: the task sg_web for what takes longer than a moment. web_diag.c: numbers for looking after it.
 #pragma once
 #include <stdlib.h>
@@ -76,6 +77,12 @@ esp_err_t web_get_map(httpd_req_t *r);
 // ---- web_card.c
 esp_err_t web_get_gps_raw(httpd_req_t *r), web_get_card_files(httpd_req_t *r), web_get_card_file(httpd_req_t *r), web_post_card_delete(httpd_req_t *r),
     web_post_card_format(httpd_req_t *r), web_post_card_eject(httpd_req_t *r);
+
+// ---- web_things.c
+esp_err_t web_get_things(httpd_req_t *r), web_post_things(httpd_req_t *r), web_get_radio(httpd_req_t *r), web_post_radio_echo(httpd_req_t *r);
+
+// ---- web_updates.c
+esp_err_t web_get_updates(httpd_req_t *r), web_post_updates_check(httpd_req_t *r), web_post_updates_install(httpd_req_t *r), web_post_updates_server(httpd_req_t *r);
 
 // ---- web_jobs.c
 typedef enum { JOB_IDLE, JOB_RUNNING, JOB_DONE, JOB_FAILED } job_state_t;

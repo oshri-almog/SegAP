@@ -28,6 +28,9 @@ esp32/
     segap/        the public API (segap.h), start, config store, log, console, firmware update, board profiles
     segap_net/    uplinks, hotspot, routing and address translation, DNS, clock; repairs of ESP-Hosted from outside
     segap_radio/  version and update of the radio's firmware
+    segap_lane/   our own messages to the radio's firmware, and which firmware it has
+    segap_things/ sensors and switches around the device, one list for all services
+    segap_espnow/ ESP-NOW, as gateway or client
     segap_usb/    USB host: the HaLow boards' network (CDC-NCM) and console (CDC-ACM), USB Ethernet adapters
     segap_eth/    Ethernet: a PHY on the board, or a module on the header over SPI
     segap_usbport/ the main USB-C port: console, HaLow boards, or a network adapter for a computer or phone
@@ -37,6 +40,7 @@ esp32/
     segap_agent/  the management server: enrollment, connection, telemetry, requests
     segap_web/    the setup page and its API
     microlink/ wireguard_lwip/ usb/   third party, pinned; usb: our copy of espressif/usb 1.7.0 with patches
+  radio/          the radio's own firmware: additions to ESP-Hosted's slave, its build, the lane's and the file's layout (two headers)
   apps/segap/     the finished firmware
   apps/hwtest/    prints what a new board has: chip, radio, Wi-Fi, USB, memory
   apps/dev_*/     one component each, for work on it
@@ -241,7 +245,10 @@ firmware is good).
   online count. After 15 minutes without that it goes back, so a server that is away for 15 minutes undoes a good update too.
 - The server can hold a trial (`segapd.install` with `holdMin`): then only `segapd.confirm` ends it.
 - In any case a timer ends a trial by a restart 2 minutes after the later of 20 minutes and `holdMin`, when the task that should judge it hangs.
-- Releases on GitHub: tag `esp32-v<version>` with `SHA256SUMS` and `segap_<version>_<board>-rev1.bin` (chips before v3.0) or `-rev3.bin`.
+- Releases on GitHub: the firmware names their repository, the tags' beginning and the images' (`segap_config_t.release_repo`, `release_tag`, `release_asset`;
+  `apps/segap`: `oshri-almog/SegAP`, `esp32-v`, `segap`). A release is the tag `<release_tag><version>` with `SHA256SUMS` and
+  `<release_asset>_<version>_<board>-rev1.bin` (chips before v3.0) or `-rev3.bin`. Tags with anything but a version `1.2.3-4` behind the beginning are passed
+  over, and so are releases without an image for this board. Without these names nothing is offered from GitHub but the radio's file.
   `<board>` is the profile's id: the profile and the radio's pins are compiled in. From 0.2.1 on the image says so itself: 48 bytes at offset
   288, behind the application description, `SEGAP-BOARD:<id>-rev<n>` filled up with 0. A board refuses one for another board before it erases
   anything; images without these bytes are older and pass.
@@ -249,6 +256,21 @@ firmware is good).
   the running one answers, and only when the stored image is for the radio's own chip. The radio names its chip when it starts; ESP-Hosted
   would stop the board if it isn't the one it was built for, so `segap_radio` enters a C5, C61 or ESP32 as that one (wrap of
   `process_priv_communication`). A chip that can't be a radio on SDIO is a dead radio with a text, no restart.
+- From 0.4 on the file for the radio has a build number of ours beside ESP-Hosted's version, and comes over the page, a release or the server like the
+  device's own. From GitHub it is taken from the running version's own release, else from SegAP's releases, also in a project's firmware. It is written head last and given to the radio with the next start; there is no trial. The version text stays ESP-Hosted's: 0.3 compares it.
+- **By itself** (`esp32.update`): off, from GitHub, or from the management server, once a day. Never a version that came back, never during a trial or
+  in safe mode. First the device's firmware, then the radio's.
+- **Who may bring firmware:** somebody at the device's page, and releases on GitHub with their `SHA256SUMS`. An image that only the management server vouches
+  for needs a switch on the device's page. The setting "automatic from the server" alone doesn't count, because the server can write it.
+
+### The radio's own functions
+
+ESP-Hosted carries Wi-Fi only. Ours go over the same wires as frames of its Bluetooth type, which SegAP doesn't use: they have a queue of their own before Wi-Fi's
+data, and nothing of ESP-Hosted on the ESP32-P4 is patched (`segap_lane`, `radio/lane_wire.h`).
+
+- The radio announces the lane in its start message. Without that nothing is sent: other firmware would take our bytes for Bluetooth. Wi-Fi works all the same.
+- ESP-NOW runs in the radio; formats, keys, names and settings are the device's. Band and channel stay segap_net's business.
+- Sensors are added by a request, not in the configuration: so their keys never go to a server, and config sets and copies don't have them.
 
 ## 11. When something goes wrong
 
@@ -352,9 +374,9 @@ order; it closes the step NET when these and the default route have followed.
 ## 14. Start order and safe mode
 
 1. Main port to the console, USB controllers reset, boot guard, deadline timer. 2. Log, flash, storage, configuration, events, network
-stack. 3. `segap_net_start`. 4. `segap_usbport_start` (returns at once, its task waits 4 s). 5. `segap_usb_start`. 6.
-`segap_eth_start`. 7. `segap_ts_start`, `segap_agent_start`, `segap_web_start`, the console. 8. `segap_gps_start`. 9.
-`segap_store_start`.
+stack. 3. `segap_net_start`, `segap_lane_start`. 4. `segap_usbport_start` (returns at once, its task waits 4 s). 5. `segap_usb_start`. 6.
+`segap_eth_start`. 7. `segap_ts_start`, `segap_agent_start`, `segap_updates_start`, `segap_web_start`, the console. 8. `segap_gps_start`. 9.
+`segap_store_start`. 10. `segap_things_start`, `segap_espnow_start`.
 
 **Safe mode 1:** Wi-Fi uplink, hotspot, tailnet, agent, page, and that part which last carried the connection to the server: the main
 port and USB for a board there, one board on the hub, Ethernet, or an adapter. **Safe mode 2:** also without the hotspot, and with the
@@ -366,7 +388,7 @@ configuration before the last change (in RAM only). No part knows this rule; eac
 | hotspot, ports | 2: no hotspot. Ports: only the allowed one |
 | `segap_usb` | `"usb"` false: nothing starts. Else only the allowed board gets its network; no settings are written to any board |
 | `segap_usbport` | `"usbport"` false: the port stays the console |
-| `segap_eth`, `segap_gps`, `segap_store` | not started unless allowed |
+| `segap_eth`, `segap_gps`, `segap_store`, `segap_lane`, `segap_espnow` | not started unless allowed |
 | `segap_ts` | starts, without routes |
 | `segap_agent`, `segap_web` | as always; `safeMode` in telemetry and status |
 | config store | 2: `segap_cfg_previous()`; a change by server, page or console is stored and counts after safe mode. Whoever reads the document asks for `segap_cfg_get()` (what runs) or `segap_cfg_stored()` (what is shown and changed) |
@@ -409,5 +431,6 @@ start nothing until the configuration names them. Then each of them goes on tria
 | GPS receiver | `esp32.gps.mode` | 3 |
 | SD card | `esp32.storage.enabled` | 8 |
 | routes for the tailnet | `shareSubnet`, `shareBoard` | - |
+| ESP-NOW | `esp32.espnow.mode` | 1 to 6, with the lane |
 
 Below 40 KB of free memory for DMA Ethernet, the receiver, the main port's adapter and the SD card don't start, and say so.

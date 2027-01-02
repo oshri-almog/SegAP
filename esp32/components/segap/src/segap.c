@@ -97,15 +97,19 @@ static void start_all(void) {
     start("events", core_events_start);
     start("network stack", start_network_stack);
     start("network", segap_net_start);
+    start("radio link", segap_lane_start);
     start("main USB port", segap_usbport_start);
     start("USB", segap_usb_start);
     start("Ethernet", segap_eth_start);
     start("Tailscale", segap_ts_start);
     start("agent", segap_agent_start);
+    start("updates", segap_updates_start);
     start("web server", segap_web_start);
     if (!(ident.flags & SEGAP_FLAG_NO_CONSOLE)) start("console", segap_console_start);
     start("GPS", segap_gps_start);
     start("SD card", segap_store_start);
+    start("devices", segap_things_start);
+    start("ESP-NOW", segap_espnow_start);
     segap_starting(NULL);       // for a driver that forgot to say so: it stays suspected for a minute, not for good
     core_guard_step(NULL);
     core_supervisor_started();
@@ -212,7 +216,8 @@ static bool product_ok(const char *s) {
 esp_err_t segap_start(const segap_config_t *c) {
     static atomic_bool started;
     const segap_board_t *b = c ? segap_board_find(c->board ? c->board : CONFIG_SEGAP_BOARD) : NULL;
-    if (!b || !product_ok(c->product) || !sg_version_ok(c->version) || (c->hotspot_name && strlen(c->hotspot_name) > 32)) return ESP_ERR_INVALID_ARG;
+    if (!b || !product_ok(c->product) || !sg_version_ok(c->version) || (c->hotspot_name && strlen(c->hotspot_name) > 32) ||
+        !sg_release_ok(c->release_repo, c->release_tag, c->release_asset)) return ESP_ERR_INVALID_ARG;
     if (atomic_exchange(&started, true)) return ESP_ERR_INVALID_STATE;
     esp_err_t watched = core_supervisor_start(), port = core_main_port_start();
     board = b;
@@ -220,6 +225,9 @@ esp_err_t segap_start(const segap_config_t *c) {
     strlcpy(ident.version, c->version, sizeof ident.version);
     strlcpy(hotspot_name, c->hotspot_name ? c->hotspot_name : "", sizeof hotspot_name);
     ident.flags = c->flags;
+    strlcpy(ident.release_repo, c->release_repo ? c->release_repo : "", sizeof ident.release_repo);
+    strlcpy(ident.release_tag, c->release_tag ? c->release_tag : "", sizeof ident.release_tag);
+    strlcpy(ident.release_asset, c->release_asset ? c->release_asset : "", sizeof ident.release_asset);
     esp_err_t e = esp_read_mac(ident.mac, ESP_MAC_BASE);
     const uint8_t *m = ident.mac;
     snprintf(ident.mac_text, sizeof ident.mac_text, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);

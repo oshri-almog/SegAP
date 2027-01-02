@@ -43,7 +43,7 @@ and accepted as ISO strings or epoch ms in queries. The zod schemas in `server/s
   | 500 | `internal` | a server fault (in its log) |
   | 502 | `device_error` | the phone (or a unit through it) answered with an error; `details` carries the phone's `agentCode` |
   | 502 | `node_signature` | a signed call's answer is not signed by the unit (or the signature does not check out), or the unit refused the signature (a relay that changes the request) |
-  | 502 | `release_unavailable` | importing a HaLowRouter release: GitHub refused or failed, the release has no SHA256SUMS.txt, or an asset's SHA-256 is not the one it names (nothing is imported then) |
+  | 502 | `release_unavailable` | importing a release of HaLowRouter or SegAP: GitHub refused or failed, the release has no list of SHA-256 sums, or an asset's SHA-256 is not the one it names (nothing is imported then) |
   | 502 | `tailscale_api` | the Tailscale API refused or failed; `details: { status, requestId }` (`status` null: no usable answer, e.g. a timeout). A Tailscale 401 or 403 is never passed on as 401 or 403 |
   | 503 | `query_too_large` | an analysis ran out of time: narrow the time window or use larger cells |
   | 503 | `tailscale_unavailable` | no Tailscale control on this server, `tshelper` not answering, or the tailscale container not answering (the message says which and what to do) |
@@ -212,6 +212,24 @@ for what only looks.
 | POST `/devices/:id/storage/eject`, `.../mount` | A | → `{}` |
 | POST `/devices/:id/storage/format` | A | `{ confirm: "format" }` → `{}` |
 | GET `/devices/:id/track` | V | query `from?`, `to?` (default the last day, at most 31 days) → `{ points: [{ t, lat, lon, accM }] }`, at most about 2000. Every kind of device |
+
+From SegAP 0.4 (`routes/updates.ts`; caps `updates` and `things`, in `DeviceSummary.board` as `updates`, `things`, `espnow`). What the device refuses
+because of a setting of its own, or because it is busy, is a 409 `conflict` with its words. Its last reports (`telemetry.router.update`, `.things`)
+say the most important of it to everybody who sees the device. Types: `shared/src/updates.ts`.
+
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/devices/:id/updates` | O | → `UpdatesState`: `running`, `radio` (its chip, firmware build, `wanted`, `needed`), `now` (what it looks for or loads), `auto`, `github` (its `versions`), `server` (what this server offers it; `allowed`: the switch on its own page), `last`, `givenUp` |
+| POST `/devices/:id/updates/check` | O | `{ source: "github"\|"server" }` → `{}`; GET says what it found |
+| POST `/devices/:id/updates/install` | A | `{ source, what: "device"\|"radio", version? }` → `{}`: it has begun; the device restarts at the end. `version`: one of GitHub's, also an older one; without it the newest. From this server only while "Firmware from the management server" is on at the device's own page: else 409 |
+| GET `/devices/:id/things` | O | → `{ services, devices, more }`: its sensors and switches with their last values |
+| POST `/devices/:id/things/pair` | O | `{ via: "espnow", seconds: 0-120 }` → `{}`: unknown devices appear for that long; 0 ends it |
+| POST `/devices/:id/things/add` | O | `{ id, name, format?, fields? }` → `{}` |
+| POST `/devices/:id/things/set` | O | `{ id, name?, format?, fields?, send?, everyMin? }` → `{}`. `send: true` (it may be switched from here): 403, only at the device's own page |
+| POST `/devices/:id/things/send` | O | `{ id, name, value }` → `{}` once it has arrived (up to 5 s). Only to devices with `send`: else 409 |
+| POST `/devices/:id/things/forget` | A | `{ id }` → `{}` |
+
+No request carries or shows a sensor's key.
 
 Its configuration goes through the same routes as any device's. The passwords of Wi-Fi networks it joins and of its boards' HaLow
 it keeps to itself: also `secrets=1` shows the mask for them.
@@ -631,6 +649,36 @@ createdAt, user, inUse }`.
   verify note. The blob is dropped afterwards, whatever the unit answered.
 - **Audit**: `firmware.image.upload` / `import` / `download` / `update` / `delete`, `node.fwup-image` (with the image's id
   and SHA-256), failures included.
+
+### Firmware for ESP32 devices
+SegAP for the ESP32-P4 and for its radios (C5, C6), kept here and offered to the devices from 0.4 on (`services/updates.ts`; types:
+`shared/src/updates.ts`). In the database (`segap_images`, migration 024, at most 8 MiB each, one per SHA-256).
+
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/segap-images` | V | → `{ images: [SegapImage], settings, boards, waiting }`. `boards`: of this server's devices, as far as they have said it. `waiting`: devices that get the default (below) at their next connection |
+| POST `/segap-images` | A | the file as the body (`application/octet-stream`); query `filename`, `notes?`, `test?: 0\|1` → `{ image }`. 400 `invalid`: not such a file, damaged, or it doesn't say what it is for; 409: stored already |
+| GET `/segap-images/releases` | A | → `{ releases: [{ version, name, test, published, url, boards, radios }] }`: SegAP's releases for the ESP32 on GitHub (tag `esp32-v<version>`) |
+| POST `/segap-images/import` | A | `{ version, boards: ["osptek-p4c5-rev1", …] }` → `{ images, skipped: [{ file, reason }] }`: the firmware for these boards and the release's files for radios, each checked against its `SHA256SUMS`. A wrong SHA-256 ends it (502 `release_unavailable`); what was stored before stays |
+| PATCH `/segap-images/:id` | A | `{ notes?, test? }` → `{ image }` |
+| DELETE `/segap-images/:id` | A | → `{}` |
+| PUT `/segap-updates` | A | `{ offer: "newest"\|"release"\|"fixed", version, timezone, defaults: { auto, hour, test } \| null }` → `{ settings }` |
+| POST `/segap-updates/default` | A | → `{ written, waiting, failed: [{ name, reason }] }`: the default into the configuration of every ESP32 device that has none |
+
+- **What a file is for** it says itself (shared `inspectSegapFile`): a board's firmware by the text `SEGAP-BOARD:<id>-rev<n>` in it (or, without it, its
+  release's file name), with its project and version; a radio's file by its head (`esp32/radio/radio_image.h`: chip, build, SHA-256). Board and chip
+  revision must agree. A device is offered only files of its own board with revision, its project, and its radio's chip.
+- **Which version**: `fixed`: that one; `release`: the newest that is no test version; `newest`: the newest that the device takes by itself (test versions
+  only where `esp32.update.test` is on), or a newer test version when there is no such one, for an install by hand. Of a radio's files the highest build. By
+  itself a device installs only what is newer than its own.
+- A change of files or settings reaches connected devices at once (`updates.offer`), the others after their next `welcome`.
+- **The device's permission**: firmware that only this server vouches for is taken, by itself or from here, only while "Firmware from the management server"
+  (or "Remote access for tests") is on at the device's own page. No request here can switch that on, and `esp32.update.auto: "server"` alone doesn't either.
+- **The default for automatic updates** is written into `esp32.update` of a device that enrolls and has none (or, enrolled with 0.3, at its first connection
+  with 0.4), as a revision of its own. From then on it is the device's setting: a later change of the default changes no device.
+- `timezone`: the hour of automatic updates is meant in it (default: this server's own).
+- **Audit**: `segap.image.upload` / `import` / `update` / `delete`, `segap.updates.settings`, `device.update.install` (asked for here), `device.update.server`
+  (a file of this server went to a device; `automatic`: it came for it by itself), `device.update.default`, `device.things.*`.
 
 ## HaLow meshes and units in config sets
 Global config → HaLow (CONFIG-SETS.md sections 1.5, 2 and 5). Types: `server/shared/src/meshes.ts` (bodies and answers),

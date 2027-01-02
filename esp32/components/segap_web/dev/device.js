@@ -26,9 +26,17 @@ function start(scenario) {
   c.staticLeases = [{ mac: "0E:5E:A1:00:01:01", groupId: "g1", ip: "10.192.8.20", label: "Printer" }];
   if (scenario === "c5") { Object.assign(c, { bands: ["5g"], channel5: 36 }); Object.assign(c.profiles[0], { bands: ["5g"], channel5: 36 }); c.esp32.uplinks.push("eth", "usbeth", "usbport"); Object.assign(c.esp32, { country: "DE", eth: { module: "w5500" }, usbPort: { use: "network" } }); }
   if (scenario === "many") { c.esp32.usbPort.use = "network"; c.groups[2].on = ["usbport"]; }
+  if (scenario === "mesh") c.esp32.espnow = { mode: "gateway" };
+  if (scenario === "many") c.esp32.espnow = { mode: "client", fields: ["online", "project.level"] };
   c.blockedMacs = ["0E:5E:A1:00:09:01"];
   return c;
 }
+// Sensors around it, and one that nobody has added yet
+const value = (name, v, unit = "") => ({ name, value: v, unit }), thing = (n, name, more) => ({ id: "n:0e5ea10000" + n, via: "espnow", name, listed: !!name, format: "segap", fields: "", secure: true, key: true, send: false, everyMin: 10, silent: false, why: null, rssi: -61, battery: null, heard: 120, lost: 1, values: [], raw: "", ageS: 12, ...more });
+const sensors = () => [thing(51, "Garden", { battery: 87, values: [value("temp", 21.5, "\u00b0C"), value("hum", 48, "%")] }), thing(52, "Pump", { send: true, rssi: -70, everyMin: 5, values: [value("on", false), value("power", 0, "W")] }),
+  thing(53, "<b>Gate</b>", { format: "json", secure: false, key: false, everyMin: 60, silent: true, rssi: -84, ageS: 9000, values: [value("open", true)], raw: "7b226f70656e223a747275657d" }), thing(54, "", { format: "raw", secure: false, key: false, everyMin: 0, rssi: -49, ageS: 3, heard: 7, lost: 0, raw: "3333ab4100002442d20f" })];
+const NEWEST = "0.4.1-1", RELEASES = "https://github.com/oshri-almog/SegAP/releases", LOADS = 6000;      // LOADS: ms that a download takes
+const above = (a, b) => { const n = x => x.split(/[.-]/).reduce((s, y) => s * 1000 + Number(y), 0); return n(a) > n(b); };
 const onOf = g => Array.isArray(g.on) ? g.on : ["radio0"];
 
 // kept: what save() gave before, to go on from there
@@ -36,7 +44,8 @@ function make(scenario = "mesh", kept) {
   const fresh = scenario === "new" || scenario === "away", rich = ["mesh", "many", "c5"].includes(scenario);
   let password = fresh ? null : "password1", session = null, config = start(scenario), n = 1, before = null, trialEnd = 0, stepsEnd = 0, enrolled = rich || scenario === "ready", wrong = 0, stopped = false, pinned = null,
     remote = true, crashed = scenario === "trouble", firmware = scenario === "trouble", card = "READY", refused = scenario === "locked" ? SERIAL(2) : "", failed = scenario === "trouble" ? "the board refused the channel" : "", files = [["2027-01-01.log", 81234], ["2026-12-31.log", 912345]],
-    started = Date.now() - 4e6, safe = scenario === "trouble", cut = null, back = null;       // cut: an uplink that lost its internet; back: { name, at } once it has it again
+    started = Date.now() - 4e6, safe = scenario === "trouble", cut = null, back = null,
+    version = "0.4.0-1", build = scenario === "trouble" ? 0 : 1, things = rich ? sensors() : [], pairEnd = 0, clientKey = false, serverAllowed = false, job = null, looked = rich ? { github: Date.now() - 36e5, server: Date.now() - 36e5 } : {}, last = null;       // job: an update under way. cut: an uplink that lost its internet; back: { name, at } once it has it again
   const times = {}, puts = [], rev = () => String(n).padStart(64, "0");
   const since = (k, ms) => !times[k] ? "idle" : Date.now() - times[k] < ms ? "running" : "done";
   const twice = (k, ms, answer) => { const s = since(k, ms); if (s === "done") { times[k] = 0; return { body: answer }; } if (s === "idle") times[k] = Date.now(); return { status: 202, body: { state: "running" } }; };
@@ -63,21 +72,45 @@ function make(scenario = "mesh", kept) {
   const segments = () => config.groups.filter(g => g.enabled !== false).flatMap(g => onOf(g).map((on, i) => { const l = config.usbLinks.find(x => x.id === on.split(":")[1]);
     return { on, net: g.id, ssid: (g.ssid || config.ssid) + (on.startsWith("halow") ? "-HaLow" : ""), up: !(stopped && !on.startsWith("halow")), channel: on === "radio0" ? config.channel || 6 : on.startsWith("wifi:") && l ? channel(l) : 0, band: on === "radio0" || on.startsWith("wifi:") ? "2g" : null,
       ip: i ? "10.192.15." + (256 - 64 * i + 1) : g.gateway, prefix: i ? 26 : 24, clients: i ? 1 : 2, problem: null }; }));
+  const now = () => config.esp32.espnow || {}, mode = () => now().mode || "off";
+  const fw = () => ({ possible: true, running: build, stored: build, wanted: 1, needed: build < 1, problem: null, lane: build ? "UP" : "OLD" });
+  const espnow = () => ({ via: "espnow", title: "ESP-NOW", mode: mode(), state: mode() === "off" ? "off" : safe ? "paused" : build ? "running" : "radio_old", why: null, pairingS: Math.max(0, Math.ceil((pairEnd - Date.now()) / 1000)), mac: "0e:5e:a1:00:00:01", channel: config.channel || 6, formats: ["raw", "json", "segap"],
+    heard: mode() === "gateway" ? 1200 : 0, lost: 2, sent: mode() === "off" ? 0 : 4, failed: 0, clientKey });
+  const listThings = () => ({ services: [espnow()], more: false, devices: things.filter(d => d.listed || mode() === "gateway" && (now().accept === "all" || pairEnd > Date.now())).map(({ ageS, ...d }) => ({ ...d, lastS: ageS, values: d.values.map(({ at, ...v }) => ({ ...v, ageS: at ? Math.floor((Date.now() - at) / 1000) : ageS })) })) });
+  // Where the update is; ends it when its time has come
+  const progress = () => {
+    const none = { state: "NONE", what: "device", source: "github", automatic: false, version: "", build: 0, done: 0, size: 0, message: "" }, t = job && Date.now() - job.at;
+    if (!job) return none;
+    if (job.check) { if (t < 1500) return { ...none, state: "CHECKING", source: job.source }; looked[job.source] = Date.now(); job = null; return none; }
+    const size = job.what === "radio" ? 1100000 : 2400000;
+    if (t < LOADS + 2000) return { ...none, state: t < LOADS ? "LOADING" : "READY", what: job.what, source: job.source, version: job.version, build: job.what === "radio" ? 1 : 0, done: Math.min(size, Math.floor(size * t / LOADS)), size };
+    last = { at: Date.now(), ok: true, automatic: false, what: job.what, source: job.source, from: job.what === "radio" ? String(build) : version, to: job.what === "radio" ? "1" : job.version, message: "" };
+    if (job.what === "radio") build = 1; else { version = job.version; firmware = true; }
+    started = Date.now(); job = null;
+    return none;
+  };
+  const updates = () => {
+    const now = progress(), u = config.esp32.update || {}, auto = u.auto || "off", newer = above(NEWEST, version), blocked = auto === "server" && !serverAllowed && !remote ? "\"Firmware from the management server\" is off on this device's page" : null;
+    return { running: { version, board: "firebeetle2-rev1", trial: firmware }, radio: { chip: scenario === "c5" ? "esp32c5" : "esp32c6", version: "2.13.1", ...fw() }, now, auto: { mode: auto, hour: u.hour ?? 4, test: !!u.test, zone: enrolled ? "server" : "utc", utcOffsetMin: enrolled ? 60 : 0, nextAt: auto === "off" || blocked ? null : Date.now() + 4e7, blocked },
+      github: { possible: true, checkedAt: looked.github || null, error: null, newer: looked.github && newer ? NEWEST : null, versions: looked.github ? [NEWEST, "0.4.0-1", "0.3.0-1"].map((v, i) => ({ version: v, name: "SegAP for ESP32-P4 " + v, test: true, published: ["2027-01-10T10:00:00Z", "2027-01-03T10:00:00Z", "2027-01-01T10:00:00Z"][i], url: RELEASES, newer: above(v, version), givenUp: false })) : [] },
+      server: { possible: enrolled, allowed: serverAllowed || remote, checkedAt: looked.server || null, error: null, device: looked.server && enrolled ? { version: NEWEST, test: false, size: 2400000, notes: "", newer } : null, radio: looked.server && enrolled ? { build: 1, version: "2.13.1", size: 1100000 } : null }, last, givenUp: [] };
+  };
   const state = () => {
     const bs = boards(), names = (config.esp32.uplinks || []).flatMap(u => u === "usb" ? config.usbLinks.filter(up).map(l => "usb:" + l.id) : [u]).filter(u => u !== "eth"), fine = u => scenario !== "offline" && u !== cut && (u === "wifi" ? !!config.esp32.wifi?.length && scenario !== "trouble" : !refused), wait = u => back?.name === u ? Math.max(0, Math.ceil((back.at - Date.now()) / 1000)) : 0, good = u => fine(u) && !wait(u);
     const current = pinned && pinned !== cut && pinned || names.find(good) || names.find(fine) || null, trialS = left(), used = config.esp32 || {};
-    return { product: "segap-p4", version: "0.3.0-1", model: "DFRobot FireBeetle 2 ESP32-P4", name: "segap-p4-0001", uptimeS: Math.floor((Date.now() - started) / 1000), timeMs: current ? Date.now() : null, online: !!current, uplink: current, safeMode: safe ? 1 : 0, lastStart: "restart", remote,
+    return { product: "segap-p4", version, model: "DFRobot FireBeetle 2 ESP32-P4", name: "segap-p4-0001", uptimeS: Math.floor((Date.now() - started) / 1000), timeMs: current ? Date.now() : null, online: !!current, uplink: current, safeMode: safe ? 1 : 0, lastStart: "restart", remote,
       uplinks: names.map((name, i) => { const ok = fine(name), id = name.slice(4); return { name, label: name === "wifi" ? "Wi-Fi" : config.usbLinks.find(l => l.id === id)?.name || name, state: name === current ? "ACTIVE" : ok ? "STANDBY" : "FAILED", up: ok, internet: ok || null, current: name === current, pinned: name === pinned,
         ip: ok ? "192.168.17" + i + ".2" : null, gateway: null, metric: 10 * (i + 1), rttMs: ok ? 21 + i * 9 : 0, sinceS: 840, backInS: name === current ? 0 : wait(name), rx: 1234567, tx: 234567, problem: ok ? null : name === cut ? "No answer from the internet" : name === "wifi" ? config.esp32.wifi?.length ? "Wrong password for Office" : null : "No answer from the board", ...(name === "wifi" ? { ssid: config.esp32.wifi?.[0]?.ssid || "", rssi: -58 } : {}) }; }),
       hotspot: { state: stopped ? "STOPPED" : "RUNNING", reason: stopped ? "Stopped by hand" : null, ssid: config.ssid, channel: config.channel || 6, ip: config.groups[0].gateway, clients: stopped ? [] : clients() },
-      radio: { state: "UP", ...(scenario === "c5" ? { chip: "ESP32-C5", bands: ["2g", "5g"], nets: 8 } : { chip: "ESP32-C6", bands: ["2g"], nets: 1 }), version: "2.13.1" }, segments: segments(), ports: ["eth", "usbeth", "usbport"].filter(p => config.groups.some(g => onOf(g).includes(p)) || used.uplinks?.includes(p) && (p !== "eth" || used.eth?.module)).map(name => ({ name, model: name === "eth" ? "W5500" : "RTL8153", present: true, up: true, role: used.uplinks?.includes(name) ? "WAN" : "LAN", mbit: 100, ip: "192.168.50.7", problem: null })),
+      radio: { state: "UP", ...(scenario === "c5" ? { chip: "ESP32-C5", bands: ["2g", "5g"], nets: 8 } : { chip: "ESP32-C6", bands: ["2g"], nets: 1 }), version: "2.13.1", fw: fw() }, things: { espnow: { mode: mode(), state: espnow().state, why: null }, devices: things.filter(d => d.listed).length, silent: things.filter(d => d.silent).length },
+      updates: (({ auto, github, radio }) => ({ auto: auto.mode, newer: github.newer, from: "github", radioNeeded: radio.needed, blocked: auto.blocked, last }))(updates()), segments: segments(), ports: ["eth", "usbeth", "usbport"].filter(p => config.groups.some(g => onOf(g).includes(p)) || used.uplinks?.includes(p) && (p !== "eth" || used.eth?.module)).map(name => ({ name, model: name === "eth" ? "W5500" : "RTL8153", present: true, up: true, role: used.uplinks?.includes(name) ? "WAN" : "LAN", mbit: 100, ip: "192.168.50.7", problem: null })),
       usbPort: { state: { boards: "BOARDS", network: "WAITING" }[used.usbPort?.use] || "CONSOLE", why: null }, ethernet: used.eth?.module ? { state: "RUNNING", model: "W5500", why: null } : { state: "OFF", model: null, why: null }, boards: bs,
       tailscale: enrolled ? { state: "Running", ip: "100.64.0.7", name: "segap-p4-0001.example.ts.net", hostname: "segap-p4-0001", error: null } : { state: "NoState", ip: null, name: "", hostname: "", error: null },
       server: enrolled ? { state: "CONNECTED", message: "", name: "Test server", url: "https://server.example.ts.net", enrolled } : { state: "OFF", message: "", name: "", url: "", enrolled },
-      notOn: [(used.usbPort?.use || "console") === "console" && "usbPort", !used.eth?.module && "eth", (used.gps?.mode || "off") === "off" && "gps", !used.storage?.enabled && "storage"].filter(Boolean),
+      notOn: [(used.usbPort?.use || "console") === "console" && "usbPort", !used.eth?.module && "eth", (used.gps?.mode || "off") === "off" && "gps", !used.storage?.enabled && "storage", build && mode() === "off" && "espnow"].filter(Boolean),
       location: rich ? { lat: 52.5163, lon: 13.3777, accM: 6, ageS: 2, source: "board", serial: SERIAL(4) } : null, gps: { state: used.gps?.mode && used.gps.mode !== "off" ? "looking" : "off" },
       card: used.storage?.enabled ? { state: card, name: "SEGAP", totalMB: 29810, freeMB: 28904, error: null } : { state: "OFF", name: "", totalMB: 0, freeMB: 0, error: null },
-      config: { rev: rev(), trialS, trialBy: trialS ? "page" : null, steps: before && Date.now() < stepsEnd ? ["NET", "BOARDS"] : [] }, update: { state: "NONE", version: "", done: 0, size: 0, message: "", trial: firmware },
+      config: { rev: rev(), trialS, trialBy: trialS ? "page" : null, steps: before && Date.now() < stepsEnd ? ["NET", "BOARDS", JSON.stringify(before.esp32.espnow) !== JSON.stringify(config.esp32.espnow) && "RADIO"].filter(Boolean) : [] }, update: { what: "device", build: 0, state: "NONE", version: "", done: 0, size: 0, message: "", trial: firmware },
       crash: crashed ? { task: "sg_usb", version: "0.2.1-901", elfSha: "0123456789abcdef", pc: "0x4ff01234", reason: "assert failed: x (RA 0x4ff05678)", size: 41000 } : null, memory: { internalFree: 133000, internalMin: 101000, psramFree: 27500000 },
       warnings: scenario === "trouble" ? ["The hotspot's addresses 10.192.8.0/24 are also used by the Wi-Fi network Office. Change the hotspot's addresses."] : [] };
   };
@@ -110,6 +143,7 @@ function make(scenario = "mesh", kept) {
     const out = [], seen = {};
     for (const g of c.groups.filter(x => x.enabled !== false)) for (const on of onOf(g)) { if (seen[on]) out.push(`${seen[on]} and ${g.name} are both on ${on}: one radio or port carries one network`); seen[on] = g.name; if ((c.esp32?.uplinks || []).includes(on)) out.push(`${g.name}: ${on} is an uplink: take it out of the uplinks first`); }
     for (const g of c.groups) if (!g.name) out.push(`${g.id}: Name is empty`); else if ((g.password || "").length < 8) out.push(g.name + ": Password must be at least 8 characters");
+    if ((c.esp32?.espnow?.mode || "off") !== "off" && (c.bands || []).includes("5g") && c.groups.some(g => g.enabled !== false && onOf(g).includes("radio0"))) out.push("ESP-NOW needs 2.4 GHz: choose 2.4 GHz for the hotspot, or switch ESP-NOW off");
     if (c.esp32?.uplinks && !c.esp32.uplinks.length) out.push("Uplinks: name at least one");
     return out;
   };
@@ -162,6 +196,24 @@ function make(scenario = "mesh", kept) {
       case "GET card/files": return { body: { files: (q.dir === "logs" ? files : q.dir === "track" ? [["2027-01-01.csv", 4321]] : []).map(([name, size]) => ({ name, size, time: 1798761600 })), more: false } };
       case "GET card/file": return { text: "a pretended file" };
       case "POST card/delete": files = files.filter(f => "logs/" + f[0] !== b.path); return { body: {} };
+      case "GET things": return { body: listThings() };
+      case "POST things/pair": pairEnd = Date.now() + b.seconds * 1000; return { body: {} };
+      case "POST things/add": { const d = things.find(x => x.id === b.id), more = { name: b.name, listed: true, format: b.format || "raw", fields: b.fields || "" }; if (d) Object.assign(d, more); else things.push({ ...thing(0, b.name), ...more, id: b.id, key: false, secure: false, heard: 0, lost: 0, rssi: 0, ageS: null }); return { body: {} }; }
+      case "POST things/key": if (b.key && !/^[0-9a-f]{32}$/i.test(b.key)) return fail(400, "invalid", "A key has 32 hex digits"); if (b.id === "client") clientKey = !!b.key; else things.find(x => x.id === b.id).key = !!b.key; return { body: {} };
+      case "POST things/set": case "POST things/send": case "POST things/forget": {
+        const { id, ...rest } = b, d = things.find(x => x.id === id);
+        if (!d) return fail(503, "unavailable", "There is no such device");
+        if (what.endsWith("set")) Object.assign(d, rest);
+        else if (what.endsWith("forget")) things = things.filter(x => x !== d);
+        else if (d.format !== "segap") return fail(503, "unavailable", "Only devices with the format segap can be switched");
+        else { let v = d.values.find(x => x.name === b.name); if (!v) d.values.push(v = value(b.name)); Object.assign(v, { value: b.value, at: Date.now() }); }
+        return { body: {} };
+      }
+      case "GET radio": return { body: { ...state().radio, lane: { state: fw().lane, version: 1, starts: 1, sent: 420, received: 1630, lostOut: 0, lostIn: 0, echoUs: 900 }, memory: build ? { free: 92000, lowest: 71000, block: 43000 } : null, channel: build ? 6 : null, uptimeS: build ? 3900 : null } };
+      case "POST radio/echo": return build ? { body: { sent: 100, received: 100, damaged: 0, minUs: 610, avgUs: 890, maxUs: 2400 } } : fail(503, "unavailable", "The radio needs new firmware");
+      case "GET updates": return { body: updates() };
+      case "POST updates/check": case "POST updates/install": progress(); if (job) return fail(409, "busy", "Something else is under way. Try again in a moment."); job = { at: Date.now(), source: b.source, check: what.endsWith("check"), what: b.what, version: b.what === "radio" ? "2.13.1" : b.version || NEWEST }; return { status: 202, body: {} };
+      case "POST updates/server": serverAllowed = !!b.on; return { body: {} };
       case "POST ping": times.ping = Date.now(); times.target = b.target; return { status: 202, body: { state: "running", target: b.target } };
       case "GET ping": return { body: { state: since("ping", 1000), target: times.target, sent: 4, received: String(times.target).startsWith("0") ? 0 : 4, avgMs: 23.4 } };
       case "GET diagnostics": return { body: { memory: { internal: mem(90112, 71000, 31744), dma: mem(54000, 41000, 31744), extra: mem(27500000, 27100000, 26000000) }, sockets: { used: 14, most: 48 }, lastStart: "restart", radioFirmware: "2.13.1", stacks: ["segap", "sg_net", "sg_usb", "sg_web", "httpd"].map((task, i) => ({ task, neverUsed: 5000 - i * 830 })) } };
@@ -171,16 +223,16 @@ function make(scenario = "mesh", kept) {
       case "GET crash": return { text: "a pretended dump" };
       case "POST crash/erase": crashed = false; return { body: {} };
       case "POST remote": remote = !!b.on; return { body: {} };
-      case "POST firmware": return { body: { version: "0.3.0-2", restarting: true } };
+      case "POST firmware": return { body: { what: "device", version: "0.4.0-2", restarting: true } };
       case "POST firmware/keep": firmware = false; return { body: {} };
       case "POST restart": started = Date.now(); return { body: {} };
       case "POST reset": case "POST ethernet/look": case "POST gps/look": case "POST card/format": case "POST board/clear": case "POST board/restart": return { body: {} };
     }
     return fail(404, "unavailable", "There is no such call");
   }
-  const save = () => ({ password, session, config, n, before, trialEnd, stepsEnd, enrolled, wrong, stopped, pinned, remote, crashed, firmware, card, refused, failed, files, started, safe, cut, back, times, boardConfig });
+  const save = () => ({ password, session, config, n, before, trialEnd, stepsEnd, enrolled, wrong, stopped, pinned, remote, crashed, firmware, card, refused, failed, files, started, safe, cut, back, version, build, things, pairEnd, clientKey, serverAllowed, job, looked, last, times, boardConfig });
   if (kept) {
-    ({ password, session, config, n, before, trialEnd, stepsEnd, enrolled, wrong, stopped, pinned, remote, crashed, firmware, card, refused, failed, files, started, safe, cut, back } = kept);
+    ({ password, session, config, n, before, trialEnd, stepsEnd, enrolled, wrong, stopped, pinned, remote, crashed, firmware, card, refused, failed, files, started, safe, cut, back, version, build, things, pairEnd, clientKey, serverAllowed, job, looked, last } = kept);
     Object.assign(times, kept.times); Object.assign(boardConfig, kept.boardConfig);
   }
   // Takes the internet from an uplink, or gives it back (null): then it takes over again after the time in the settings

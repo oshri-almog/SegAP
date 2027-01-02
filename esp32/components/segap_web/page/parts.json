@@ -1,5 +1,5 @@
 {
   "style": ["style.css", "map.css"],
-  "script": ["core.js", "doc.js", "qr.js", "map.js", "pages/status.js", "pages/map.js", "pages/networks.js", "pages/hotspot.js", "pages/usb.js", "pages/board.js", "pages/ethernet.js",
-    "pages/uplinks.js", "pages/fixed.js", "pages/location.js", "pages/tailscale.js", "pages/system.js", "pages/card.js", "pages/logs.js", "main.js"]
+  "script": ["core.js", "doc.js", "qr.js", "map.js", "updates.js", "pages/status.js", "pages/map.js", "pages/networks.js", "pages/hotspot.js", "pages/usb.js", "pages/board.js", "pages/ethernet.js",
+    "pages/uplinks.js", "pages/things.js", "pages/fixed.js", "pages/location.js", "pages/tailscale.js", "pages/system.js", "pages/card.js", "pages/logs.js", "main.js"]
 }

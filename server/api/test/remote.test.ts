@@ -126,7 +126,7 @@ describe("remote access", () => {
       ['rc32 0E5EA100DD60 config set {"halow":{"psk":"abc"}}', "rc32 …"], ["rc32 0E5EA100DD60 config export", "rc32 …"], ["rc32 0E5EA100DD60 mgmt pair x", "rc32 …"],
       ["Tr0ub4dor&3", "…"], ['log "level" usb none', "log …"], ["log 20 hunter2", "log …"],
       ["log 50 usb", "log 50 usb"], ["log  level usb debug", "log level usb debug"], ["crash hang-agent", "crash hang-agent"], ["rc32 0E5EA100DD60 halow base scan", "rc32 0E5EA100DD60 halow base scan"],
-      ["rc32 0E5EA100DD60 mesh key=abc", "rc32 0E5EA100DD60 mesh key…"], ["safe off", "safe off"], ["restart", "restart"],
+      ["rc32 0E5EA100DD60 mesh key=abc", "rc32 0E5EA100DD60 mesh key…"], ["safe off", "safe off"], ["restart", "restart"], ["radio echo 50 100", "radio echo 50 100"], ["update install server", "update install server"], ["things", "things"], ["things key abcd", "things …"],
     ]) expect(auditedLine(line!)).toBe(shown);
     expect((await call("POST", `${id}/console`, { line: "a\nb" })).status).toBe(400);
     refuse = { code: "forbidden", message: "Only at the board itself" };

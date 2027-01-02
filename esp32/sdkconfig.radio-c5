@@ -1,0 +1,25 @@
+# Boards whose radio is an ESP32-C5 on SDIO (ESP-Hosted)
+CONFIG_SLAVE_IDF_TARGET_ESP32C5=y
+CONFIG_ESP_HOSTED_CP_TARGET_ESP32C5=y
+CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE=y
+CONFIG_ESP_HOSTED_SDIO_4_BIT_BUS=y
+CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=40000
+CONFIG_ESP_HOSTED_SDIO_OPTIMIZATION_RX_STREAMING_MODE=y
+CONFIG_ESP_HOSTED_SDIO_RX_DOUBLE_BUFFERING=n
+# ESP-Hosted's three fixed blocks of buffers (sent frames, received frames, the receiving stream) in PSRAM: 69 + 47 + 30 KB, which it
+# would else take from the internal memory for DMA. SDMMC's DMA reaches PSRAM if buffers begin and end on a cache line; with
+# ESP-Hosted 2.13.x (blocks of 1536 bytes) and 64-byte lines (sdkconfig.p4) they do. Issues 219 and 252 were 1600-byte blocks
+# with 128-byte lines.
+CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y
+# The most frames that wait for the radio; more are dropped (segap_net/src/hosted_fix.c). 40 are about 50 ms at 10 Mbit/s.
+CONFIG_ESP_HOSTED_SDIO_TX_Q_SIZE=40
+# When the radio's queue is 80 % full, ESP-Hosted would drop everything towards the Wi-Fi uplink, whoever filled the queue: a
+# download by a hotspot device then loses its own acknowledgements. hosted_fix.c chooses better.
+CONFIG_ESP_HOSTED_HOST_TO_ESP_WIFI_DATA_THROTTLE=n
+# A dead radio must not restart a board that is reached over USB or Ethernet: segap_net decides
+CONFIG_ESP_HOSTED_TRANSPORT_RESTART_ON_FAILURE=n
+# Its commands for a console that SegAP doesn't have
+CONFIG_ESP_HOSTED_CLI_ENABLED=n
+# The radio's own buffers stay as without PSRAM (it has none); those for sending are set in segap_net/src/wifi.c
+CONFIG_WIFI_RMT_STATIC_RX_BUFFER_NUM=10
+CONFIG_WIFI_RMT_RX_BA_WIN=6

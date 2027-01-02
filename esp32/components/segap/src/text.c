@@ -164,3 +164,15 @@ bool sg_version_ok(const char *s) {
     }
     return true;
 }
+
+static bool word_ok(const char *s, size_t max, int slashes) {
+    size_t n = s ? strlen(s) : 0;
+    if (n < 1 || n > max || strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/") != n) return false;
+    for (const char *p = s; *p; p++) slashes -= *p == '/';
+    return !slashes && s[0] != '/' && s[n - 1] != '/';
+}
+
+bool sg_release_ok(const char *repo, const char *tag, const char *asset) {
+    if (!repo && !tag && !asset) return true;
+    return word_ok(repo, 47, 1) && word_ok(tag, 15, 0) && word_ok(asset, 23, 0);       // segap_ident_t has the room
+}

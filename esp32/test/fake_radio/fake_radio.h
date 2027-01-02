@@ -25,6 +25,11 @@ int xTaskGetSchedulerState(void);
 #define MALLOC_CAP_8BIT 0
 static inline void *heap_caps_malloc(size_t n, int caps) { (void)caps; return malloc(n); }
 
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define taskENTER_CRITICAL(m) ((void)++*(m))
+#define taskEXIT_CRITICAL(m) ((void)--*(m))
+
 #define ESP_PARTITION_TYPE_DATA 1
 typedef struct { uint32_t size; } esp_partition_t;
 const esp_partition_t *esp_partition_find_first(int type, int subtype, const char *name);

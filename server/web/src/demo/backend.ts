@@ -41,6 +41,7 @@ import {
 } from "@segap/shared";
 import { bestAp, coverage, recommendations, track } from "./geo";
 import { answerLoginRequest, esp32Api } from "./esp32Api";
+import { segapImagesApi, updatesApi } from "./updates";
 import { allProblems, readPhoneConfig } from "../lib/phoneConfig";
 import { DemoJobs } from "./jobs";
 import { DemoAddressing } from "./addressing";
@@ -206,6 +207,9 @@ export class DemoBackend {
           return this.jobs.handle(m, seg, u.searchParams, b);
         case "firmware-images":
           return this.images(m, seg, b);
+        case "segap-images":
+        case "segap-updates":
+          return segapImagesApi(this.world.segap, m, seg, b, (action, summary) => this.audit(action, "segap_image", null, summary));
         case "policy":
           return this.policy.handle(m, seg.slice(1), b);
         case "addressing":
@@ -315,7 +319,7 @@ export class DemoBackend {
     const p = this.phone(seg[1]);
     if (!p) return notFound("no such device");
     const sub = seg.slice(2).join("/");
-    const own = esp32Api(this, p, m, seg, q, b);
+    const own = esp32Api(this, p, m, seg, q, b) ?? updatesApi(this, p, m, sub, b);
     if (own) return own;
     if (sub === "") {
       if (m === "GET") return ok(deviceDetail(w, p));
@@ -439,6 +443,7 @@ export class DemoBackend {
       if (p.platform !== "openwrt") return invalid("only routers upgrade SegAP from a release (phones update the app)");
       if (!p.online) return fail(423, "offline", "the device is not connected");
       const releases = p.esp32 ? [
+        { version: "0.4.0-1", name: "SegAP for ESP32-P4 0.4.0-1", prerelease: true, published: "2027-01-02T12:00:00Z" },
         { version: "0.3.0-1", name: "SegAP for ESP32-P4 0.3.0-1", prerelease: true, published: "2027-01-01T12:00:00Z" },
       ] : [
         { version: "0.9.4-1", name: "SegAP for OpenWrt 0.9.4-1", prerelease: true, published: "2026-12-29T13:00:00Z" },

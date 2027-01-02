@@ -26,12 +26,17 @@ typedef struct {
     const char *hotspot_name;   // name of a new board's hotspot; NULL = "SegAP-" and the last 4 hex digits of its MAC
     const char *board;          // id of the board's profile (segap/board.h); NULL = the one chosen in menuconfig
     uint32_t flags;             // SEGAP_FLAG_...
+    // Where this firmware's releases are (DESIGN.md 10): GitHub "owner/name", the tags' beginning ("esp32-v" + version) and the images'
+    // ("segap" + "_<version>_<board>-rev1.bin"). At most 47, 15 and 23 characters a-z A-Z 0-9 . _ - and the one / of the repository. All three
+    // or none. NULL = none: nothing is offered from GitHub but the radio's file; files and the management server work all the same.
+    const char *release_repo, *release_tag, *release_asset;
 } segap_config_t;
 
-#define SEGAP_CONFIG_DEFAULT() { .product = "segap", .version = "0.1.0-1", .hotspot_name = NULL, .board = NULL, .flags = 0 }
+#define SEGAP_CONFIG_DEFAULT() { .product = "segap", .version = "0.1.0-1", .hotspot_name = NULL, .board = NULL, .flags = 0, \
+                                 .release_repo = NULL, .release_tag = NULL, .release_asset = NULL }
 
 // Starts everything and returns at once. The strings are copied. Call it once, from app_main.
-// ESP_ERR_INVALID_ARG: product or version doesn't have the form above, or the board is unknown.
+// ESP_ERR_INVALID_ARG: product or version doesn't have the form above, the board is unknown, or the release source is wrong or incomplete.
 // ESP_ERR_INVALID_STATE: already started. ESP_ERR_NO_MEM.
 esp_err_t segap_start(const segap_config_t *config);
 
@@ -102,17 +107,19 @@ esp_err_t segap_confirm_update(void);
 //   { product, version, model, name, uptimeS, timeMs|null, safeMode: 0|1|2, lastStart, remote: bool,
 //     crash: { task, version, elfSha, pc: "0x...", reason, size }|null, online, uplink|null,
 //     uplinks: [{ name, label, state, up, internet|null, current, pinned, ip, gateway, metric, rttMs|null, sinceS, backInS, rx, tx, problem|null }],
-//     radio: { state, chip|null, version|null, bands: ["2g", "5g"], nets },
+//     radio: { state, chip|null, version|null, bands: ["2g", "5g"], nets, fw: { possible, running, stored, wanted, needed, problem|null, lane } },
 //     hotspot: { state, reason|null, ssid, channel, ip, clients: [{ mac, ip, hostname, rssi, connectedS, on, net, rx, tx }] },
 //     segments: [{ on, net, ssid, up, channel, band?, ip, prefix, clients, problem|null }]: each network on each radio and port,
 //     ports: [{ name, model|null, present, up, role: OFF|WAN|LAN, mbit, ip, net|null, clients, rx, tx, problem|null }],
 //     usbPort: { state, why|null }: the main USB port's job, ethernet: { state, model|null, why|null }: the module or PHY behind the port "eth",
 //     boards: [{ serial, name, linkId|null, state, mode, fw, ip, up, error|null, where|null, board|null, can: ["wifi", "client", "ap", "mesh",
 //       "isolate", "position"], halow: { mode, up, khz, rssi }|null, login, loginWhy|null, factoryLogin, pending, failed|null, owns: [text] }],
-//     notOn: ["usbPort", "eth", "gps", "storage"]: what this device has and the configuration leaves off,
+//     things: { espnow: { mode, state, why|null }, devices, silent }: how many the user has listed, and how many of them are overdue,
+//     notOn: ["usbPort", "eth", "gps", "storage", "espnow"]: what this device has and the configuration leaves off,
 //     location: { lat, lon, accM, ageS, source, serial|null }|null (exact), gps: segap_gps_status(), card: { state, name, totalMB, freeMB, error|null },
 //     tailscale: { state, ip, name, hostname, error|null }, server: { state, message, name, url, enrolled },
-//     config: { rev, trialS, trialBy: SERVER|PAGE|PORT|null (PORT: the main USB port decides whether its new job stays), steps: ["NET", "BOARDS", "TAILNET", "RESTART"] (still open) }, update: { state, version, done, size, message, trial },
+//     config: { rev, trialS, trialBy: SERVER|PAGE|PORT|null (PORT: the main USB port decides whether its new job stays), steps: ["NET", "BOARDS", "TAILNET", "RESTART", "RADIO"] (still open) },
+//     update: { state, version, done, size, message, trial, what: "device"|"radio", build }, updates: segap_updates_json(false),
 //     memory: { internalFree, internalMin, psramFree }, warnings: [text] }
 // uplinks may also have ssid, rssi and fault (a test makes it fail). "clients" has the devices of this device's own radio and ports. States are the names of the enums in segap/net.h, usb.h, usbport.h, eth.h, store.h, agent.h, update.h without their
 // prefix ("RUNNING", "NO_LEASE", "CONNECTED"); tailscale.state has the server's words (segap/ts.h).

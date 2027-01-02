@@ -71,7 +71,8 @@ void net_client_bytes(segap_client_t *list, size_t n) {
 
 int net_ap_clients(void) { return n_clients; }
 uint8_t net_ap_dbm(void) { return air.tx_dbm; }
-bool net_ap_band5(void) { return air.band5 && net_radio_band5(); }
+bool net_ap_band5(void) { return air.band5 && net_radio_band5() && !net_radio_only24(); }
+void net_ap_bands(void) { if (air.band5 || net_band5(radio_channel)) { todo |= AIR; retry_at = 0; } }
 
 uint8_t net_ap_channel_now(void) {
     net_lock();
@@ -131,7 +132,7 @@ static bool width_write(bool wide) {        // 40 MHz exists only without 802.11
     const wifi_bandwidth_t width = wide ? WIFI_BW_HT40 : WIFI_BW_HT20;
     if (!net_radio_band5()) return net_rpc("hotspot's protocol", esp_wifi_set_protocol(WIFI_IF_AP, b | g | n | ax))
         && net_rpc("hotspot's width", esp_wifi_set_bandwidth(WIFI_IF_AP, width));
-    // A radio with both bands refuses these two. Untested: there is no board with an ESP32-C5 here
+    // A radio with both bands refuses these two
     wifi_protocols_t p = { .ghz_2g = b | g | n | ax, .ghz_5g = WIFI_PROTOCOL_11A | n | (wide ? 0 : WIFI_PROTOCOL_11AC) | ax };
     wifi_bandwidths_t w = { .ghz_2g = width, .ghz_5g = width };
     return net_rpc("hotspot's protocols", esp_wifi_set_protocols(WIFI_IF_AP, &p)) && net_rpc("hotspot's widths", esp_wifi_set_bandwidths(WIFI_IF_AP, &w));
@@ -404,6 +405,7 @@ static const char *note(void) {         // it runs, but not as it is set
     static char text[120];
     if (!air.band5 || net_band5(radio_channel)) return "";
     if (!net_radio_band5()) return "This device's radio has 2.4 GHz only: the hotspot runs there. Choose 2.4 GHz in the profile";
+    if (net_radio_only24()) return "The hotspot is on 2.4 GHz: ESP-NOW needs it";
     snprintf(text, sizeof text, "The hotspot is on 2.4 GHz, channel %u: it has to share the channel of the Wi-Fi uplink", radio_channel);
     return text;
 }

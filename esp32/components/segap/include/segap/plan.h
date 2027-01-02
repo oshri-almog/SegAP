@@ -92,6 +92,13 @@ typedef struct {
     struct { enum { SEGAP_GPS_OFF, SEGAP_GPS_AUTO, SEGAP_GPS_UART } mode; int8_t rx, tx; uint32_t baud;
              bool set_clock, use_boards, give_boards, share, prefer_fixed; uint16_t precision_m; } gps;
     struct { bool enabled, logs, reports, traffic, track, backups; uint16_t log_days; } storage;
+    struct { enum { SEGAP_NOW_OFF, SEGAP_NOW_GATEWAY, SEGAP_NOW_CLIENT } mode; bool accept_all, long_range;
+             uint8_t channel;                   // counts only while the radio carries neither a hotspot nor an uplink; 0 = 1
+             uint8_t to[6];                     // client: the gateway, all 0xFF = everybody
+             enum { SEGAP_NOW_AS_SEGAP, SEGAP_NOW_AS_JSON } format;
+             uint16_t every_s;
+             uint8_t n_fields; char fields[16][32]; } espnow;       // client: what it sends, n_fields 0 = the usual ones
+    struct { enum { SEGAP_UPDATE_BY_HAND, SEGAP_UPDATE_FROM_GITHUB, SEGAP_UPDATE_FROM_SERVER } mode; uint8_t hour; bool test; } update;
     bool has_location;
     double lat, lon;
     esp_ip4_addr_t block, block_mask;           // the server's address block for this device, 0 = none

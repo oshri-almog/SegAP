@@ -195,6 +195,7 @@ const cfg_ability_t *core_plan_able(void) {
     able.isolate = a.isolate;
     able.radio_nets = a.radio_nets ? a.radio_nets : 1;
     able.usb_main = b->usb_main;
+    able.no_radio = !b->radio;
 #ifndef CONFIG_ML_SUBNET_ROUTER
     able.no_routes = true;
 #endif

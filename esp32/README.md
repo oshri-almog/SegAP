@@ -17,7 +17,8 @@ The setup page's API: [components/segap_web/API.md](components/segap_web/API.md)
 <a href="https://oshri-almog.github.io/SegAP/esp32-p4/"><img src="../docs/screenshots/esp32-p4-demo.png" width="760" alt="The setup page's network map: the ESP32-P4, its uplinks, four HaLow boards and the devices on them (click to open the live demo)"></a>
 </p>
 
-> **State: January 2027.** 0.3 runs on a FireBeetle 2 ESP32-P4 with three HaLow boards. See [What is untested](#what-is-untested).
+> **State: January 2027.** 0.4 (ESP-NOW, updates by itself, firmware of our own for the radio) runs on a FireBeetle 2 ESP32-P4, whose radio is an
+> ESP32-C6, and on an OSPTEK ESP32-P4C5 with an ESP32-C5. See [What is untested](#what-is-untested).
 
 ## Components
 
@@ -26,6 +27,8 @@ The setup page's API: [components/segap_web/API.md](components/segap_web/API.md)
 | `segap` | what a project includes (`segap.h`); start, configuration, secrets, log, console, firmware update, board profiles |
 | `segap_net` | up to ten uplinks, checked through themselves (away from a dead one after about 15 s, back after a minute), hotspot, ports as WAN or LAN, forwarding and address translation, DNS, clock |
 | `segap_radio` | the radio (ESP32-C6, C5 or C61): which chip it is, version and update of its firmware |
+| `segap_lane` | our own messages to the radio's firmware, beside Wi-Fi. The firmware's side, for the C5 and C6: [radio/](radio) |
+| `segap_things`, `segap_espnow` | sensors and switches around the device in one list; ESP-NOW as gateway for them, or as client that sends this device's values. Off until you switch it on |
 | `segap_usb` | USB host: HaLow boards on a hub and on both ports (network, console), USB Ethernet adapters (RTL8152/8153/8156, AX88179A, AX88772D, other CDC-ECM and CDC-NCM ones) |
 | `segap_eth` | Ethernet: the board's own PHY, or a module on the header over SPI (W5500, W6100, CH390, DM9051, KSZ8851SNL). [Wiring, texts](components/segap_eth/README.md) |
 | `segap_usbport` | the main USB-C port: console, one more HaLow board, or a network adapter for a computer, phone or router. [Jobs, rescue, flashing](components/segap_usbport/README.md) |
@@ -42,10 +45,11 @@ Not in `components/`, for firmwares that name it: `optional/segap_rtl433` receiv
 
 | Id | Board | |
 |---|---|---|
-| `firebeetle2-p4` | DFRobot FireBeetle 2 ESP32-P4 | the default; the only one that was in our hands |
+| `firebeetle2-p4` | DFRobot FireBeetle 2 ESP32-P4 | the default; tested |
 | `waveshare-p4-wifi6`, `waveshare-p4-nano`, `waveshare-p4-eth` | Waveshare | from the schematics; console on UART0 |
 | `p4-function-ev` | Espressif Function EV Board | from the schematics |
 | `olimex-p4-pc`, `olimex-p4-devkit` | Olimex | from the schematics |
+| `osptek-p4c5` | OSPTEK ESP32-P4C5, chip v1.3 | tested. Its radio is an ESP32-C5: 2.4 and 5 GHz. Build with `-DSEGAP_BOARD=osptek-p4c5`; console on UART0. The slide switch must point to the P4 |
 
 Choose one with `CONFIG_SEGAP_BOARD="<id>"` (menuconfig: SegAP) or `segap_config_t.board`. Boards with the console on UART0 also
 need `sdkconfig.console-uart0` in the list of settings files. These settings are for chips before v3.0; later ones need an image
@@ -67,7 +71,7 @@ The version is `PROJECT_VER` in `apps/segap/CMakeLists.txt`, in the form `1.2.3-
 
 **A release** that the server can install: GitHub release with the tag `esp32-v<version>`, in it `apps/segap/build/segap.bin` as
 `segap_<version>_<board>-rev1.bin` (`-rev3` for chips from v3.0 on), for example `segap_0.2.0-5_firebeetle2-p4-rev1.bin`, one for each
-board, and `SHA256SUMS` with their sums. `tools/release.sh` makes both and refuses an image that names the folder it was built in. After such an update the board must be connected to the server for a minute within 15
+board, the radio's files `segap-radio_<build>_<esp32c5|esp32c6>.bin`, and one `SHA256SUMS` with the sums of all. `tools/release.sh` makes both and refuses an image that names the folder it was built in. After such an update the board must be connected to the server for a minute within 15
 minutes, else it goes back to the old firmware. **Keep the .elf of every image that was ever installed** (`release.sh` copies it to `<folder>/elf`):
 without it a crash dump can't be read. Don't publish it.
 
@@ -89,12 +93,14 @@ bash tools/release.sh firebeetle2-p4-rev1 <folder> 0.2.1-901
 2. From Git Bash: `./flash.sh segap <port> <MAC>`, for example `./flash.sh segap COM7 0e:5e:a1:00:00:01`. It writes the boot
    loader, the partition table, the OTA data and the firmware, and only to the board with that MAC.
    `./flash.sh segap <port> <MAC> erase` clears the whole flash first: settings, login and the stored radio firmware are gone.
-3. The radio must have ESP-Hosted 2.13.1. A board with an older one updates it by itself from the partition `radiofw`:
+3. The radio must have ESP-Hosted 2.13.1. A board with an older one updates it by itself from the partition `radiofw`. From 0.4 on the setup page
+   loads the radio's file (**System**, **Updates**); by cable:
    ```
-   python tools/mkradio.py network_adapter.bin 2.13.1 radiofw.bin
+   python tools/mkradio.py network_adapter.bin 2.13.1 1 radiofw.bin
    python -m esptool --chip esp32p4 --port <port> write_flash 0x820000 radiofw.bin
    ```
-   `network_adapter.bin` is ESP-Hosted's `slave` project, built for the chip of your board's radio (FireBeetle: ESP32-C6). An image for
+   `network_adapter.bin` comes from [radio/](radio), ESP-Hosted's `slave` project with our additions, built for the chip of your board's radio
+   (FireBeetle: ESP32-C6); 1 is its build number. Wi-Fi works with ESP-Hosted's own firmware too, ESP-NOW needs ours. An image for
    another chip is never sent: the log says `stored image is for ESP32-C6, not ESP32-C5: write the right one`. The update takes about a minute, then the board
    restarts. Don't switch it off meanwhile.
 
@@ -178,6 +184,18 @@ void app_main(void) {
 - Copy `partitions_16MB.csv` and set `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME` in your `sdkconfig.defaults` (the path is relative to
   your project). The partitions `nvs`, `otadata`, `ota_0`, `ota_1` and `storage` are needed, `radiofw` only for the radio's update.
 - The name in `project()` counts too: an update is accepted only from an image with the same one, built for the same `CONFIG_SEGAP_BOARD`.
+- Updates from your own releases on GitHub, by hand and by themselves: name the repository before `segap_start()`. Without the three lines the
+  firmware gets nothing from GitHub but its radio's file; files and the management server work all the same.
+
+  ```c
+  c.release_repo = "owner/my-sensor";   // public; at most 47 characters
+  c.release_tag = "v";                  // at most 15: the release 1.0.1-1 has the tag v1.0.1-1
+  c.release_asset = "my-sensor";        // at most 23: my-sensor_1.0.1-1_firebeetle2-p4-rev1.bin
+  ```
+
+  A release holds one such image for each board (`-rev3` for chips from v3.0 on) and `SHA256SUMS`, made with `sha256sum *.bin`. The image's own version must
+  be the tag's, in the form `1.2.3-4`: releases with other tags are passed over, and so is one without an image for the board. Mark test versions as
+  "pre-release". The radio's file comes from SegAP's releases; `segap-radio_<build>_<chip>.bin` in the release of the running version goes before it.
 - A start function or a handler that blocks for 2 minutes restarts the board (section "When something goes wrong"). The chip's RTC watchdog
   belongs to SegAP.
 - Don't call `esp_wifi_*`, `esp_netif_set_default_netif()` or `nvs_flash_erase()`: SegAP does. Don't write flash or NVS from
@@ -269,6 +287,18 @@ Before another ESP-Hosted is taken (now 2.13.1) run `test/run.sh radio`: it comp
   - Ethernet and GPS switched on without the hardware: a text that says what is missing, nothing else
   - going back to 0.2.1 with a 0.3 configuration and forward again; 129 KB of internal memory free with all of this running
   - a device behind an RC32 with about 6 Mbit/s in both directions together over HaLow
+- **0.4, on the OSPTEK ESP32-P4C5 (radio ESP32-C5) and the FireBeetle 2 (ESP32-C6):**
+  - the radio's firmware loaded from a file on the page and from the management server: one restart, about half a minute; both boards went on with Wi-Fi on the
+    old one before. 2,000 messages to the radio and back while the hotspot was at full load: none lost, 2 ms on average, 17 ms at most
+  - ESP-NOW as a gateway for an ESP32-C5 as the sensor (`apps/now_sender`): `segap` with a key, `json` and `raw`; an unknown sender stays hidden until
+    joining is open; messages without encryption from a device listed with a key are refused; 12 of 12 switching commands at full load; 200 messages a second are
+    cut to 20, and the hotspot goes on; the list and the keys survive a restart
+  - ESP-NOW as a client: the FireBeetle sent its values, encrypted, to the other board
+  - long range, with a device that uses it and one that doesn't, at the same time: values and switching
+  - firmware of the device from a file, over the hotspot and over Tailscale; eight wrong or damaged files were refused; an image that crashes was undone by itself,
+    online again after 30 s, and isn't taken again
+  - enrollment over the public address; an order of the server to install its own firmware is refused until the device's own page allows it
+  - 0.3.0 to 0.4 on a board in use, from the server
 - **Not yet on a board**; built, and the logic tested on a PC:
   - Ethernet modules on the header and the boards' own PHYs; a GPS receiver, here or on a HaLow board (only played sentences); four HaLow boards at once
   - the main USB port as a network adapter; a USB Ethernet adapter as a LAN
@@ -278,8 +308,10 @@ Before another ESP-Hosted is taken (now 2.13.1) run `test/run.sh radio`: it comp
   - both examples
 - **PlatformIO** itself was not run with `examples/arduino`.
 - The setup page was tried in Edge against a pretended device, not in Firefox, Safari or on a phone.
-- A radio with an ESP32-C5 (5 GHz) or C61: no such board was there.
-- **Boards** other than the FireBeetle 2, chips from v3.0 on.
+- **Of 0.4:** updates that come by themselves, from GitHub or the management server; installing a release from GitHub (only looking there); a power cut while the radio is
+  written; a run of more than about an hour; ESP-NOW's range. The server's own firmware for the device (not the radio's) was only offered and refused.
+- A radio with an ESP32-C61: no such board was there. On an ESP32-C5 hotspot and uplink ran on 2.4 and on 5 GHz, both at once, for a short time.
+- **Boards** other than the FireBeetle 2 and the OSPTEK ESP32-P4C5, chips from v3.0 on.
 - **Phones:** whether iOS and Android open the setup page by themselves.
 
 When boards on a hub drop out again and again, look at the cables first: one bad plug disturbs every device on the hub. `usb` on the console counts the
@@ -309,6 +341,8 @@ Known limits:
 - A new password for an RC32 that is set on the setup page isn't told to the server, only that it was changed.
 - SD card: exFAT cards must be formatted first. Files on it aren't encrypted, and a reset leaves them.
 - The main USB port has one job at a time, and a new one costs a restart. As a network adapter it does about 5 Mbit/s.
+- ESP-NOW hears only the channel the radio is on, and only 2.4 GHz: on a radio with both bands a 5 GHz uplink moves to 2.4 GHz while it is on. During a search
+  for Wi-Fi networks it hears little: sensors should repeat. Frames without the format `segap` can be forged by anybody in range.
 - At most 8 routes for the tailnet; with an address block from the server it is one. Another route restarts Tailscale: some seconds without the server.
 - Without a position from a receiver or board within 50 s the typed one counts. Positions aren't told to other devices on the networks.
 - No exit nodes, no IPv6 for the networks' devices. The server's access policy is not enforced.
@@ -317,6 +351,8 @@ Known limits:
   over Tailscale. Everybody who knows the hotspot's password can listen in there.
 - Wi-Fi passwords, the server's token, the Tailscale keys and the HaLow boards' logins lie unencrypted in the flash. A reset removes
   them from use, but old copies may stay in the memory chip: before you give a board away, clear it with `flash.sh ... erase`.
+- The automatic update is off until it is switched on. Every ESP32 release is a test version at present, so it finds something in SegAP's releases only with "also test
+  versions", the radio's file for a project's own firmware too. Images that only the management server has need a switch on the device's own page.
 - Firmware images aren't signed: whoever knows the setup page's password can load any image with the same project name, and while "Remote access
   for tests" is on also whoever controls the management server.
 - Devices on the hotspot reach the networks behind the uplink too, like behind any router.

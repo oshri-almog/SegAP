@@ -11,7 +11,7 @@ import { z } from "zod";
 import { SECRET_MASK } from "./api.js";
 import { validatePassword, validateSsid } from "./segapConfig.js";
 import { broadcastOf, inSubnet, isPublic, networkCidr, networkOf, normalizeMac, overlaps, parseIpv4 } from "./segapIpv4.js";
-import { CAP_CARRIERS, CAP_ESP32, CAP_GPS, CAP_INSTALL, CAP_MULTINET, CAP_RADIO_5G, CAP_STORAGE, CAP_TS_ROUTES } from "./protocol.js";
+import { CAP_CARRIERS, CAP_ESP32, CAP_ESPNOW, CAP_GPS, CAP_INSTALL, CAP_MULTINET, CAP_RADIO_5G, CAP_STORAGE, CAP_THINGS, CAP_TS_ROUTES, CAP_UPDATES } from "./protocol.js";
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -145,6 +145,16 @@ export const UPLINK_CHECKS = ["internet", "gateway"] as const;
 export const ESP32_SECURITIES = ["wpa2", "wpa2wpa3", "wpa3"] as const;
 export type Esp32Security = (typeof ESP32_SECURITIES)[number];
 
+/** gateway: sensors and buttons in reach are heard; client: the device sends its own values. */
+export const ESPNOW_MODES = ["off", "gateway", "client"] as const;
+export const ESPNOW_ACCEPTS = ["listed", "all"] as const;
+export const ESPNOW_FORMATS = ["segap", "json"] as const;
+/** What a client can send; also `project.<name>`, a value of the device's own project. */
+export const ESPNOW_FIELDS = ["online", "uplink", "uptimeS", "memoryKB", "clients", "rssi", "lat", "lon"] as const;
+export const MAX_ESPNOW_FIELDS = 16;
+export const isEspnowField = (x: string): boolean => (ESPNOW_FIELDS as readonly string[]).includes(x) || /^project\.[A-Za-z0-9_-]{1,23}$/.test(x);
+const AUTOS = ["off", "github", "server"] as const;
+
 /** A Wi-Fi network to join; `password`: 8-63 characters or 64 hex digits, "" = open. */
 export const esp32WifiSchema = z.looseObject({ ssid: z.string().max(32), password: z.string().max(64).optional() });
 export type Esp32Wifi = z.infer<typeof esp32WifiSchema>;
@@ -214,6 +224,27 @@ export const esp32Schema = z.looseObject({
     track: z.boolean().optional(),
     logDays: num(1, 365).optional(),
   }).nullable().optional(),
+  /** 0.4 (cap espnow). The keys of its sensors aren't here: the device keeps them. */
+  espnow: z.looseObject({
+    mode: z.enum(ESPNOW_MODES).optional(),
+    accept: z.enum(ESPNOW_ACCEPTS).optional(),
+    /** Counts only while the radio has neither hotspot nor uplink; 0: channel 1. */
+    channel: num(0, 13).optional(),
+    longRange: z.boolean().optional(),
+    /** client: the gateway's MAC address; "": everybody. */
+    to: z.string().max(17).optional(),
+    format: z.enum(ESPNOW_FORMATS).optional(),
+    everyS: num(5, 3600).optional(),
+    /** []: online, uplink, uptimeS, clients. */
+    fields: z.array(z.string().max(31)).max(MAX_ESPNOW_FIELDS).optional(),
+  }).nullable().optional(),
+  /** 0.4 (cap updates): firmware that installs itself. */
+  update: z.looseObject({
+    auto: z.enum(AUTOS).optional(),
+    hour: num(0, 23).optional(),
+    /** Test versions too. */
+    test: z.boolean().optional(),
+  }).nullable().optional(),
 });
 export type Esp32Config = z.infer<typeof esp32Schema>;
 
@@ -237,6 +268,11 @@ export const ESP32_DEFAULTS = {
     precisionM: 0 as (typeof GPS_PRECISIONS)[number], prefer: "gps" as "gps" | "fixed",
   },
   storage: { enabled: false, logs: true, reports: true, traffic: true, backups: true, track: false, logDays: 30 },
+  espnow: {
+    mode: "off" as (typeof ESPNOW_MODES)[number], accept: "listed" as (typeof ESPNOW_ACCEPTS)[number], channel: 0, longRange: false, to: "",
+    format: "segap" as (typeof ESPNOW_FORMATS)[number], everyS: 60, fields: [] as string[],
+  },
+  update: { auto: "off" as (typeof AUTOS)[number], hour: 4, test: false },
 };
 /** `esp32` with every default filled in, for showing (`eth.module` stays absent: the device's own Ethernet). */
 export type Esp32Settings = Omit<typeof ESP32_DEFAULTS, "eth"> & { eth: (typeof ESP32_DEFAULTS)["eth"] & { module?: EthModule } };
@@ -294,6 +330,11 @@ export interface Esp32Board {
   storage: boolean;
   /** "Remote access for tests" is on there: console, crash dump, images from the server. */
   remote: boolean;
+  /** 0.4: automatic updates, and updates from GitHub or this server at a click. */
+  updates: boolean;
+  /** 0.4: sensors and switches, and ESP-NOW for them: what its radio's firmware can do. */
+  things: boolean;
+  espnow: boolean;
 }
 
 /** [chip]: of its own radio, as its telemetry names it. null: not an ESP32 device. */
@@ -302,7 +343,7 @@ export function esp32BoardOf(caps: readonly string[], chip: string | null = null
   return {
     kind: "esp32", carriers: caps.includes(CAP_CARRIERS), multinet: caps.includes(CAP_MULTINET), routes: caps.includes(CAP_TS_ROUTES),
     bands: caps.includes(CAP_RADIO_5G) ? ["2g", "5g"] : ["2g"], chip, gps: caps.includes(CAP_GPS), storage: caps.includes(CAP_STORAGE),
-    remote: caps.includes(CAP_INSTALL),
+    remote: caps.includes(CAP_INSTALL), updates: caps.includes(CAP_UPDATES), things: caps.includes(CAP_THINGS), espnow: caps.includes(CAP_ESPNOW),
   };
 }
 
@@ -394,6 +435,18 @@ export const ESP32_TEXTS = {
   gpsPrecision: () => "GPS: precision must be 0, 100 or 1000 m",
   gpsPrefer: () => "GPS: prefer must be gps or fixed",
   logDays: () => "SD card: days must be 1-365",
+
+  espnowMode: () => "ESP-NOW: mode must be off, gateway or client",
+  espnowAccept: () => "ESP-NOW: accept must be listed or all",
+  espnowChannel: () => "ESP-NOW: channel must be 1-13, or 0 for automatic",
+  espnowTo: (x: string) => `ESP-NOW: '${x}' is not a MAC address`,
+  espnowFormat: () => "ESP-NOW: format must be segap or json",
+  espnowEvery: () => "ESP-NOW: the time between two messages must be 5-3600 seconds",
+  espnowField: (x: string) => `ESP-NOW: '${x}' is not a value this device can send`,
+  espnowFields: () => `ESP-NOW: at most ${MAX_ESPNOW_FIELDS} values`,
+  espnow5g: () => "ESP-NOW needs 2.4 GHz: choose 2.4 GHz for the hotspot, or switch ESP-NOW off",
+  updateAuto: () => "Updates: auto must be off, github or server",
+  updateHour: () => "Updates: hour must be 0-23",
 } as const;
 
 /** How a radio, port or uplink is called in a text ("Wi-Fi of RC32 A"). */
@@ -778,6 +831,26 @@ export function esp32Problems(config: Json, facts: Esp32Facts = ESP32_FACTS_UNKN
   if (!["gps", "fixed"].includes(str(gps["prefer"], "gps"))) out.push(T.gpsPrefer());
   const days = int(sub("storage")["logDays"], 30);
   if (days < 1 || days > 365) out.push(T.logDays());
+
+  /* esp32: ESP-NOW and updates */
+  const now = sub("espnow");
+  const nowMode = str(now["mode"], "off");
+  if (!(ESPNOW_MODES as readonly string[]).includes(nowMode)) out.push(T.espnowMode());
+  else if (nowMode !== "off" && bands.includes("5g") && networkOn("radio0")) out.push(T.espnow5g());
+  if (!(ESPNOW_ACCEPTS as readonly string[]).includes(str(now["accept"], "listed"))) out.push(T.espnowAccept());
+  const nowChannel = int(now["channel"], 0);
+  if (nowChannel < 0 || nowChannel > 13) out.push(T.espnowChannel());
+  else if (nowChannel > 11 && ["", "US", "CA"].includes(country)) out.push(T.channel24Country(nowChannel));
+  if (str(now["to"]) && !normalizeMac(str(now["to"]))) out.push(T.espnowTo(str(now["to"])));
+  if (!(ESPNOW_FORMATS as readonly string[]).includes(str(now["format"], "segap"))) out.push(T.espnowFormat());
+  const everyS = int(now["everyS"], 60);
+  if (everyS < 5 || everyS > 3600) out.push(T.espnowEvery());
+  for (const x of strings(now["fields"])) if (!isEspnowField(x)) out.push(T.espnowField(x));
+  if (strings(now["fields"]).length > MAX_ESPNOW_FIELDS) out.push(T.espnowFields());
+  const update = sub("update");
+  if (!(AUTOS as readonly string[]).includes(str(update["auto"], "off"))) out.push(T.updateAuto());
+  const hour = int(update["hour"], 4);
+  if (hour < 0 || hour > 23) out.push(T.updateHour());
   return [...new Set(out)];
 }
 

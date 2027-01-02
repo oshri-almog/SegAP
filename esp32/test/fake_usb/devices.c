@@ -39,7 +39,7 @@ static int config_of(const mdev_t *d, int k, uint8_t *out) {
 // ---------------------------------------------------------------- plugging
 
 static void quiet(mdev_t *d, int from) {
-    for (int i = from; i < 16; i++) { d->in[i].n = d->out[i].n = 0; d->in[i].pos = d->out[i].pos = 0; d->in[i].toggle = d->out[i].toggle = d->in[i].stall = d->out[i].stall = false; }
+    for (int i = from; i < 16; i++) { d->in[i].n = d->out[i].n = 0; d->in[i].pos = d->out[i].pos = 0; d->in[i].toggle = d->out[i].toggle = d->in[i].stall = d->out[i].stall = d->in[i].stuck = false; }
 }
 
 void md_off(mdev_t *d) { int f = d->fail_enum; d->fail_enum = 0; md_reset(d, false); d->fail_enum = f; }
@@ -174,7 +174,7 @@ void md_setup(mdev_t *d, const uint8_t s[8]) {
     } else if (s[0] == 0 && s[1] == 5) d->new_addr = s[2];
     else if (s[0] == 0 && s[1] == 9) { d->config = s[2]; d->alt = 0; quiet(d, 0); }
     else if (s[0] == 1 && s[1] == 0x0B) { d->alt = s[2]; quiet(d, 3); }    // the network's endpoints: the console has no settings
-    else if (s[0] == 2 && s[1] == 1) { mep_t *e = s[4] & 0x80 ? &d->in[s[4] & 15] : &d->out[s[4] & 15]; e->stall = e->toggle = false; }
+    else if (s[0] == 2 && s[1] == 1) { mep_t *e = s[4] & 0x80 ? &d->in[s[4] & 15] : &d->out[s[4] & 15]; e->stall = e->toggle = false; e->stuck |= d->sticks && e->n; }
     else if (d->kind == M_HUB) hub_request(d, s);
     else if (s[0] == 0xA1 && s[1] == 0x80) {
         const uint8_t p[28] = { 28,0,1,0, 0x80,0x0C,0,0, 4,0,0,0,4,0,0,0, 0x80,0x0C,0,0, 4,0,0,0,4,0,6,0 };
@@ -204,7 +204,7 @@ int md_in(mdev_t *d, int ep, uint8_t *buf, int mps, bool *toggle) {
     mep_t *e = &d->in[ep];
     if (e->errors > 0) { e->errors--; return M_ERROR; }
     if (e->stall) return M_STALL;
-    if (e->mute || !d->config) return M_NAK;
+    if (e->mute || e->stuck || !d->config) return M_NAK;
     *toggle = e->toggle;
     if (d->kind == M_HUB) {
         uint8_t b = d->change;

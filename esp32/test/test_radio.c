@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include "fake_radio.h"
 #include "radio_chip.h"
+#include "radio_image.h"
 #include "segap_radio.h"
 
 #define CHECK(x) do { if (!(x)) { printf("%s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); } n_checks++; } while (0)
@@ -74,6 +75,7 @@ static struct {
 static int begun, ended, activated, resets, written;
 static uint8_t got[200000];
 
+static int lane_build;          // > 0: our firmware, which announces itself
 static size_t message(uint8_t *m, int chip) {       // as generate_startup_event() of the radio's firmware 2.13.1
     size_t n = 2;
 #define PUT(...) do { uint8_t t[] = { __VA_ARGS__ }; memcpy(m + n, t, sizeof t); n += sizeof t; } while (0)
@@ -81,6 +83,12 @@ static size_t message(uint8_t *m, int chip) {       // as generate_startup_event
     if (chip >= 0) PUT(ESP_PRIV_FIRMWARE_CHIP_ID, 1, chip);
     PUT(ESP_PRIV_TRANS_SDIO_MODE, 1, 1, ESP_PRIV_CAPABILITY, 1, 0x0D, ESP_PRIV_CAP_EXT, 4, 0, 0, 0, 0, ESP_PRIV_TEST_RAW_TP, 1, 0, ESP_PRIV_TX_Q_SIZE, 1, 20,
         ESP_PRIV_RX_Q_SIZE, 1, 20, ESP_PRIV_FIRMWARE_VERSION, 4, 1, 13, 2, 0, ESP_PRIV_TRANSFER_SIZE, 4, 0, 6, 0, 0);
+    if (lane_build) {
+        PUT(LANE_TAG, sizeof(lane_announce_t));
+        lane_announce_t a = { { 'S', 'G' }, LANE_VERSION, LANE_CAN_ESPNOW, lane_build, 0x0555 };
+        memcpy(m + n, &a, sizeof a);
+        n += sizeof a;
+    }
     m[1] = n - 2;
     return n;
 }
@@ -141,7 +149,7 @@ esp_err_t nvs_commit(nvs_handle_t h) { return ESP_OK; }
 void nvs_close(nvs_handle_t h) {}
 
 #define IMAGE 100000
-static void store(int chip, const char *version) {      // as tools/mkradio.py
+static void store_build(int chip, const char *version, uint32_t build) {        // as tools/mkradio.py
     uint8_t *img = flash + 4096;
     memset(flash, 0xFF, sizeof flash);
     for (int i = 0; i < IMAGE; i++) img[i] = i * 7 + chip;
@@ -155,7 +163,9 @@ static void store(int chip, const char *version) {      // as tools/mkradio.py
     mbedtls_sha256_finish(&c, flash + 16);
     memset(flash + 48, 0, 20);
     strcpy((char *)flash + 48, version);
+    memcpy(flash + 68, &build, 4);
 }
+static void store(int chip, const char *version) { store_build(chip, version, RADIO_BUILD_NONE); }      // a file from before the number
 
 static segap_radio_info_t in;
 static segap_radio_result_t check(int chip, int a, int b, int c) {
@@ -179,6 +189,7 @@ static void chips(void) {
 
 static void messages(void) {
     uint8_t m[80];
+    lane_announce_t la = { 0 };
     // without us: a C6 works, a C5 stops the board. This is what the wrap is for; if it fails one day, ESP-Hosted has changed
     size_t n = message(m, 0x0D);
     CHECK(deliver(directly, m, n) && tx_ready && told_back == 0x0D);
@@ -189,7 +200,7 @@ static void messages(void) {
         const radio_chip_t *c = radio_chip(id);
         int chip = -1;
         n = message(m, id);
-        bool pass = radio_chip_message(m, n, 0x0D, &chip);
+        bool pass = radio_chip_message(m, n, 0x0D, &chip, &la);
         CHECK(chip == id && pass == (c && c->usable) && (!pass || m[4] == 0x0D));
         n = message(m, id);
         tx_ready = false;
@@ -198,19 +209,19 @@ static void messages(void) {
     }
     int chip = -1;
     n = message(m, 0x09);
-    CHECK(radio_chip_message(m, n, 0x09, &chip) && chip == 9 && m[4] == 9);      // built for it: none of our business
+    CHECK(radio_chip_message(m, n, 0x09, &chip, &la) && chip == 9 && m[4] == 9);      // built for it: none of our business
     n = message(m, -1); chip = -1;
-    CHECK(radio_chip_message(m, n, 0x0D, &chip) && chip == -1);
+    CHECK(radio_chip_message(m, n, 0x0D, &chip, &la) && chip == -1);
     n = message(m, 0x17); m[0] = 0x23;      // another message
-    CHECK(radio_chip_message(m, n, 0x0D, &chip) && chip == -1 && m[4] == 0x17);
+    CHECK(radio_chip_message(m, n, 0x0D, &chip, &la) && chip == -1 && m[4] == 0x17);
     uint8_t twice[] = { 0x22, 6, 0x12, 1, 0x17, 0x12, 1, 0x14 };
-    CHECK(radio_chip_message(twice, sizeof twice, 0x0D, &chip) && chip == 0x14 && twice[4] == 0x0D && twice[7] == 0x0D);
+    CHECK(radio_chip_message(twice, sizeof twice, 0x0D, &chip, &la) && chip == 0x14 && twice[4] == 0x0D && twice[7] == 0x0D);
     uint8_t odd[] = { 0x22, 7, 0x12, 2, 0x17, 0, 0x12, 1, 0x17 };       // a chip entry of a wrong length is skipped
-    CHECK(radio_chip_message(odd, sizeof odd, 0x0D, &chip) && odd[4] == 0x17 && odd[8] == 0x0D);
+    CHECK(radio_chip_message(odd, sizeof odd, 0x0D, &chip, &la) && odd[4] == 0x17 && odd[8] == 0x0D);
     uint8_t big[80] = { 0x22, 65 };
-    CHECK(!radio_chip_message(big, sizeof big, 0x0D, &chip) && !deliver(directly, big, sizeof big) && deliver(__wrap_process_priv_communication, big, sizeof big));
+    CHECK(!radio_chip_message(big, sizeof big, 0x0D, &chip, &la) && !deliver(directly, big, sizeof big) && deliver(__wrap_process_priv_communication, big, sizeof big));
     uint8_t cut[] = { 0x22, 20, 0x12, 1, 0x17 };
-    CHECK(!radio_chip_message(cut, sizeof cut, 0x0D, &chip));
+    CHECK(!radio_chip_message(cut, sizeof cut, 0x0D, &chip, &la));
     __wrap_process_priv_communication(NULL);
 
     // whatever comes: the board goes on, and no chip but the C6 gets through to ESP-Hosted
@@ -266,19 +277,114 @@ static void checks(void) {
     CHECK(check(0x0D, 2, 9, 0) == SEGAP_RADIO_UPDATE_FAILED && !begun && !blob_n && !strcmp(in.error, "stored image is damaged"));
 }
 
+static int told;
+static segap_radio_lane_t told_lane;
+static void on_lane(void) { told++; CHECK(segap_radio_lane(&told_lane) && tx_ready); }      // ESP-Hosted has seen the message: sending works
+
+static void lane(void) {
+    segap_radio_lane_t l;
+    CHECK(!segap_radio_lane(&l) && !l.starts && !segap_radio_lane(NULL));
+    segap_radio_on_lane(on_lane);
+    uint8_t m[80];
+    size_t n = message(m, 0x17);
+    CHECK(deliver(__wrap_process_priv_communication, m, n) && !told && !segap_radio_lane(NULL));
+    lane_build = 3;
+    n = message(m, 0x17);
+    CHECK(n == 48 && m[1] == 46 && m[1] <= 64);
+    tx_ready = false;
+    CHECK(deliver(__wrap_process_priv_communication, m, n) && tx_ready && told == 1);       // ESP-Hosted skips the entry it doesn't know
+    CHECK(told_lane.version == LANE_VERSION && told_lane.abilities == LANE_CAN_ESPNOW && told_lane.build == 3 && told_lane.idf == 0x0555 && told_lane.starts == 1);
+    CHECK(deliver(__wrap_process_priv_communication, m, n) == true && told == 2 && told_lane.starts == 2);
+    // ESP-Hosted alone, as in 0.3: no harm either
+    n = message(m, 0x0D);
+    CHECK(deliver(directly, m, n));
+    // it starts with other firmware: gone again
+    lane_build = 0;
+    n = message(m, 0x17);
+    CHECK(deliver(__wrap_process_priv_communication, m, n) && told == 2 && !segap_radio_lane(&l) && l.starts == 2);
+    // another message doesn't change that
+    lane_build = 3;
+    n = message(m, 0x17);
+    CHECK(deliver(__wrap_process_priv_communication, m, n) && told == 3);
+    uint8_t other[] = { 0x23, 1, 0 };
+    CHECK(deliver(__wrap_process_priv_communication, other, sizeof other) && told == 3 && segap_radio_lane(NULL));
+    // what isn't ours, too short, or longer as from a later version
+    int chip = -1;
+    lane_announce_t a = { 0 };
+    uint8_t x[] = { 0x22, 10, LANE_TAG, 8, 'S', 'X', 1, 1, 1, 0, 0x55, 5 };
+    CHECK(radio_chip_message(x, sizeof x, 0x0D, &chip, &a) && !a.version);
+    x[5] = 'G'; x[6] = 0;
+    CHECK(radio_chip_message(x, sizeof x, 0x0D, &chip, &a) && !a.version);
+    uint8_t s[] = { 0x22, 9, LANE_TAG, 7, 'S', 'G', 1, 1, 1, 0, 0x55 };
+    CHECK(radio_chip_message(s, sizeof s, 0x0D, &chip, &a) && !a.version);
+    uint8_t lo[] = { 0x22, 12, LANE_TAG, 10, 'S', 'G', 2, 7, 9, 1, 0x56, 5, 0xAA, 0xBB };
+    CHECK(radio_chip_message(lo, sizeof lo, 0x0D, &chip, &a) && a.version == 2 && a.abilities == 7 && a.build == 265 && a.idf == 0x556);
+    segap_radio_on_lane(NULL);
+    lane_build = 0;
+}
+
+static void builds(void) {
+    segap_radio_known_t k;
+    blob_n = 0;
+    // stock firmware of the same version runs, our build is stored: loaded
+    store_build(0x17, "2.13.1", 1);
+    CHECK(check(0x17, 2, 13, 1) == SEGAP_RADIO_UPDATED && written == IMAGE && in.build == 0 && in.stored_build == 1 && strstr(log_, "build 1"));
+    // it runs now
+    lane_build = 1;
+    CHECK(check(0x17, 2, 13, 1) == SEGAP_RADIO_OK && !begun && in.build == 1 && in.stored_build == 1);
+    segap_radio_known(&k);
+    CHECK(k.life == SEGAP_RADIO_LIFE_ANSWERS && k.partition && k.info.build == 1 && !strcmp(k.info.running, "2.13.1") && !k.info.error[0]);
+    // the next build, and one back
+    store_build(0x17, "2.13.1", 2);
+    CHECK(check(0x17, 2, 13, 1) == SEGAP_RADIO_UPDATED);
+    lane_build = 2;
+    store_build(0x17, "2.13.1", 1);
+    flash[16 + 9] = 0;      // (a wrong sum further back)
+    CHECK(check(0x17, 2, 13, 1) == SEGAP_RADIO_UPDATE_FAILED && !begun && !strcmp(in.error, "stored image is damaged"));
+    store_build(0x17, "2.13.1", 1);
+    CHECK(check(0x17, 2, 13, 1) == SEGAP_RADIO_UPDATED);
+    // it never takes it: three tries in all, then the reason stays
+    blob_n = 0;
+    lane_build = 0;
+    for (int i = 0; i < 3; i++) CHECK(check(0x17, 2, 13, 1) == SEGAP_RADIO_UPDATED);
+    CHECK(check(0x17, 2, 13, 1) == SEGAP_RADIO_UPDATE_FAILED && !begun && !strcmp(in.error, "update to 2.13.1 build 1 given up after 3 tries"));
+    segap_radio_known(&k);
+    CHECK(k.life == SEGAP_RADIO_LIFE_ANSWERS && !strcmp(k.info.error, in.error) && k.info.build == 0 && k.info.stored_build == 1);
+    // sizes the partition can't have
+    store_build(0x17, "2.13.1", 5);
+    memcpy(flash + 8, &(uint32_t){ sizeof flash - 4095 }, 4);
+    CHECK(check(0x17, 2, 13, 1) == SEGAP_RADIO_OK && !in.stored[0] && !in.stored_build);
+    memcpy(flash + 8, &(uint32_t){ 65535 }, 4);
+    CHECK(check(0x17, 2, 13, 1) == SEGAP_RADIO_OK && !in.stored[0]);
+}
+
 int main(void) {
     chips();
+    segap_radio_known_t k;
+    segap_radio_known(&k);
+    CHECK(k.life == SEGAP_RADIO_LIFE_WAITING && !k.partition);
     // no message since the start
     CHECK(check(-2, 2, 9, 0) == SEGAP_RADIO_DEAD && !in.chip_name[0] && !strcmp(in.error, "the radio does not answer"));
     CHECK(check(-1, 2, 9, 0) == SEGAP_RADIO_DEAD && !in.chip_name[0] && !begun);
+    lane_build = 1;
+    uint8_t m[80];
+    size_t n = message(m, 0x17);
+    CHECK(deliver(__wrap_process_priv_communication, m, n) && !segap_radio_lane(NULL));     // given up: what it says now doesn't count
+    lane_build = 0;
+    CHECK(check(0x17, 2, 13, 1) == SEGAP_RADIO_OK);
+    lane();
     messages();
     checks();
+    builds();
     scheduler = taskSCHEDULER_NOT_STARTED;
     CHECK(__wrap_esp_hosted_init() == ESP_OK);
     scheduler = taskSCHEDULER_RUNNING;
     CHECK(__wrap_esp_hosted_init() == 77);
+    lane_build = 1;
+    CHECK(check(0x17, 2, 9, 0) != SEGAP_RADIO_DEAD && segap_radio_lane(NULL));
     segap_radio_hold();
-    CHECK(resets == 1);
+    segap_radio_known(&k);
+    CHECK(resets == 1 && k.life == SEGAP_RADIO_LIFE_DEAD && !segap_radio_lane(NULL));
     printf("radio: %d checks\n", n_checks);
     return 0;
 }

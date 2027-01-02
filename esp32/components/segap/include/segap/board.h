@@ -1,4 +1,4 @@
-// What the board has. The radio's SDIO pins are build settings (sdkconfig.radio-c6), not part of this.
+// What the board has. The radio's SDIO pins are build settings (sdkconfig.radio-c6, sdkconfig.radio-c5), not part of this.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -13,7 +13,7 @@ typedef struct {
     const char *id;                 // "firebeetle2-p4"
     const char *model;              // "DFRobot FireBeetle 2 ESP32-P4": shown on the page and the server (at most 80)
     bool tested;                    // SegAP ran on it; the others are written from their schematics
-    bool radio;                     // an ESP32-C6 on SDIO is fitted (it may still be dead: segap_net_radio)
+    bool radio;                     // an ESP32-C6 or C5 on SDIO is fitted (it may still be dead: segap_net_radio)
     segap_console_kind_t console;
     bool usb_host;                  // the high-speed port is wired as a host
     bool usb_hub;                   // behind an on-board hub: full-speed boards don't work there

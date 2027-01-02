@@ -112,11 +112,24 @@ that isn't 202 is the result; it is handed out once and thrown away after 60 s.
 | POST `card/format` | `{ confirm: "format" }` | erases the whole card; *later*, up to 60 s |
 | POST `card/eject` | | "Remove safely"; *later* |
 | POST `card/mount` | | takes the card into use again; follow `status.card` |
+| GET `things` | | sensors and switches around the device: below |
+| POST `things/pair` | `{ via, seconds }`, 0 to 120, 0 ends it | unknown devices appear in `things` for that long |
+| POST `things/add` | `{ id, name, format?, fields? }` | a device that was heard, or `n:` and a MAC address as 12 hex digits. 409: there are 64 already |
+| POST `things/set` | `{ id, name?, format?, fields?, send?, everyMin? }` | `send`: the management server may switch it too. `everyMin`: expected at least that often, 0 = no matter |
+| POST `things/forget` | `{ id }` | with its key |
+| POST `things/send` | `{ id, name, value }`, value a number, yes/no or text | answers once it has arrived; *later*, up to 5 s, else 504. Only devices with the format `segap` |
+| POST `things/key` | `{ id, key }`, 32 hex digits, `""` removes it. `id` `client` with `via`: the key this device sends with | it is never given out again |
+| GET `radio` | | the radio as in `status`, and what its own firmware tells: below |
+| POST `radio/echo` | `{ bytes?, count? }`, 1 to 1500 (50), 1 to 200 (100) | `{ sent, received, damaged, minUs, avgUs, maxUs }`: messages to the radio and back; *later*, up to 30 s |
+| GET `updates` | | what runs, what there is, what goes on: below |
+| POST `updates/check` | `{ source }`, `github` or `server` | 202: looks there now; follow `now` in GET `updates`. 409: at most once in 10 s |
+| POST `updates/install` | `{ source, what, version? }`, what `device` or `radio` | 202: loads and checks it, then the device restarts; follow `now`. Without `version` the newest |
+| POST `updates/server` | `{ on }` | the switch "Firmware from the management server": whether that server may bring its own firmware without somebody at this page |
 | GET `diagnostics` | | `{ memory: { internal, dma, extra: { free, lowest, largest } }, stacks: [{ task, neverUsed }], sockets: { used, most }, lastStart, radioFirmware }`, bytes. Measured at the call, nothing in between |
 | POST `ping` | `{ target, uplink? }`, uplink a name as in `status` | 202: four pings, through that uplink or the one in use |
 | GET `ping` | | `{ state, target, sent, received, avgMs?, error? }`. No answer is `done` with `received` 0 |
 | GET `log?kind=&lines=` | kind `app`, `radio`, `usb`; lines 1 to 2000, else 300 | text/plain |
-| POST `firmware` | the .bin itself with Content-Length (at most 16 MB); optional `X-SHA256`: 64 hex digits | `{ version, restarting: true }`, then the restart. The new firmware is on trial. The answer comes after the whole file, also for a refusal |
+| POST `firmware` | the .bin itself with Content-Length (at most 16 MB), for the device or for its radio (`segap-radio_*.bin`); optional `X-SHA256`: 64 hex digits | `{ what, version, build?, restarting: true }`, what `device` or `radio` (with `build`), then the restart. A new firmware of the device is on trial. The answer comes after the whole file, also for a refusal |
 | POST `firmware/keep` | | ends the trial. Without it an enrolled board keeps the new firmware after a minute with its server, another one after a minute online |
 | POST `restart` | | |
 | POST `console` | `{ line, dangerous? }` | `{ output }`. One command of the device's console, its output as text; *later*, up to 10 s. Only those that don't give out or take passwords, else 403; the ones that interrupt the device need `dangerous: true`. `help` lists all |
@@ -132,6 +145,56 @@ curl -c jar -H 'X-Requested-With: segap' -d '{"password":"..."}' http://192.168.
 curl -b jar http://192.168.4.1/api/v1/status
 curl -b jar -H 'X-Requested-With: segap' -H 'Expect:' --data-binary @build/segap.bin http://192.168.4.1/api/v1/firmware
 ```
+
+## Devices and sensors
+
+Settings of ESP-NOW are in the configuration (`esp32.espnow`); the devices and their keys aren't, and no answer has a key.
+
+```json
+{ "services": [ { "via": "espnow", "title": "ESP-NOW", "mode": "gateway", "state": "running", "why": null, "pairingS": 0, "mac": "0e:5e:a1:00:00:01", "channel": 6,
+                  "formats": ["raw", "json", "segap"], "heard": 1200, "lost": 2, "sent": 4, "failed": 0, "clientKey": false } ],
+  "devices": [ { "id": "n:0e5ea1000051", "via": "espnow", "name": "Garden", "listed": true, "format": "segap", "fields": "", "secure": true, "key": true, "send": false,
+                 "everyMin": 10, "silent": false, "why": null, "rssi": -61, "battery": null, "lastS": 12, "heard": 120, "lost": 1,
+                 "values": [ { "name": "temp", "value": 21.5, "unit": "°C", "ageS": 12 } ], "raw": "0102" } ], "more": false }
+```
+
+- `state`: `off`, `no_radio`, `waiting` (the radio starts), `radio_old` (it needs new firmware: `updates/install`), `paused` (safe mode), `starting`, `running`, `failed`; `why` is for the user.
+- `formats`: what a device can be set to. `fields` only for `raw`: `temp:f32,bat:u16/1000`. `clientKey`: there is a key to send with.
+- `listed`: somebody added it. `secure`: encrypted, nobody else can have sent it. `silent`: longer than twice `everyMin`. `raw`: the last message in hex. At most 128; `more`: there are others.
+
+## The radio
+
+GET `radio`: `radio` of GET `status` (`state`, `chip`, `version`, `fw`, ...) and
+
+```json
+{ "lane": { "state": "UP", "version": 1, "starts": 1, "sent": 420, "received": 1630, "lostOut": 0, "lostIn": 0, "echoUs": 900 },
+  "memory": { "free": 92000, "lowest": 71000, "block": 43000 }, "channel": 6, "uptimeS": 3900 }
+```
+
+- `lane.state`: `OFF`, `NO_RADIO`, `WAITING`, `OLD` (other firmware than SegAP's: Wi-Fi works, ESP-NOW doesn't), `UP`, `SILENT`. `starts`: how often the radio has started.
+- `memory`, `channel` and `uptimeS` are the radio's own, null while it hasn't told them within the last minute.
+- `fw` (also in `status`): `{ possible, running, stored, wanted, needed, problem, lane }`. The numbers are SegAP's builds of the radio's firmware, 0 = another one; `problem`: why the radio didn't take it.
+
+## Updates
+
+```json
+{ "running": { "version": "0.4.0-1", "board": "osptek-p4c5-rev1", "trial": false },
+  "radio": { "chip": "esp32c5", "version": "2.13.1", "running": 1, "stored": 1, "wanted": 1, "needed": false, "problem": null },
+  "now": { "state": "NONE", "what": "device", "source": "github", "automatic": false, "version": "", "build": 0, "done": 0, "size": 0, "message": "" },
+  "auto": { "mode": "off", "hour": 4, "test": false, "zone": "utc", "utcOffsetMin": 0, "nextAt": null, "blocked": null },
+  "github": { "possible": true, "checkedAt": null, "error": null, "newer": null,
+              "versions": [ { "version": "0.4.1-1", "name": "...", "test": true, "published": "2027-01-10T10:00:00Z", "url": "https://github.com/...", "newer": true, "givenUp": false } ] },
+  "server": { "possible": true, "allowed": false, "checkedAt": null, "error": null, "device": { "version": "0.4.1-1", "test": false, "size": 2400000, "notes": "", "newer": true },
+              "radio": { "build": 1, "version": "2.13.1", "size": 1100000 } },
+  "last": { "at": 1767340800000, "ok": true, "automatic": true, "what": "device", "source": "github", "from": "0.4.0-1", "to": "0.4.1-1", "message": "" }, "givenUp": [] }
+```
+
+- `radio` is null without one. `now.state`: `NONE`, `CHECKING`, `LOADING`, `READY` (it restarts), `FAILED` with `message`; an upload shows here with `source` `file`. Times in ms since 1970, or null.
+- `auto` comes from `esp32.update`. `zone`: which clock `hour` means: the `server`'s zone, the `position`'s, or `utc`. `blocked`: why nothing comes by itself, for the user.
+- `github` are the releases that the firmware names (`segap_config_t.release_repo`). `possible` false: it names none; then `updates/check` is refused, and from `github` only
+  `what` `radio` can be installed. That file comes from the running version's own release, else from SegAP's releases, for every firmware. `newer` is never a release without an image
+  for this board. `givenUp`: tried and came back; never again by itself.
+- `server.allowed`: the switch of `updates/server`, or the one of `remote`. Installing at this page doesn't need it.
 
 ## The network map
 

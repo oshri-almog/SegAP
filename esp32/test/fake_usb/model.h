@@ -36,7 +36,7 @@ extern struct {
 extern void (*model_script)(void);
 
 // ---- devices.c
-typedef struct { uint8_t (*msg)[4200]; size_t len[8]; int n; size_t pos; bool toggle, stall, mute; int errors; } mep_t;
+typedef struct { uint8_t (*msg)[4200]; size_t len[8]; int n; size_t pos; bool toggle, stall, mute, stuck; int errors; } mep_t;
 struct mdev {
     enum { M_BOARD, M_JTAG, M_ADAPTER, M_HUB, M_OTHER } kind;
     char serial[13];
@@ -56,6 +56,7 @@ struct mdev {
     bool mute;                  // answers nothing
     bool hang;                  // "not now" to every request, for ever
     int hang_req;               // to this one, -1 = none
+    bool sticks;                // an IN endpoint whose halt is cleared while data waits in it gives nothing more until the next reset
     int fail_enum, failing;     // so many more enumerations fail
     int resets, enumerations;
     // board, adapter

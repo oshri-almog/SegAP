@@ -8,7 +8,7 @@
 static bool in(const int8_t *l, int g) { for (; *l >= 0; l++) if (*l == g) return true; return false; }
 
 static void test_boards(void) {
-    static const char *const ids[] = { "firebeetle2-p4", "waveshare-p4-wifi6", "waveshare-p4-nano", "waveshare-p4-eth", "p4-function-ev", "olimex-p4-pc", "olimex-p4-devkit" };
+    static const char *const ids[] = { "firebeetle2-p4", "osptek-p4c5", "waveshare-p4-wifi6", "waveshare-p4-nano", "waveshare-p4-eth", "p4-function-ev", "olimex-p4-pc", "olimex-p4-devkit" };
     for (size_t i = 0; i < sizeof ids / sizeof *ids; i++) {
         const segap_board_t *b = segap_board_find(ids[i]);
         assert(b && !strcmp(b->id, ids[i]) && strlen(b->model) <= 80);

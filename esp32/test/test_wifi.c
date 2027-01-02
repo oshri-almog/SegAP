@@ -124,6 +124,7 @@ static void test_wifi(void) {
     assert(net_pick_wifi(c, known, t, f, 4, 0, 1, false, &a) == -1);
     for (int i = 0; i < 400; i++) net_try_failed(&t[0], true, 0);
     assert(t[0].fails == 255 && t[0].not_before == 300000);
+    assert(net_search_due(0, 1000, true) && net_search_due(1000, 2000, false) && !net_search_due(1000, 600999, true) && net_search_due(1000, 601000, true));
     assert(net_search_delay(0, false) == 1000 && net_search_delay(4000000000u, false) == 120000 && net_search_delay(0, true) == 60000);
 
     // One name on both bands: the hotspot's band first, unless it is weak there; an open one of the same name is never taken
@@ -201,6 +202,20 @@ static void test_spread(void) {
 
 // ---------------------------------------------------------------- another DHCP server
 
+static void test_now(void) {
+    net_now_in_t i = { .wanted = true, .two_bands = true };
+    // joined on 5 GHz: it leaves, and only then the bands change; what the radio is at comes to its end first
+    i.joined = 48; assert(net_now_band(&i) == NET_NOW_LEAVE && !net_now_channel(&i));
+    i.busy = true; assert(net_now_band(&i) == NET_NOW_FINE); i.joined = 0; assert(net_now_band(&i) == NET_NOW_FINE && !net_now_channel(&i));
+    i.busy = false; assert(net_now_band(&i) == NET_NOW_BAND);
+    i.only_24 = true; assert(net_now_band(&i) == NET_NOW_FINE);
+    i.only_24 = false; i.joined = 6; assert(net_now_band(&i) == NET_NOW_BAND);          // joined where it may stay
+    i.only_24 = true; i.wanted = false; assert(net_now_band(&i) == NET_NOW_BAND && !net_now_channel(&i));       // switched off: both again, and the uplink stays
+    i.only_24 = false; i.joined = 48; assert(net_now_band(&i) == NET_NOW_FINE);
+    i = (net_now_in_t){ .wanted = true }; assert(net_now_band(&i) == NET_NOW_FINE && net_now_channel(&i) == 1);      // one band: nothing to switch
+    i.channel = 11; assert(net_now_channel(&i) == 11); i.hotspot = 6; assert(!net_now_channel(&i)); i.hotspot = 0; i.joined = 3; assert(!net_now_channel(&i));
+}
+
 static void test_discover(void) {
     const uint8_t mac[6] = { 2, 0, 0, 0, 0, 1 };
     uint8_t f[NET_DISCOVER_SIZE], g[sizeof f];
@@ -257,6 +272,7 @@ int main(void) {
     test_wifi();
     test_channels();
     test_spread();
+    test_now();
     test_discover();
     for (int i = -1; i < 300; i++) assert(net_leave_reason(i) && strlen(net_leave_reason(i)) < 60);
     test_load();

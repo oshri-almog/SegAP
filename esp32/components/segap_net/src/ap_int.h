@@ -11,6 +11,7 @@ size_t net_air(net_channel_t out[NET_CHANNELS], bool *scanned);     // what it f
 uint32_t net_scan_ask(void);
 bool net_scan_done(uint32_t ticket, bool *ok);      // ok may be NULL
 bool net_radio_band5(void);                         // the radio can do 5 GHz
+bool net_radio_only24(void);                        // but ESP-NOW keeps it on 2.4 GHz
 size_t net_board_channels(uint8_t out[NET_BOARDS]); // 2.4 GHz channels of the hotspots on HaLow boards [any]
 segap_plan_t *net_plan_copy(const segap_plan_t *p); // in PSRAM; segap_plan_free(). NULL: no memory [any]
 
@@ -22,6 +23,7 @@ void net_ap_power(uint8_t dbm);                     // 0 = full; counts for the 
 uint8_t net_ap_dbm(void);                           // the configured one
 void net_ap_device(const uint8_t mac[6], bool came, int reason);    // reason: wifi_err_reason_t
 void net_ap_lost(void);                             // the radio is gone
+void net_ap_bands(void);                            // other bands are allowed now: the channel is chosen again, if that changes anything
 bool net_ap_settled(bool *ok);
 int net_ap_clients(void);
 bool net_ap_band5(void);                            // the band it is set to, if the radio can do it

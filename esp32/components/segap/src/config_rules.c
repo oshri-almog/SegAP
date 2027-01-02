@@ -118,6 +118,12 @@ static const spec_t storage_keys[] = {
     { "enabled", 'b', CFG_STORAGE, "false", NULL },
     { "logs", 'b', CFG_STORAGE, "true", NULL }, { "reports", 'b', CFG_STORAGE, "true", NULL }, { "traffic", 'b', CFG_STORAGE, "true", NULL },
     { "backups", 'b', CFG_STORAGE, "true", NULL }, { "track", 'b', CFG_STORAGE, "false", NULL }, { "logDays", 'n', CFG_STORAGE, "30", NULL }, { 0 } };
+static const spec_t now_keys[] = {
+    { "mode", 's', CFG_THINGS, "\"off\"", NULL }, { "accept", 's', CFG_THINGS, "\"listed\"", NULL }, { "channel", 'n', CFG_THINGS, "0", NULL },
+    { "longRange", 'b', CFG_THINGS, "false", NULL }, { "to", 's', CFG_THINGS, "\"\"", NULL }, { "format", 's', CFG_THINGS, "\"segap\"", NULL },
+    { "everyS", 'n', CFG_THINGS, "60", NULL }, { "fields", 'S', CFG_THINGS, "[]", NULL }, { 0 } };
+static const spec_t update_keys[] = {       // nothing on the air changes: no trial
+    { "auto", 's', 0, NULL, NULL }, { "hour", 'n', 0, NULL, NULL }, { "test", 'b', 0, NULL, NULL }, { 0 } };
 static const spec_t esp_keys[] = {
     { "uplinks", 'S', CFG_UPLINKS, "[\"usb\",\"wifi\",\"eth\"]", NULL },
     { "uplinkFailbackS", 'n', CFG_UPLINKS, "60", NULL },
@@ -133,6 +139,8 @@ static const spec_t esp_keys[] = {
     { "usbPort", 'o', CFG_PORTS, "{}", usbport_keys },
     { "gps", 'o', CFG_GPS, "{}", gps_keys },
     { "storage", 'o', CFG_STORAGE, "{}", storage_keys },
+    { "espnow", 'o', CFG_THINGS, "{}", now_keys },
+    { "update", 'o', 0, NULL, update_keys },
     { 0 } };
 static const spec_t top_keys[] = {
     { "ssid", 's', CFG_HOTSPOT, "\"\"", NULL },
@@ -350,16 +358,21 @@ static void check_5ghz(const check_t *c) {
     }
 }
 
+// Channels 12 and 13, also for ESP-NOW
+static void check_country(const cJSON *doc, int channel, cJSON *problems) {
+    const char *country = str(get(doc, "esp32"), "country", "");
+    if ((channel == 12 || channel == 13) && (!*country || !strcmp(country, "US") || !strcmp(country, "CA"))) add(problems, "Channel %d needs a country that allows it (esp32.country)", channel);
+}
+
 static void check_settings(const check_t *c) {
     const cJSON *doc = c->doc, *esp = get(doc, "esp32"), *bands = get(doc, "bands"), *b;
     cJSON *problems = c->problems;
-    const char *ssid = str(doc, "ssid", ""), *bad = ssid_problem(ssid), *country = str(esp, "country", "");
+    const char *ssid = str(doc, "ssid", ""), *bad = ssid_problem(ssid);
     if (bad) add(problems, "%s", bad);
     else if (find(get(esp, "wifi"), "ssid", ssid)) add(problems, "The hotspot can't have the name of a Wi-Fi network this device joins (%s)", ssid);
     int channel = num(doc, "channel", 6), power = num(doc, "txPower", 0), max = num(doc, "maxClients", 10);
     if (channel < 0 || channel > 13) add(problems, "Channel must be 1-13");
-    else if (channel > 11 && (!*country || !strcmp(country, "US") || !strcmp(country, "CA")))
-        add(problems, "Channel %d needs a country that allows it (esp32.country)", channel);
+    check_country(doc, channel, problems);
     if (max < 1 || max > 10) add(problems, "Max devices must be 1-10");
     if (!power_ok(power)) add(problems, "Transmit power %d dBm isn't one of the choices", power);
     int two = 0, five = 0, other = 0;
@@ -960,6 +973,33 @@ static void check_gps(const check_t *c, pins_t *used) {
     if (strcmp(prefer, "gps") && strcmp(prefer, "fixed")) add(c->problems, "GPS: prefer must be gps or fixed");
 }
 
+static void check_now(const check_t *c) {
+    static const char *const modes[] = { "off", "gateway", "client", NULL };
+    const cJSON *now = get(get(c->doc, "esp32"), "espnow"), *fields = get(now, "fields"), *f;
+    cJSON *problems = c->problems;
+    const char *mode = str(now, "mode", "off"), *accept = str(now, "accept", "listed"), *to = str(now, "to", ""), *format = str(now, "format", "segap");
+    int channel = num(now, "channel", 0), every = num(now, "everyS", 60);
+    if (!one_of(mode, modes)) add(problems, "ESP-NOW: mode must be off, gateway or client");
+    if (strcmp(accept, "listed") && strcmp(accept, "all")) add(problems, "ESP-NOW: accept must be listed or all");
+    if (channel < 0 || channel > 13) add(problems, "ESP-NOW: channel must be 1-13, or 0 for automatic");
+    check_country(c->doc, channel, problems);
+    if (*to && !mac_ok(to)) add(problems, "ESP-NOW: '" NAME "' is not a MAC address", to);
+    if (strcmp(format, "segap") && strcmp(format, "json")) add(problems, "ESP-NOW: format must be segap or json");
+    if (every < 5 || every > 3600) add(problems, "ESP-NOW: the time between two messages must be 5-3600 seconds");
+    if (cJSON_GetArraySize(fields) > 16) add(problems, "ESP-NOW: at most 16 values");
+    else cJSON_ArrayForEach(f, fields) if (!now_field_ok(elem(f))) add(problems, "ESP-NOW: '" NAME "' is not a value this device can send", elem(f));
+    if (!strcmp(mode, "off")) return;
+    if (c->a->no_radio) later(c, "espnow", "ESP-NOW: this device has no radio of its own");
+    if (on_port(c->doc, ON_RADIO0) && on_5ghz(c->doc)) add(problems, "ESP-NOW needs 2.4 GHz: choose 2.4 GHz for the hotspot, or switch ESP-NOW off");
+}
+
+static void check_update(const cJSON *update, cJSON *problems) {
+    static const char *const ways[] = { "off", "github", "server", NULL };
+    int hour = num(update, "hour", 4);
+    if (!one_of(str(update, "auto", "off"), ways)) add(problems, "Updates: auto must be off, github or server");
+    if (hour < 0 || hour > 23) add(problems, "Updates: hour must be 0-23");
+}
+
 static void check_esp(const check_t *c) {
     const cJSON *doc = c->doc, *esp = get(doc, "esp32"), *storage = get(esp, "storage");
     cJSON *problems = c->problems;
@@ -975,6 +1015,8 @@ static void check_esp(const check_t *c) {
     check_gps(c, &used);
     int days = num(storage, "logDays", 30);
     if (days < 1 || days > 365) add(problems, "SD card: days must be 1-365");
+    check_now(c);
+    check_update(get(esp, "update"), problems);
 }
 
 static void check_kept(const cJSON *doc, cJSON *problems) {
@@ -1374,7 +1416,7 @@ uint32_t cfg_rules_diff(const cJSON *before, const cJSON *after) {
     cJSON_free(b);
     if (same) return 0;
     uint32_t bits = 0;
-    for (uint32_t bit = CFG_HOTSPOT; bit <= CFG_STORAGE; bit <<= 1) if (bit != CFG_OTHER && !same_part(before, after, bit)) bits |= bit;
+    for (uint32_t bit = CFG_HOTSPOT; bit <= CFG_THINGS; bit <<= 1) if (bit != CFG_OTHER && !same_part(before, after, bit)) bits |= bit;
     a = rest_text(before);
     b = rest_text(after);
     if (!a || !b || strcmp(a, b) || !bits) bits |= CFG_OTHER;

@@ -8,7 +8,7 @@ import { MantineProvider } from "@mantine/core";
 import { ModalsProvider } from "@mantine/modals";
 import { esp32Schema, linkHalowSchema, profileRadioSchema } from "@segap/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { existsSync, readFileSync } from "node:fs";
 import { useState, type ComponentType } from "react";
 import { MemoryRouter } from "react-router";
@@ -115,6 +115,24 @@ const ESP32: [string, () => void, unknown][] = [
   ["storage.backups", () => flip(part("SD card"), "A copy of the settings after each change"), false],
   ["storage.track", () => flip(part("SD card"), "Track of the position"), true],
   ["storage.enabled", () => flip(part("SD card"), "Use the SD card"), false],
+  ["espnow.accept", () => choose(part("ESP-NOW"), "Show", "Everything in reach"), "all"],
+  ["espnow.mode", () => choose(part("ESP-NOW"), "ESP-NOW is", /^Client/), "client"],
+  ["espnow.to", () => type(part("ESP-NOW"), "Send to", "0E:5E:A1:00:01:51"), "0E:5E:A1:00:01:51"],
+  ["espnow.format", () => choose(part("ESP-NOW"), "Format", /^JSON/), "json"],
+  ["espnow.everyS", () => type(part("ESP-NOW"), "Every (seconds)", "30"), 30],
+  ["espnow.fields", () => {
+    for (const x of ["rssi", "project.rain"]) {
+      // Mantine takes typing only into the focused input
+      act(() => field(part("ESP-NOW"), "Values").focus());
+      type(part("ESP-NOW"), "Values", x);
+      fireEvent.keyDown(field(part("ESP-NOW"), "Values"), { key: "Enter" });
+    }
+  }, ["rssi", "project.rain"]],
+  ["espnow.channel", () => type(part("ESP-NOW"), "Channel without Wi-Fi", "6"), 6],
+  ["espnow.longRange", () => flip(part("ESP-NOW"), "Long range"), true],
+  ["update.auto", () => choose(part("Updates"), "New versions install themselves", "From this management server"), "server"],
+  ["update.hour", () => type(part("Updates"), "After (hour of the day)", "23"), 23],
+  ["update.test", () => flip(part("Updates"), "Also test versions"), false],
 ];
 /** Set on another tab, or the same fields for each port. */
 const ELSEWHERE = ["halowRegion"];
@@ -143,7 +161,7 @@ describe("every setting of an ESP32 device has its field", () => {
     for (const k of named) expect([...covered].some((x) => x === k || x.startsWith(`${k}.`)), k).toBe(true);
   });
 
-  it("Hardware: uplinks, Wi-Fi to join, Ethernet, the USB ports, radio, GPS, SD card", () => {
+  it("Hardware: uplinks, Wi-Fi to join, Ethernet, the USB ports, radio, GPS, SD card, ESP-NOW, updates", () => {
     show(Esp32Editor);
     for (const [key, act, want] of ESP32) {
       act();
@@ -303,9 +321,20 @@ describe("every setting of an ESP32 device has its field", () => {
     expect(at("esp32/uplinks")).toEqual(["usb:u1", "eth", "wifi"]);
   }, 300_000);
 
+  it("ESP-NOW: a radio that can't do it yet says where its firmware is; one with 5 GHz what it costs", () => {
+    show(Esp32Editor, () => {}, { ...esp, board: { ...esp.board, espnow: false } });
+    expect(part("ESP-NOW").getByText(/need new firmware for the radio/)).toBeTruthy();
+    expect(part("ESP-NOW").queryByLabelText("ESP-NOW is")).toBeNull();
+    cleanup();
+    show(Esp32Editor, () => {}, { ...esp, board: { ...esp.board, bands: ["2g", "5g"] } });
+    expect(part("ESP-NOW").getByText(/works at 2.4 GHz/)).toBeTruthy();
+    choose(part("ESP-NOW"), "ESP-NOW is", "Off");
+    expect(part("ESP-NOW").queryByText(/works at 2.4 GHz/)).toBeNull();
+  }, 300_000);
+
   it("a device from before 0.3 is offered only what it knows", () => {
-    show(Esp32Editor, (c) => { c.esp32 = { uplinks: ["usb", "wifi", "eth"] }; }, { ...esp, board: { ...esp.board, carriers: false, gps: false, storage: false } });
-    for (const t of ["Ethernet", "USB Ethernet", "Main USB port", "SD card"]) expect(screen.queryByRole("region", { name: t })).toBeNull();
+    show(Esp32Editor, (c) => { c.esp32 = { uplinks: ["usb", "wifi", "eth"] }; }, { ...esp, board: { ...esp.board, carriers: false, gps: false, storage: false, updates: false, things: false, espnow: false } });
+    for (const t of ["Ethernet", "USB Ethernet", "Main USB port", "SD card", "ESP-NOW", "Updates"]) expect(screen.queryByRole("region", { name: t })).toBeNull();
     expect(part("WAN / Uplinks").queryByLabelText("Check of Wi-Fi")).toBeNull();
     expect(part("Location (GPS)").queryByLabelText("Share my position")).toBeNull();
   }, 300_000);

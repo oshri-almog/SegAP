@@ -28,6 +28,7 @@ import { setRound } from "./services/configsets.js";
 import { startLinuxUserSweeper } from "./services/linuxusers.js";
 import { ScheduleRunner } from "./services/schedules.js";
 import { Confirmer } from "./services/confirmer.js";
+import { offerAgain } from "./services/updates.js";
 import { JobRunner } from "./services/jobs.js";
 import { RemotePoller } from "./services/poller.js";
 import { TsHelper } from "./tailscale/helperclient.js";
@@ -142,6 +143,11 @@ async function main() {
     setRound(ctx).catch((err: unknown) => app.log.warn({ err }, "config set round failed"));
   }, 5 * 60_000);
   setEvery.unref();
+  // firmware for ESP32 devices: what they are offered has the time zone's offset in it, which summer time changes
+  const offerEvery = setInterval(() => {
+    offerAgain(ctx).catch((err: unknown) => app.log.warn({ err }, "offering firmware failed"));
+  }, 60 * 60_000);
+  offerEvery.unref();
   // the sets' schedules, checked every minute (CONFIG-SETS.md 3)
   const schedules = new ScheduleRunner(ctx);
   schedules.start();
@@ -150,6 +156,7 @@ async function main() {
     app.log.info(`${sig}: shutting down`);
     clearInterval(tidyEvery);
     clearInterval(setEvery);
+    clearInterval(offerEvery);
     schedules.stop();
     ctx.poller?.stop();
     ctx.confirmer?.stop();

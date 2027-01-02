@@ -676,6 +676,20 @@ PROTOCOL.md "Firmware images from the server" (`node.blob`) on the agents'. API.
 | Following the install | The existing confirmer and rollout paths: a firmware pending (`node_config_pending`, kind `firmware`) with the image's version, the version before and the boot id; kept once the unit runs it (POST /api/fwup/confirm), a roll back recorded, a reinstall of the running version followed until the restart and its `verify_note`. | One way to follow a firmware install, whether the unit downloaded it or was sent it. |
 | Restarts | A unit's boot id: `sys.boot` in a signed status read (1.10) wherever the confirmer and the rollouts need it, else the open GET /api/mgmt (not through a tunnel), else (1.9 through a tunnel) the uptime (`services/boot.ts`). | A tunnel carries signed requests only, so the open GET /api/mgmt never told a tunnelled unit's restart; the uptime is fragile (a quick restart between two reads, a clock that moves). |
 
+### Firmware for ESP32 devices (SegAP 0.4)
+
+PROTOCOL.md "ESP32 devices (0.4)", API.md "Firmware for ESP32 devices".
+
+| Topic | Decision | Why |
+|---|---|---|
+| Who begins | **The device asks**: it says what it runs (`updates.look`), is told what there is (`updates.offer`), and asks for the file (`updates.wanted`). | Its own rules decide when a file may come (the hour, no trial, no settings being tried, the version it gave up), also while nobody is here. An older device never hears any of it. |
+| A table of its own | `segap_images` beside `firmware_images`. | HaLowRouter's boards, versions and checks are others; a file of one can never be offered to the other. |
+| What it is for | Read from the file: board with chip revision, project, or the radio's chip and build. A file that doesn't say it isn't stored. | Another board's image has the same chip, but other pins: it could start, prove itself and have no radio. |
+| The permission | A switch on the device's own page, not in the configuration. | The server can write the configuration. With the setting alone, whoever takes over the server would own the firmware of the whole fleet. GitHub's releases need no switch, as before. |
+| The fleet's default | Written once into `esp32.update`, when a device enrolls or at an admin's click. | No third state "as the server says" that a device's page couldn't explain; its history shows where the setting is from. |
+
+### More on HaLowRouter's images
+
 - **Import from GitHub** (admins): a HaLowRouter release's images per board, each checked against the release's
   `SHA256SUMS.txt` and as an upload, stored all or none; for a site whose units have no internet, fed once from the server.
 - **Security**: only admins upload, import, download and delete images; operators install them (as they install a release

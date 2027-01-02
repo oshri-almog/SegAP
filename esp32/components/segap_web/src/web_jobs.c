@@ -309,7 +309,9 @@ static void answer_upload(httpd_req_t *r, esp_err_t e, const segap_why_t *why) {
     segap_update_status_t s = { 0 };
     segap_update_status(&s);
     cJSON *j = cJSON_CreateObject();
+    cJSON_AddStringToObject(j, "what", s.what == SEGAP_FW_RADIO ? "radio" : "device");
     cJSON_AddStringToObject(j, "version", s.version);
+    if (s.what == SEGAP_FW_RADIO) cJSON_AddNumberToObject(j, "build", s.build);
     cJSON_AddBoolToObject(j, "restarting", true);
     web_head(r, 200);
     web_json(r, j);

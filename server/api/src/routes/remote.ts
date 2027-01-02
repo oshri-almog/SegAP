@@ -21,13 +21,14 @@ import { blobIdFor, dropBlob, ensureBytes } from "../services/images.js";
 import { SEGAPD_UPGRADE_CAP } from "./software.js";
 
 /**
- * The commands a board may run for the server (its console_rules.c, 0.2.1 and 0.3): none of them takes a password. The
+ * The commands a board may run for the server (its console_rules.c, 0.2.1 to 0.4): none of them takes a password. The
  * audit log has such a line whole. Of every other line it has the first word only: the board refuses it, but what was
  * typed can hold a password or an enrollment code (`wifi <name> <password>`).
  */
 const KNOWN = [
   /^(help|status|tasks|mem|net|ts|plan|settings( keep| undo)?|ports( look)?|usb|gps( look| stop)?|card( eject| mount)?|pins|restart|flash|fw back|survey( 5g)?)$/,
   /^(log( \d+)?( app| radio| usb)?|log (prev|level .+)|safe( .+)?|uplink( (fault|use) .+)?|usb again( .+)?|gps play( .+)?|card list( .+)?|crash (show|panic|radio|hang-\S+))$/,
+  /^(things|radio( load| echo( \d+){0,2})?|update( (check|install)( github| server)?)?)$/,
   /^rc32 [0-9a-f]{12} (status|clients|config|log|uplink|gps( diag)?|(halow base|gps probe|gps listen|mesh|ping|battery|display|update|reboot|halowtest)( .+)?)$/i,
 ];
 export function auditedLine(line: string): string {

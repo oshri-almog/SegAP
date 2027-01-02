@@ -11,6 +11,7 @@ and no `on...=` attributes, and text from outside only ever goes into `textConte
 | `doc.js` | the configuration's document: names, roles, channels, and the changes that touch several places (`setJob`: "What is this board for?", `setPort`, `setCarrier`, `quickSetup`). Doesn't touch the page |
 | `map.js`, `map.css` | the network map |
 | `qr.js` | QR codes |
+| `updates.js` | the card "Updates" of the page System, and the note "The radio needs new firmware" of three pages |
 | `pages/*.js` | a page each: `pages.add({ id, title, group, icon, needs, open(root, ...), draw(status), poll(), close() })`, shown as `#/id/...` |
 | `main.js` | the phone's list of pages, login, start |
 

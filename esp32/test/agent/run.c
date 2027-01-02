@@ -811,9 +811,76 @@ static void scenario_features(void) {
     }
 }
 
+// What came with 0.4. The welcome of a server that can hand out firmware:
+static const char welcome_04[] = "{\"t\":\"welcome\",\"deviceId\":\"d2\",\"name\":\"Field P4\",\"time\":1798500000123,\"telemetry\":{\"intervalS\":60,\"watchIntervalS\":5},"
+    "\"server\":{\"version\":\"1.10\",\"features\":[\"login.ask\",\"updates\"]}}";
+static atomic_bool install_go, installing;
+static void slow_install(void) { installing = true; while (!install_go) usleep(1000); }
+static bool is_installing(void) { return installing; }
+static bool session_over(void) { return !upd_session; }
+
+static void scenario_updates(void) {
+    assert(upd_session == 1);                                   // connected, a server that can't
+    // the radio announces what it can: a new hello, and the server hears what this device would like to know
+    int old = conn;
+    lane_up = true;
+    upgrade();
+    char *t = hear_text("\"t\":\"hello\"", "updates.look");
+    assert(has(t, "\"espnow\"") && has(t, "\"things\"") && has(t, "\"updates\""));
+    say(welcome_04);
+    t = hear_text("updates.look", NULL);
+    assert(upd_session == 3 && has(t, "\"t\":\"evt\"") && has(t, "\"kind\":\"updates.look\",\"data\":{\"board\":\"osptek-p4c5-rev1\",\"project\":\"segap\""));
+    close(old);
+    ask("u1", "updates.offer", "{\"device\":null,\"radio\":{\"build\":1},\"utcOffsetMin\":0}");
+    hear_text("\"id\":\"u1\",\"ok\":true,\"data\":{}", "updates.look");
+    upd_events = 2;
+    hear_text("\"kind\":\"updates.wanted\",\"data\":{\"what\":\"radio\",\"sha256\":\"0123", "updates.look");
+    // the image comes as a blob; while it is written the connection goes on
+    image = make_image(300000, image_sum);
+    ask_piece("i0", 0);
+    hear_text("\"id\":\"i0\",\"ok\":true", NULL);
+    ask_piece("i1", 1);
+    hear_text("\"id\":\"i1\",\"ok\":true", NULL);
+    while_installing = slow_install;
+    ask("u2", "updates.image", "{\"what\":\"radio\",\"blobId\":\"img\",\"size\":300000,\"build\":1}");
+    wait_for(is_installing, "the image");
+    ask("u3", "updates.get", "{}");
+    hear_text("\"id\":\"u3\",\"ok\":true", "\"id\":\"u2\"");
+    install_go = true;
+    hear_text("\"id\":\"u2\",\"ok\":true,\"data\":{}", NULL);
+    assert(has(upd_image, "\"blobId\":\"img\""));
+    while_installing = NULL;
+    ask("d2", "node.blob.drop", "{\"blobId\":\"img\"}");
+    hear_text("\"id\":\"d2\",\"ok\":true", NULL);
+    free(image);
+    // the radio restarts: nobody signs in again for that. Once it stays away the server learns it
+    lane_up = false;
+    hear_for(40000);
+    lane_up = true;
+    hear_for(3000);
+    lane_up = false;
+    old = conn;
+    upgrade();
+    t = hear_text("\"t\":\"hello\"", NULL);
+    assert(!has(t, "\"espnow\"") && !has(t, "\"things\"") && has(t, "\"updates\""));
+    say(welcome);
+    hear_text("\"t\":\"tel\"", "updates.look");
+    close(old);
+    assert(upd_session == 1);
+    int before = upd_sessions;
+    refuse_all = true;
+    lose_server();
+    wait_for(session_over, "the end of the session");
+    assert(upd_sessions == before + 1);
+    refuse_all = false;
+    event(SEGAP_EVENT_ONLINE);
+    session_up();
+}
+
 static void scenario_card(void) {
     plan_now.storage.enabled = plan_now.storage.reports = true;
     card.state = SEGAP_CARD_READY;
+    things_text = THINGS(SENSOR("n:0e5ea1000051", ""));
     // away: each report also goes to the card, and leaves it once the server has it
     refuse_all = true;
     lose_server();
@@ -822,9 +889,10 @@ static void scenario_card(void) {
     assert(telbuf_count() >= 3);
     refuse_all = false;
     event(SEGAP_EVENT_ONLINE);
-    assert(has(session_with("tel.batch", NULL), "\"t\":\"tel\""));
+    char *t = session_with("tel.batch", NULL);
+    assert(has(t, "\"t\":\"tel\"") && !has(t, "\"things\"") && has(t, "\"update\":{"));
     wait_for(no_reports, "the end of the reports that were sent");
-    hear_text("\"t\":\"tel\"", "tel.batch");
+    assert(has(hear_text("\"t\":\"tel\"", "tel.batch"), "\"things\":{"));
     // after a restart only the card has them; another server's are not sent
     put_text("reports/5990000-d2.json", "{\"t\":\"tel\",\"seq\":7,\"time\":1797000000000}");
     put_text("reports/5990001-d2.json", "{\"t\":\"tel\",\"seq\":8,\"time\":1797000300000}");
@@ -848,6 +916,7 @@ static void scenario_card(void) {
 
 static void scenario_removed(void) {
     confirms_seen = 0;
+    int forgets = upd_forgets;
     ask_arm("a6", 15000, 2);
     hang_up(4001);                              // removed: the confirms are dropped, too
     wait_state(SEGAP_AGENT_REMOVED);
@@ -855,6 +924,7 @@ static void scenario_removed(void) {
     expect_quiet(20000);
     assert(!confirms_seen && !telbuf_count());
     wait_for(no_reports, "the reports on the card to go");
+    assert(upd_forgets == forgets + 1 && !upd_session);
     assert(((uint8_t *)nvs[nvs_find("server")].v)[1] == 1);         // remembered over a restart
     segap_agent_forget();
     wait_state(SEGAP_AGENT_OFF);
@@ -901,6 +971,8 @@ int main(void) {
     puts("trials ok");
     scenario_features();
     puts("features ok");
+    scenario_updates();
+    puts("updates ok");
     scenario_card();
     puts("card ok");
     scenario_removed();
