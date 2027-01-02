@@ -1576,7 +1576,8 @@ normal internet for good; not seen, as there was no login (seen since in the vir
 - Corrected: when both names are the same file there is nothing to do, and the third name is deleted. When no new name can be made (Tailscale has put a link there, or its socket is gone), segapd
   asks at the one it has. Only one at a time takes a socket, so none can move what another one has looked at. `TestTheSocketOfANodeIsItsOwn` has all these states with real files and Debian's `ln` and `mv`;
   16 pauses the stand-in for 12 and for 40 seconds with the exit node in use, 17 the real Tailscale.
-  After 12 seconds the network's internet went on through the exit node within 0.1 s, and never by the normal way. After 40 it had had the normal internet from about the twelfth second on, and was back at the
+  After 12 seconds the network's internet went on through the exit node within 0.1 s; in one of four such pauses it also had the normal internet for about 3 s, probably
+  because the 15 seconds of the next point were over by then. After 40 it had had the normal internet from about the twelfth second on, and was back at the
   exit node after 2 s. Without the correction 16 shows the network at the normal internet until Tailscale is started again.
 - **One slow answer doesn't cost the exit node.** segapd asks every 5 seconds and waits 5 seconds for the answer; after a failure it asks again at once. Only when nothing was answered for 15 seconds, which takes two or
   three questions in a row, is the exit node no longer used, and the first answer brings it back. So it was in 0.9.4-1. (While Tailscale is paused nothing goes through the exit node either way.)
@@ -1593,8 +1594,8 @@ normal internet for good; not seen, as there was no login (seen since in the vir
 - **Corrected** by what the device says: by the device's own log each of these goodbyes had the reason 4, "I hear nothing of you any more", and somebody who leaves gives 3 or 8. So with
   this driver a short visit with that goodbye counts, when the device is back within 35 seconds (§6.1). To count every short visit with a goodbye, whatever its reason, would also have worked for the
   recorded times (115, 59, 59 and 46 s, and never in the two good starts), but with a sensor that wakes up every few seconds the access point would have been started again and again.
-- With returns as recorded, the unit tests notice it after 83 seconds at the latest. In the machine (test 14: the same visits over the air, Debian's hostapd) it took 51 seconds, and a start
-  that nobody gets into was noticed after 48; a device that leaves as often because it wants to changes nothing. **Not tried with the adapter itself,** and whether the restart then cures it is unknown.
+- With returns as recorded, the unit tests notice it after 83 seconds at the latest. In the machine (test 14: the same visits over the air, Debian's hostapd) it took 50 to 65 seconds, and a start
+  that nobody gets into was noticed after 27 to 48; a device that leaves as often because it wants to changes nothing. **Not tried with the adapter itself,** and whether the restart then cures it is unknown.
 - No false alarm in a good start; one that was left on for 10 minutes had 587 of 587 pings.
 
 **GitHub's run for that commit is red,** for a fault of its message: it names the machine's test "73", and `vm.py` takes only the full name, `73-from-root`. So that
