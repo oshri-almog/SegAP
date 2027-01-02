@@ -1,0 +1,2 @@
+# OSPTEK ESP32-P4C5: an ESP32-C5 as the radio, 16 MB flash, a serial chip on UART0 (components/segap/src/boards.c)
+CONFIG_SEGAP_BOARD="osptek-p4c5"

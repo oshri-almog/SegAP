@@ -14,11 +14,21 @@ static const int8_t firebeetle_free[] = { 4, 5, 20, 21, 22, 23, 28, 29, 30, 31, 
 static const int8_t wifi6_gps[] = { 51, 52, -1 };
 static const int8_t wifi6_free[] = { 2, 3, 4, 5, 20, 21, 22, 23, 26, 27, 28, 29, 30, 31, 49, 50, 51, 52, -1 };
 
+static const int8_t osptek_gps[] = { 2, 3, 22, 23, -1 };
+static const int8_t osptek_free[] = { 1, 2, 3, 22, 23, 27, 28, 29, 30, 31, 32, 33, 46, 47, 48, 49, 50, 51, 52, -1 };
+
 static const segap_board_t boards[] = {
     { .id = "firebeetle2-p4", .model = "DFRobot FireBeetle 2 ESP32-P4", .tested = true, .radio = true, .console = SEGAP_CONSOLE_USB_JTAG,
       .usb_host = true, .led = 3, .button = 35, .eth = NO_ETH,
       .usb_main = true, .eth_spi = { .sclk = 20, .mosi = 21, .miso = 22, .cs = 23, .irq = 51, .rst = -1 }, .gps = { 32, 33, firebeetle_gps },
       .sd = { .clk = 43, .mosi = 44, .miso = 39, .cs = 42, .d1 = 40, .d2 = 41, .power = 45, .ldo = 4, .power_low = true }, .free_pins = firebeetle_free },
+    // Its high-speed port leads to the USB-A socket, or to the USB-C socket in the middle when that one has 5 V: boards go to USB-A. GPIO24/25 are
+    // on the header only. The slide switch gives the serial chip and BOOT to the P4 or to the radio. GPIO6 is wired to the radio, 7 to 13 and 53
+    // are the sound's, 4, 5, 20, 21 and 26 the display's and the camera's, 45 tells whether a card is in.
+    { .id = "osptek-p4c5", .model = "OSPTEK ESP32-P4C5", .tested = true, .radio = true, .console = SEGAP_CONSOLE_UART0,
+      .usb_host = true, .led = -1, .button = 35, .eth = NO_ETH,
+      .eth_spi = { .sclk = 30, .mosi = 29, .miso = 31, .cs = 28, .irq = 32, .rst = -1 }, .gps = { 2, 3, osptek_gps },
+      .sd = { .clk = 43, .mosi = 44, .miso = 39, .cs = 42, .d1 = 40, .d2 = 41, .power = -1, .ldo = 4 }, .free_pins = osptek_free },
     { .id = "waveshare-p4-wifi6", .model = "Waveshare ESP32-P4-WIFI6", .radio = true, .console = SEGAP_CONSOLE_UART0,
       .usb_host = true, .led = -1, .button = 35, .eth = NO_ETH, .eth_spi = { -1, -1, -1, -1, -1, -1 }, .gps = { 51, 52, wifi6_gps },
       .sd = { .clk = 43, .mosi = 44, .miso = 39, .cs = 42, .d1 = 40, .d2 = 41, .power = 45, .ldo = 4, .power_low = true }, .free_pins = wifi6_free },
