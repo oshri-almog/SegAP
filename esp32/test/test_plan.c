@@ -124,6 +124,34 @@ static void test_rig(void) {
     cJSON_Delete(d);
 }
 
+// MQTT with its password from the private part, the rtl433 app's part; the defaults without them
+static void test_mqtt(void) {
+    cJSON *d = cfg_rules_default("SegAP-0001", "test-pass-1");
+    build(d);
+    assert(!p.mqtt.enabled && p.mqtt.port == 1883 && !strcmp(p.mqtt.topic, "segap") && !strcmp(p.mqtt.prefix, "homeassistant") && p.mqtt.discovery && !p.mqtt.location && !p.mqtt.tls && !p.mqtt.commands);
+    assert(p.rtl433.events && !p.rtl433.undecoded && p.rtl433.discovery && p.rtl433.min_seen == 2 && p.rtl433.max_devices == 50);
+    cJSON_AddItemToObject(cJSON_GetObjectItem(d, "esp32"), "mqtt", J("{\"enabled\":true,\"host\":\"ha.lan\",\"tls\":true,\"username\":\"u\",\"password\":\"broker-pw\",\"topic\":\"t/x\",\"discovery\":false,\"commands\":true}"));
+    cJSON_AddItemToObject(cJSON_GetObjectItem(d, "esp32"), "rtl433", J("{\"mqtt\":{\"undecoded\":true,\"minSeen\":1,\"maxDevices\":7}}"));
+    build(d);
+    assert(p.mqtt.enabled && p.mqtt.tls && p.mqtt.port == 8883 && !strcmp(p.mqtt.host, "ha.lan") && !strcmp(p.mqtt.password, "broker-pw") && !strcmp(p.mqtt.username, "u") && !strcmp(p.mqtt.topic, "t/x") && !p.mqtt.discovery && p.mqtt.commands);
+    assert(p.rtl433.undecoded && p.rtl433.min_seen == 1 && p.rtl433.max_devices == 7);
+    cJSON_AddNumberToObject(cJSON_GetObjectItem(cJSON_GetObjectItem(d, "esp32"), "mqtt"), "port", 1884);
+    build(d);
+    assert(p.mqtt.port == 1884);
+    cJSON_Delete(d);
+}
+
+// esp32.update
+static void test_update(void) {
+    cJSON *d = cfg_rules_default("SegAP-0001", "test-pass-1");
+    build(d);
+    assert(p.update.by == SEGAP_AUTO_OFF && p.update.check_h == 24 && p.update.from_min == -1 && p.update.to_min == -1 && !p.update.pre);
+    cJSON_AddItemToObject(cJSON_GetObjectItem(d, "esp32"), "update", J("{\"auto\":\"github\",\"checkH\":6,\"window\":{\"from\":\"23:00\",\"to\":\"04:30\"},\"pre\":true}"));
+    build(d);
+    assert(p.update.by == SEGAP_AUTO_GITHUB && p.update.check_h == 6 && p.update.from_min == 1380 && p.update.to_min == 270 && p.update.pre);
+    cJSON_Delete(d);
+}
+
 static void test_radio(void) {
     memset(&mem, 0, sizeof mem);
     cJSON *d = J("{\"ssid\":\"S\",\"channel\":11,\"bandwidth40\":true,\"channel5\":44,\"width5\":40,\"bands\":[\"5g\"],\"groups\":[" NET("g1", "A", "a-pass-11", "192.168.4", ",\"on\":[\"radio0\"]") "," NET("g2", "B", "b-pass-22", "192.168.5", ",\"on\":[\"radio0\"]") "]}");
@@ -309,6 +337,6 @@ static void test_noise(void) {
 int main(void) {
     setbuf(stdout, NULL);
     srand(1);
-    test_old(); test_rig(); test_radio(); test_subnets(); test_no_room(); test_noise();
+    test_old(); test_rig(); test_mqtt(); test_update(); test_radio(); test_subnets(); test_no_room(); test_noise();
     puts("plan: all good");
 }

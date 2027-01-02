@@ -66,7 +66,8 @@ function make(scenario = "mesh", kept) {
   const state = () => {
     const bs = boards(), names = (config.esp32.uplinks || []).flatMap(u => u === "usb" ? config.usbLinks.filter(up).map(l => "usb:" + l.id) : [u]).filter(u => u !== "eth"), fine = u => scenario !== "offline" && u !== cut && (u === "wifi" ? !!config.esp32.wifi?.length && scenario !== "trouble" : !refused), wait = u => back?.name === u ? Math.max(0, Math.ceil((back.at - Date.now()) / 1000)) : 0, good = u => fine(u) && !wait(u);
     const current = pinned && pinned !== cut && pinned || names.find(good) || names.find(fine) || null, trialS = left(), used = config.esp32 || {};
-    return { product: "segap-p4", version: "0.3.0-1", model: "DFRobot FireBeetle 2 ESP32-P4", name: "segap-p4-0001", uptimeS: Math.floor((Date.now() - started) / 1000), timeMs: current ? Date.now() : null, online: !!current, uplink: current, safeMode: safe ? 1 : 0, lastStart: "restart", remote,
+    const mqtt = used.mqtt || {}, upd = used.update || {}, checked = times.check && Date.now() - times.check > 1500;
+    return { product: "segap-p4", version: "0.3.0-1", model: "DFRobot FireBeetle 2 ESP32-P4", caps: ["rtl433"], name: "segap-p4-0001", uptimeS: Math.floor((Date.now() - started) / 1000), timeMs: current ? Date.now() : null, online: !!current, uplink: current, safeMode: safe ? 1 : 0, lastStart: "restart", remote,
       uplinks: names.map((name, i) => { const ok = fine(name), id = name.slice(4); return { name, label: name === "wifi" ? "Wi-Fi" : config.usbLinks.find(l => l.id === id)?.name || name, state: name === current ? "ACTIVE" : ok ? "STANDBY" : "FAILED", up: ok, internet: ok || null, current: name === current, pinned: name === pinned,
         ip: ok ? "192.168.17" + i + ".2" : null, gateway: null, metric: 10 * (i + 1), rttMs: ok ? 21 + i * 9 : 0, sinceS: 840, backInS: name === current ? 0 : wait(name), rx: 1234567, tx: 234567, problem: ok ? null : name === cut ? "No answer from the internet" : name === "wifi" ? config.esp32.wifi?.length ? "Wrong password for Office" : null : "No answer from the board", ...(name === "wifi" ? { ssid: config.esp32.wifi?.[0]?.ssid || "", rssi: -58 } : {}) }; }),
       hotspot: { state: stopped ? "STOPPED" : "RUNNING", reason: stopped ? "Stopped by hand" : null, ssid: config.ssid, channel: config.channel || 6, ip: config.groups[0].gateway, clients: stopped ? [] : clients() },
@@ -77,7 +78,12 @@ function make(scenario = "mesh", kept) {
       notOn: [(used.usbPort?.use || "console") === "console" && "usbPort", !used.eth?.module && "eth", (used.gps?.mode || "off") === "off" && "gps", !used.storage?.enabled && "storage"].filter(Boolean),
       location: rich ? { lat: 52.5163, lon: 13.3777, accM: 6, ageS: 2, source: "board", serial: SERIAL(4) } : null, gps: { state: used.gps?.mode && used.gps.mode !== "off" ? "looking" : "off" },
       card: used.storage?.enabled ? { state: card, name: "SEGAP", totalMB: 29810, freeMB: 28904, error: null } : { state: "OFF", name: "", totalMB: 0, freeMB: 0, error: null },
-      config: { rev: rev(), trialS, trialBy: trialS ? "page" : null, steps: before && Date.now() < stepsEnd ? ["NET", "BOARDS"] : [] }, update: { state: "NONE", version: "", done: 0, size: 0, message: "", trial: firmware },
+      config: { rev: rev(), trialS, trialBy: trialS ? "page" : null, steps: before && Date.now() < stepsEnd ? ["NET", "BOARDS"] : [] }, update: { state: times.install ? "LOADING" : "NONE", version: times.install ? "0.3.1-1" : "", done: times.install ? 1200000 : 0, size: times.install ? 2400000 : 0, message: "", trial: firmware,
+        source: { repo: "oshri-almog/SegAP", tag: "esp32-v", asset: "segap" }, auto: upd.auto || "off", checkH: upd.checkH || 24, window: upd.window || null, pre: !!upd.pre,
+        busy: times.check && !checked ? "checking" : times.install ? "installing" : null, checked: checked ? { atMs: times.check, newest: "0.3.1-1", newer: true, name: "SegAP 0.3.1", url: "https://github.com/oshri-almog/SegAP/releases", prerelease: false, error: null } : null,
+        last: null, nextCheckS: upd.auto === "github" ? 540 : null, pending: null, refused: [] },
+      mqtt: { enabled: !!mqtt.enabled, state: mqtt.enabled ? "CONNECTED" : "OFF", broker: mqtt.enabled ? (mqtt.host || "") + ":" + (mqtt.port || (mqtt.tls ? 8883 : 1883)) : null, tls: !!mqtt.tls, error: null, sinceS: 600,
+        published: mqtt.enabled ? 1234 : 0, dropped: 0, connects: mqtt.enabled ? 1 : 0, queued: 0, topic: mqtt.enabled ? (mqtt.topic || "segap") + "/segap-p4-0001" : null, discovery: !!mqtt.enabled && mqtt.discovery !== false },
       crash: crashed ? { task: "sg_usb", version: "0.2.1-901", elfSha: "0123456789abcdef", pc: "0x4ff01234", reason: "assert failed: x (RA 0x4ff05678)", size: 41000 } : null, memory: { internalFree: 133000, internalMin: 101000, psramFree: 27500000 },
       warnings: scenario === "trouble" ? ["The hotspot's addresses 10.192.8.0/24 are also used by the Wi-Fi network Office. Change the hotspot's addresses."] : [] };
   };
@@ -173,6 +179,8 @@ function make(scenario = "mesh", kept) {
       case "POST remote": remote = !!b.on; return { body: {} };
       case "POST firmware": return { body: { version: "0.3.0-2", restarting: true } };
       case "POST firmware/keep": firmware = false; return { body: {} };
+      case "POST update/check": times.check = Date.now(); return { body: {} };
+      case "POST update/install": if (!b.version) return fail(400, "invalid", "version must look like 0.2.0-1"); times.install = Date.now(); return { body: {} };
       case "POST restart": started = Date.now(); return { body: {} };
       case "POST reset": case "POST ethernet/look": case "POST gps/look": case "POST card/format": case "POST board/clear": case "POST board/restart": return { body: {} };
     }

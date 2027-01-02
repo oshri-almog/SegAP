@@ -16,7 +16,7 @@
 #include "text.h"
 
 _Static_assert(CFG_HOTSPOT == SEGAP_CFG_HOTSPOT && CFG_UPLINKS == SEGAP_CFG_UPLINKS && CFG_USB == SEGAP_CFG_USB && CFG_OTHER == SEGAP_CFG_OTHER &&
-               CFG_PORTS == SEGAP_CFG_PORTS && CFG_GPS == SEGAP_CFG_GPS && CFG_STORAGE == SEGAP_CFG_STORAGE && CFG_TRIAL == SEGAP_CFG_TRIAL, "same bits");
+               CFG_PORTS == SEGAP_CFG_PORTS && CFG_GPS == SEGAP_CFG_GPS && CFG_STORAGE == SEGAP_CFG_STORAGE && CFG_MQTT == SEGAP_CFG_MQTT && CFG_TRIAL == SEGAP_CFG_TRIAL, "same bits");
 _Static_assert((int)CFG_BY_SERVER == SEGAP_BY_SERVER && (int)CFG_BY_PAGE == SEGAP_BY_PAGE && (int)CFG_BY_CONSOLE == SEGAP_BY_CONSOLE && (int)CFG_BY_BOARD == SEGAP_BY_BOARD &&
                (int)CFG_BY_ROLLBACK == SEGAP_BY_ROLLBACK && (int)CFG_BY_PAGE_TRIAL == SEGAP_BY_PAGE_TRIAL, "same names");
 _Static_assert((int)CFG_STEP_NET == SEGAP_STEP_NET && (int)CFG_STEP_BOARDS == SEGAP_STEP_BOARDS && (int)CFG_STEP_TAILNET == SEGAP_STEP_TAILNET && (int)CFG_STEP_RESTART == SEGAP_STEP_RESTART, "same steps");
@@ -314,9 +314,9 @@ static const char *who(segap_by_t by) {
 // the revision doesn't change here.
 static void report(uint32_t bits, segap_by_t by) {
     const bool waits = store.next.doc;
-    segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "configuration changed by %s:%s%s%s%s%s%s%s, revision %.8s%s", who(by), bits & CFG_HOTSPOT ? " networks" : "",
+    segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "configuration changed by %s:%s%s%s%s%s%s%s%s, revision %.8s%s", who(by), bits & CFG_HOTSPOT ? " networks" : "",
               bits & CFG_UPLINKS ? " uplinks" : "", bits & CFG_USB ? " boards" : "", bits & CFG_PORTS ? " ports" : "", bits & CFG_GPS ? " GPS" : "",
-              bits & CFG_STORAGE ? " card" : "", bits & CFG_OTHER ? " other" : "", stored_rev(), waits ? ", counts after safe mode" : store.trial ? ", on trial" : "");
+              bits & CFG_STORAGE ? " card" : "", bits & CFG_MQTT ? " MQTT" : "", bits & CFG_OTHER ? " other" : "", stored_rev(), waits ? ", counts after safe mode" : store.trial ? ", on trial" : "");
     if (!waits) {
         uint32_t number = make_plan();
         guard(true);

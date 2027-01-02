@@ -383,6 +383,8 @@ static cJSON *router(const segap_hotspot_t *h, const segap_plan_t *p) {
     free(s);
     cJSON_AddItemToObject(o, "ports", ports(p));
     cJSON_AddItemToObject(o, "gps", tel_gps());
+    cJSON_AddItemToObject(o, "mqtt", segap_mqtt_status_json());         // esp32.mqtt: broker, state, counters
+    segap_release_status(cJSON_AddObjectToObject(o, "update"));         // esp32.update: releases, the last try, what went back
     cJSON_AddNumberToObject(o, "safeMode", segap_safe_mode());
     segap_crash_t c;
     char crash[200];

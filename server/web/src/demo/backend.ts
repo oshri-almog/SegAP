@@ -38,6 +38,10 @@ import {
   machineNameSchema,
   retentionProblem,
   settingsSchema,
+  autoUpgradeDecision,
+  newerVersion,
+  readEsp32,
+  type SoftwareAuto,
 } from "@segap/shared";
 import { bestAp, coverage, recommendations, track } from "./geo";
 import { answerLoginRequest, esp32Api } from "./esp32Api";
@@ -72,12 +76,6 @@ export interface Answer {
   body: unknown;
 }
 
-/** a newer than b: numbers compared part by part, as the router's Software card does (0.9.2-1 > 0.9.1-1). */
-function newerVersion(a: string, b: string): boolean {
-  const pa = a.split(/[.-]/).map(Number), pb = b.split(/[.-]/).map(Number);
-  for (let i = 0; i < Math.min(pa.length, pb.length); i++) if (pa[i] !== pb[i]) return (pa[i] ?? 0) > (pb[i] ?? 0);
-  return pa.length > pb.length;
-}
 
 const ok = (body: unknown): Answer => ({ status: 200, body });
 const fail = (status: number, code: string, message: string, details?: unknown): Answer => ({
@@ -261,6 +259,16 @@ export class DemoBackend {
 
   /* ---------------------------------------------------------------- helpers */
 
+  /** GET /software `auto` of an ESP32 device: its `esp32.update`, and the server's last look as the decision gives it now. */
+  private softwareAuto(p: PhoneModel): SoftwareAuto {
+    const u = readEsp32(p.config).update;
+    const a = p.esp32!.autoUpdate;
+    const d = autoUpgradeDecision({ update: u, current: p.appVersion, running: false, releases: p.esp32!.releases, rolledBack: a.rolledBack, now: Date.now() });
+    const note = "skip" in d ? d.skip : `upgrading to ${d.upgrade}`;
+    return { source: u.auto, checkH: u.checkH, window: u.window, pre: u.pre, timeZone: "UTC", checkedAt: u.auto === "server" ? a.checkedAt : null,
+      note: u.auto === "server" ? note : null, lastTry: a.lastTry, rolledBack: a.rolledBack };
+  }
+
   private audit(action: string, targetType: string | null, targetId: string | null, summary: string, details: unknown = null): AuditEntry {
     const e = addAudit(this.world, action, targetType, targetId, summary, details);
     this.emit({ type: "audit", entry: e });
@@ -438,26 +446,27 @@ export class DemoBackend {
       // GitHub does) and upgrade to a newer one at once
       if (p.platform !== "openwrt") return invalid("only routers upgrade SegAP from a release (phones update the app)");
       if (!p.online) return fail(423, "offline", "the device is not connected");
-      const releases = p.esp32 ? [
-        { version: "0.3.0-1", name: "SegAP for ESP32-P4 0.3.0-1", prerelease: true, published: "2027-01-01T12:00:00Z" },
-      ] : [
+      const releases = p.esp32 ? p.esp32.releases : [
         { version: "0.9.4-1", name: "SegAP for OpenWrt 0.9.4-1", prerelease: true, published: "2026-12-29T13:00:00Z" },
         { version: "0.9.2-1", name: "SegAP for OpenWrt 0.9.2-1", prerelease: true, published: "2026-12-25T13:45:41Z" },
         { version: "0.9.1-1", name: "SegAP for OpenWrt 0.9.1-1", prerelease: true, published: "2026-12-24T20:46:28Z" },
       ];
       const newer = releases.find((r) => newerVersion(r.version, p.appVersion));
-      const status = { running: false, current: p.appVersion, edition: "full", ...(p.lastUpgrade ? { result: p.lastUpgrade } : {}) };
+      const edition = p.esp32 ? "esp32" : "full";
+      const lastResult = p.lastUpgrade ?? (p.esp32?.autoUpdate.lastTry?.outcome === "rolled-back"
+        ? { ok: false, from: p.esp32.autoUpdate.lastTry.from ?? "", to: p.esp32.autoUpdate.lastTry.version, rolledBack: true, message: p.esp32.autoUpdate.lastTry.message ?? "" } : undefined);
+      const status = { running: false, current: p.appVersion, edition, ...(lastResult ? { result: lastResult } : {}) };
       if (sub === "software" && m === "GET")
         return ok({ supported: true, version: p.appVersion, status, releasesError: null,
-          releases: { current: p.appVersion, edition: "full", releases, ...(newer ? { newer: newer.version } : {}) } });
+          releases: { current: p.appVersion, edition, releases, ...(newer ? { newer: newer.version } : {}) }, ...(p.esp32 ? { auto: this.softwareAuto(p) } : {}) });
       if (sub === "software/status" && m === "GET") return ok(status);
       if (sub === "software/upgrade" && m === "POST") {
         const v = str(b, "version") ?? "";
         if (!releases.some((r) => r.version === v)) return invalid(`there is no release ${v}`);
         if (!newerVersion(v, p.appVersion)) return invalid(`${v} is not newer than ${p.appVersion}`);
-        p.lastUpgrade = { ok: true, from: p.appVersion, to: v, message: `segap ${p.appVersion} -> ${v}: done` };
+        p.lastUpgrade = { ok: true, from: p.appVersion, to: v, message: p.esp32 ? `SegAP ${v} runs` : `segap ${p.appVersion} -> ${v}: done` };
         p.appVersion = v;
-        return ok({ phase: "started", version: v, from: p.lastUpgrade.from, edition: "full", files: [] });
+        return ok({ phase: "started", version: v, from: p.lastUpgrade.from, edition, files: [] });
       }
     }
     if (sub === "ts" && m === "GET") {

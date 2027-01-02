@@ -118,6 +118,19 @@ static const spec_t storage_keys[] = {
     { "enabled", 'b', CFG_STORAGE, "false", NULL },
     { "logs", 'b', CFG_STORAGE, "true", NULL }, { "reports", 'b', CFG_STORAGE, "true", NULL }, { "traffic", 'b', CFG_STORAGE, "true", NULL },
     { "backups", 'b', CFG_STORAGE, "true", NULL }, { "track", 'b', CFG_STORAGE, "false", NULL }, { "logDays", 'n', CFG_STORAGE, "30", NULL }, { 0 } };
+static const spec_t mqtt_keys[] = {
+    { "enabled", 'b', CFG_MQTT, "false", NULL }, { "host", 's', CFG_MQTT, "\"\"", NULL }, { "port", 'n', CFG_MQTT, "0", NULL },
+    { "tls", 'b', CFG_MQTT, "false", NULL }, { "username", 's', CFG_MQTT, "\"\"", NULL }, { "password", 's', CFG_MQTT, "\"\"", NULL },
+    { "clientId", 's', CFG_MQTT, "\"\"", NULL }, { "topic", 's', CFG_MQTT, "\"segap\"", NULL }, { "discovery", 'b', CFG_MQTT, "true", NULL },
+    { "discoveryPrefix", 's', CFG_MQTT, "\"homeassistant\"", NULL }, { "location", 'b', CFG_MQTT, "false", NULL }, { "commands", 'b', CFG_MQTT, "false", NULL }, { 0 } };
+static const spec_t rtl433_mqtt_keys[] = {
+    { "events", 'b', CFG_MQTT, "true", NULL }, { "undecoded", 'b', CFG_MQTT, "false", NULL }, { "discovery", 'b', CFG_MQTT, "true", NULL },
+    { "minSeen", 'n', CFG_MQTT, "2", NULL }, { "maxDevices", 'n', CFG_MQTT, "50", NULL }, { 0 } };
+static const spec_t rtl433_keys[] = { { "mqtt", 'o', CFG_MQTT, "{}", rtl433_mqtt_keys }, { 0 } };
+// Who installs releases by itself: nothing on the device's air or wires changes, so no trial (OTHER)
+static const spec_t window_keys[] = { { "from", 's', 0, NULL, NULL }, { "to", 's', 0, NULL, NULL }, { 0 } };
+static const spec_t update_keys[] = {
+    { "auto", 's', 0, NULL, NULL }, { "checkH", 'n', 0, NULL, NULL }, { "window", 'o', 0, NULL, window_keys }, { "pre", 'b', 0, NULL, NULL }, { 0 } };
 static const spec_t esp_keys[] = {
     { "uplinks", 'S', CFG_UPLINKS, "[\"usb\",\"wifi\",\"eth\"]", NULL },
     { "uplinkFailbackS", 'n', CFG_UPLINKS, "60", NULL },
@@ -133,6 +146,9 @@ static const spec_t esp_keys[] = {
     { "usbPort", 'o', CFG_PORTS, "{}", usbport_keys },
     { "gps", 'o', CFG_GPS, "{}", gps_keys },
     { "storage", 'o', CFG_STORAGE, "{}", storage_keys },
+    { "mqtt", 'o', CFG_MQTT, "{}", mqtt_keys },
+    { "rtl433", 'o', CFG_MQTT, "{}", rtl433_keys },
+    { "update", 'o', 0, NULL, update_keys },
     { 0 } };
 static const spec_t top_keys[] = {
     { "ssid", 's', CFG_HOTSPOT, "\"\"", NULL },
@@ -960,6 +976,58 @@ static void check_gps(const check_t *c, pins_t *used) {
     if (strcmp(prefer, "gps") && strcmp(prefer, "fixed")) add(c->problems, "GPS: prefer must be gps or fixed");
 }
 
+// Topics: letters, digits, - _ /, not at the ends. max: bytes
+static bool topic_ok(const char *s, size_t max) {
+    size_t n = strlen(s);
+    return n >= 1 && n <= max && strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_/") == n && s[0] != '/' && s[n - 1] != '/';
+}
+static bool host_ok(const char *s) {
+    size_t n = strlen(s);
+    return strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") == n && s[0] != '.' && s[0] != '-' && s[n - 1] != '.' && !strstr(s, "..");
+}
+
+static void check_mqtt(const check_t *c) {
+    const cJSON *esp = get(c->doc, "esp32"), *m = get(esp, "mqtt"), *r = get(get(esp, "rtl433"), "mqtt");
+    cJSON *problems = c->problems;
+    const char *host = str(m, "host", ""), *password = str(m, "password", "");
+    int port = num(m, "port", 0), seen = num(r, "minSeen", 2), most = num(r, "maxDevices", 50);
+    if (!*host) { if (flag(m, "enabled", false)) add(problems, "MQTT: type the broker's name or address"); }
+    else if (strlen(host) > 64) add(problems, "MQTT: the broker's name is longer than 64 characters");
+    else if (!host_ok(host)) add(problems, "MQTT: '" NAME "' is not a name or an address", host);
+    if (port < 0 || port > 65535) add(problems, "MQTT: port must be 0-65535");
+    if (sg_runes(str(m, "username", "")) > 64) add(problems, "MQTT: the user name is longer than 64 characters");
+    if (!strcmp(password, MASK)) password = str(c->pw, CFG_PW_MQTT, NULL);
+    if (!password) add(problems, "MQTT: type the password");
+    else if (sg_runes(password) > 64) add(problems, "MQTT: the password is longer than 64 characters");
+    if (sg_runes(str(m, "clientId", "")) > 64) add(problems, "MQTT: the client id is longer than 64 characters");
+    if (!topic_ok(str(m, "topic", "segap"), 64)) add(problems, "MQTT: the topic must be 1-64 letters, digits, - _ or /, and can't begin or end with /");
+    if (!topic_ok(str(m, "discoveryPrefix", "homeassistant"), 32))
+        add(problems, "MQTT: the discovery prefix must be 1-32 letters, digits, - _ or /, and can't begin or end with /");
+    if (seen < 1 || seen > 10) add(problems, "MQTT: minSeen must be 1-10");
+    if (most < 1 || most > 200) add(problems, "MQTT: maxDevices must be 1-200");
+}
+
+// "HH:MM", 00:00 to 23:59: minutes since midnight, -1 = not a time
+int cfg_rules_clock(const char *s) {
+    if (!s || strlen(s) != 5 || s[2] != ':' || strspn(s, "0123456789:") != 5 || strchr(s + 3, ':') || strchr(s, ':') != s + 2) return -1;
+    int h = (s[0] - '0') * 10 + s[1] - '0', m = (s[3] - '0') * 10 + s[4] - '0';
+    return h < 24 && m < 60 ? h * 60 + m : -1;
+}
+
+static void check_update(const check_t *c) {
+    static const char *const autos[] = { "off", "github", "server", NULL };
+    const cJSON *u = get(get(c->doc, "esp32"), "update"), *w = get(u, "window");
+    const char *a = str(u, "auto", "off");
+    int every = num(u, "checkH", 24);
+    if (!one_of(a, autos)) add(c->problems, "Updates: auto must be off, github or server");
+    else if (!strcmp(a, "github") && c->a->no_releases) later(c, "releases", "Updates: this firmware has no releases to install by itself");
+    if (every < 1 || every > 168) add(c->problems, "Updates: checkH must be 1-168 hours");
+    if (!w) return;
+    int from = cfg_rules_clock(str(w, "from", "")), to = cfg_rules_clock(str(w, "to", ""));
+    if (from < 0 || to < 0) add(c->problems, "Updates: the window needs from and to as times like 02:00");
+    else if (from == to) add(c->problems, "Updates: the window's from and to can't be the same");
+}
+
 static void check_esp(const check_t *c) {
     const cJSON *doc = c->doc, *esp = get(doc, "esp32"), *storage = get(esp, "storage");
     cJSON *problems = c->problems;
@@ -975,6 +1043,8 @@ static void check_esp(const check_t *c) {
     check_gps(c, &used);
     int days = num(storage, "logDays", 30);
     if (days < 1 || days > 365) add(problems, "SD card: days must be 1-365");
+    check_mqtt(c);
+    check_update(c);
 }
 
 static void check_kept(const cJSON *doc, cJSON *problems) {
@@ -1019,6 +1089,9 @@ void cfg_rules_warn(const cJSON *doc, cJSON *warnings) {
         cJSON_ArrayForEach(v, get(g, "on")) if (on_rank(doc, elem(v)) == ON_NO_LINK) add(warnings, "%s: the USB link of '" NAME "' no longer exists, so the network isn't on that board", name.t, elem(v));
         if (!on_bits(doc, g)) add(warnings, "%s is on no radio or port: choose one under \"Radios and ports\"", name.t);
     }
+    const cJSON *esp = get(doc, "esp32"), *m = get(esp, "mqtt");
+    if (flag(m, "enabled", false) && flag(m, "location", false) && !flag(get(esp, "gps"), "share", true))
+        add(warnings, "MQTT: the position isn't published while \"Share my position\" is off");
 }
 
 // ---------------------------------------------------------------- the stored text
@@ -1152,6 +1225,18 @@ static bool take_halow_passwords(cJSON *doc, const cJSON *cur_pw, cJSON *pw) {
     }
     return true;
 }
+// The broker's password, in the same way; none (or "") means none. The mask keeps the stored one only for the same broker: a new host
+// needs its password typed (as a renamed Wi-Fi network does), else the check says "type the password".
+static bool take_mqtt_password(cJSON *doc, const cJSON *cur, const cJSON *cur_pw, cJSON *pw) {
+    cJSON *m = get(get(doc, "esp32"), "mqtt");
+    const char *p = cJSON_IsObject(m) ? str(m, "password", "") : "";
+    if (!*p) return true;
+    bool same_broker = !strcmp(str(m, "host", ""), str(get(get(cur, "esp32"), "mqtt"), "host", ""));
+    if (!strcmp(p, MASK)) p = same_broker ? str(cur_pw, CFG_PW_MQTT, NULL) : NULL;
+    if (p && !put_str(pw, CFG_PW_MQTT, p)) return false;
+    return put_str(m, "password", MASK);
+}
+
 bool cfg_rules_hide(cJSON *doc, cJSON *pw) {
     for (cJSON *e = pw->child, *next; e; e = next) {        // of links that are gone
         next = e->next;
@@ -1165,7 +1250,7 @@ bool cfg_rules_hide(cJSON *doc, cJSON *pw) {
 static bool carry_secrets(const cJSON *cur_pw, cJSON *pw) {
     const cJSON *e;
     cJSON_ArrayForEach(e, cur_pw) {
-        if (!e->string || strlen(e->string) <= 32 || !strncmp(e->string, CFG_PW_HALOW, sizeof CFG_PW_HALOW - 1)) continue;
+        if (!e->string || strlen(e->string) <= 32 || !strncmp(e->string, CFG_PW_HALOW, sizeof CFG_PW_HALOW - 1) || !strcmp(e->string, CFG_PW_MQTT)) continue;
         if (!put(pw, e->string, cJSON_Duplicate(e, true))) return false;
     }
     return true;
@@ -1265,7 +1350,7 @@ cJSON *cfg_rules_prepare(const cJSON *doc, const cJSON *cur, const cJSON *cur_pw
         cJSON_DeleteItemFromObjectCaseSensitive(d, "esp32");
         if (mine) ok = put(d, "esp32", cJSON_Duplicate(mine, true));
     }
-    ok = ok && unmask_groups(d, cur) && take_wifi_passwords(d, cur, cur_pw, *pw) && take_halow_passwords(d, cur_pw, *pw) && carry_secrets(cur_pw, *pw);
+    ok = ok && unmask_groups(d, cur) && take_wifi_passwords(d, cur, cur_pw, *pw) && take_halow_passwords(d, cur_pw, *pw) && take_mqtt_password(d, cur, cur_pw, *pw) && carry_secrets(cur_pw, *pw);
     if (ok) tidy_serials(d);
     ok = ok && forget_links(d, cur) && number_links(d) && sync_profiles(d) && name_networks(d);
     if (ok) return d;
@@ -1374,7 +1459,7 @@ uint32_t cfg_rules_diff(const cJSON *before, const cJSON *after) {
     cJSON_free(b);
     if (same) return 0;
     uint32_t bits = 0;
-    for (uint32_t bit = CFG_HOTSPOT; bit <= CFG_STORAGE; bit <<= 1) if (bit != CFG_OTHER && !same_part(before, after, bit)) bits |= bit;
+    for (uint32_t bit = CFG_HOTSPOT; bit <= CFG_MQTT; bit <<= 1) if (bit != CFG_OTHER && !same_part(before, after, bit)) bits |= bit;
     a = rest_text(before);
     b = rest_text(after);
     if (!a || !b || strcmp(a, b) || !bits) bits |= CFG_OTHER;
@@ -1441,6 +1526,8 @@ static void mask_list(cJSON *list) {
     if (cJSON_IsArray(list)) cJSON_ArrayForEach(v, list) if (cJSON_IsObject(v) && *str(v, "password", "")) put_str(v, "password", MASK);
 }
 void cfg_rules_mask(cJSON *doc) {
+    cJSON *m = get(get(doc, "esp32"), "mqtt");
+    if (cJSON_IsObject(m) && *str(m, "password", "")) put_str(m, "password", MASK);
     mask_list(get(doc, "groups"));
     mask_list(get(get(doc, "esp32"), "wifi"));
     const cJSON *l;
@@ -1453,7 +1540,8 @@ void cfg_rules_mask(cJSON *doc) {
 static uint32_t pw_missing(const cJSON *a, const cJSON *b) {      // in b, or different there
     uint32_t bits = 0;
     const cJSON *e;
-    cJSON_ArrayForEach(e, a) if (!cJSON_Compare(e, cJSON_GetObjectItemCaseSensitive(b, e->string), true)) bits |= strlen(e->string) > 32 ? strncmp(e->string, CFG_PW_HALOW, sizeof CFG_PW_HALOW - 1) ? CFG_OTHER : CFG_USB : CFG_UPLINKS;
+    cJSON_ArrayForEach(e, a) if (!cJSON_Compare(e, cJSON_GetObjectItemCaseSensitive(b, e->string), true))
+        bits |= strlen(e->string) <= 32 ? CFG_UPLINKS : !strncmp(e->string, CFG_PW_HALOW, sizeof CFG_PW_HALOW - 1) ? CFG_USB : !strcmp(e->string, CFG_PW_MQTT) ? CFG_MQTT : CFG_OTHER;
     return bits;
 }
 uint32_t cfg_rules_diff_pw(const cJSON *before, const cJSON *after) { return pw_missing(before, after) | pw_missing(after, before); }

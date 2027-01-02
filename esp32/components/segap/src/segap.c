@@ -104,6 +104,7 @@ static void start_all(void) {
     start("agent", segap_agent_start);
     start("web server", segap_web_start);
     if (!(ident.flags & SEGAP_FLAG_NO_CONSOLE)) start("console", segap_console_start);
+    start("MQTT", segap_mqtt_start);
     start("GPS", segap_gps_start);
     start("SD card", segap_store_start);
     segap_starting(NULL);       // for a driver that forgot to say so: it stays suspected for a minute, not for good
@@ -209,17 +210,36 @@ static bool product_ok(const char *s) {
     return n >= 1 && n <= 24 && strspn(s, "abcdefghijklmnopqrstuvwxyz0123456789-") == n && s[0] != '-' && s[n - 1] != '-';
 }
 
+// "owner/name" on GitHub, a tag's beginning, an image's: all three or none
+static bool word_ok(const char *s, size_t max, int slashes) {
+    size_t n = s ? strlen(s) : 0;
+    if (n < 1 || n > max || strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/") != n) return false;
+    for (const char *p = s; *p; p++) slashes -= *p == '/';
+    return !slashes && s[0] != '/' && s[n - 1] != '/';
+}
+static bool release_ok(const segap_config_t *c) {
+    if (!c->release_repo && !c->release_tag && !c->release_asset) return true;
+    return word_ok(c->release_repo, sizeof ident.release_repo - 1, 1) && word_ok(c->release_tag, sizeof ident.release_tag - 1, 0) &&
+           word_ok(c->release_asset, sizeof ident.release_asset - 1, 0);
+}
+
 esp_err_t segap_start(const segap_config_t *c) {
     static atomic_bool started;
     const segap_board_t *b = c ? segap_board_find(c->board ? c->board : CONFIG_SEGAP_BOARD) : NULL;
-    if (!b || !product_ok(c->product) || !sg_version_ok(c->version) || (c->hotspot_name && strlen(c->hotspot_name) > 32)) return ESP_ERR_INVALID_ARG;
+    if (!b || !product_ok(c->product) || !sg_version_ok(c->version) || (c->hotspot_name && strlen(c->hotspot_name) > 32) || !release_ok(c)) return ESP_ERR_INVALID_ARG;
     if (atomic_exchange(&started, true)) return ESP_ERR_INVALID_STATE;
+    core_caps_close();
     esp_err_t watched = core_supervisor_start(), port = core_main_port_start();
     board = b;
     strlcpy(ident.product, c->product, sizeof ident.product);
     strlcpy(ident.version, c->version, sizeof ident.version);
     strlcpy(hotspot_name, c->hotspot_name ? c->hotspot_name : "", sizeof hotspot_name);
     ident.flags = c->flags;
+    if (c->release_repo) {
+        strlcpy(ident.release_repo, c->release_repo, sizeof ident.release_repo);
+        strlcpy(ident.release_tag, c->release_tag, sizeof ident.release_tag);
+        strlcpy(ident.release_asset, c->release_asset, sizeof ident.release_asset);
+    }
     esp_err_t e = esp_read_mac(ident.mac, ESP_MAC_BASE);
     const uint8_t *m = ident.mac;
     snprintf(ident.mac_text, sizeof ident.mac_text, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);

@@ -172,16 +172,19 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
   });
 
   /**
-   * What has its password in the device's configuration: Wi-Fi networks, its own and those it joins, and the USB links with a
-   * HaLow network of their own.
+   * What has its password in the device's configuration: Wi-Fi networks, its own and those it joins, the USB links with a
+   * HaLow network of their own, and an ESP32 device's MQTT broker.
    */
-  const passwordsIn = async (id: string): Promise<{ networks: string[]; halowLinks?: string[] }> => {
+  const passwordsIn = async (id: string): Promise<{ networks: string[]; halowLinks?: string[]; mqttBroker?: string }> => {
     const c = (await latestRevision(ctx.db, ctx.ring, "device", id, false))?.config ?? {};
     const names = (list: unknown, key: string) => (Array.isArray(list) ? list : []).map((x) => (x as Record<string, unknown> | null)?.[key]);
     const all = [...names(c["groups"], "name"), ...names((c["esp32"] as Record<string, unknown> | undefined)?.["wifi"], "ssid")];
     const halow = (Array.isArray(c["usbLinks"]) ? (c["usbLinks"] as Record<string, unknown>[]) : [])
       .filter((l) => !!(l["halow"] as Record<string, unknown> | null | undefined)?.["password"]).map((l) => String(l["name"] || l["id"]));
-    return { networks: [...new Set(all.filter((x): x is string => typeof x === "string" && x !== ""))], ...(halow.length ? { halowLinks: halow } : {}) };
+    const mqtt = (c["esp32"] as { mqtt?: { host?: unknown; password?: unknown } | null } | undefined)?.mqtt;
+    const broker = mqtt?.password && typeof mqtt.host === "string" && mqtt.host ? mqtt.host : null;
+    return { networks: [...new Set(all.filter((x): x is string => typeof x === "string" && x !== ""))], ...(halow.length ? { halowLinks: halow } : {}),
+      ...(broker ? { mqttBroker: broker } : {}) };
   };
 
   /* ---------------------------------------------------------------- config */

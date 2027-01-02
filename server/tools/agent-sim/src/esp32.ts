@@ -4,11 +4,11 @@
  * which the device asks the server for; RC32 C carries Yard cams on HaLow, has a GPS receiver, and went back from a setting.
  *
  * It checks a configuration with the shared rules (esp32Problems), fills in the networks' Wi-Fi names, keeps the passwords
- * of Wi-Fi uplinks and HaLow links to itself (the server gets the mask), gives each network's further radios a /26, and writes
+ * of Wi-Fi uplinks, HaLow links and its MQTT broker to itself (the server gets the mask), gives each network's further radios a /26, and writes
  * names, passwords and channels to the boards. It answers the requests of 0.2.1 and 0.3; its SD card is a list of files.
  */
 import {
-  allProblems, CAP_ADDRESSING, CAP_AUTO24, CAP_CARRIERS, CAP_COREDUMP, CAP_CONSOLE, CAP_ESP32, CAP_GPS, CAP_INSTALL, CAP_LOGIN_ASK, CAP_MULTINET,
+  allProblems, CAP_ADDRESSING, CAP_AUTO24, CAP_CARRIERS, CAP_COREDUMP, CAP_CONSOLE, CAP_ESP32, CAP_GPS, CAP_INSTALL, CAP_LOGIN_ASK, CAP_MQTT, CAP_MULTINET,
   CAP_STORAGE, CAP_TRIAL, CAP_TS_ROUTES, CAP_UPLINK_USE, CAP_USB_APPLY, carriersIn, carriersOf, esp32BoardOf, esp32FactsOf, mapEsp32Secrets, parseCarrier,
   readEsp32, readPhoneConfig, SECRET_MASK, segapIpv4, uplinkName, wifiNames,
 } from "@segap/shared";
@@ -28,7 +28,7 @@ const WHERE: Record<string, string> = { [P4_BOARDS.xiao]: "hub 1", [P4_BOARDS.a]
 const macOf = (hex: string, first = hex.slice(0, 2)) => `${first}${hex.slice(2)}`.match(/../g)!.join(":");
 /** What the SegAP 0.3 firmware announces beside a relaying agent's. */
 export const P4_CAPS = ["openwrt", "usb-boards", "uplinks", CAP_ESP32, CAP_AUTO24, CAP_ADDRESSING, CAP_CONSOLE, CAP_COREDUMP, CAP_INSTALL, CAP_TRIAL, CAP_CARRIERS,
-  CAP_UPLINK_USE, CAP_TS_ROUTES, CAP_LOGIN_ASK, CAP_USB_APPLY, CAP_GPS, CAP_STORAGE];
+  CAP_UPLINK_USE, CAP_TS_ROUTES, CAP_LOGIN_ASK, CAP_USB_APPLY, CAP_GPS, CAP_STORAGE, CAP_MQTT];
 
 const group = (id: string, name: string, third: number, over: J): J => ({
   id, name, password: `${name.toLowerCase().replace(/ /g, "-")}-pass-1`, gateway: `192.168.${third}.1`, prefix: 24, dhcpStart: `192.168.${third}.100`,

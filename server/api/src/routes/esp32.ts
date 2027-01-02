@@ -31,6 +31,8 @@ const TRACK_MAX = 2000;
 const WHAT: Record<string, string> = {
   "gps": "a GPS receiver it can be asked about", "storage": "an SD card it can show", "uplink.use": "a choice of uplinks from here",
   "net.carriers": "this from here", "usb.apply": "this from here",
+  // no requests of their own: their settings are in the configuration (esp32.mqtt, esp32.rtl433)
+  "mqtt": "an MQTT client", "rtl433": "rtl433 receivers",
 };
 
 export function esp32Routes(app: FastifyInstance, ctx: Ctx) {

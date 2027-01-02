@@ -19,6 +19,7 @@ void core_reset_done(void);                             // removes everything Se
 
 // events.c
 esp_err_t core_events_start(void);                      // task sg_event
+void core_caps_close(void);                             // segap_announce() is over: segap_start() was called
 bool core_online(void);
 bool core_connected(void);                              // to the management server
 

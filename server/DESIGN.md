@@ -684,3 +684,27 @@ PROTOCOL.md "Firmware images from the server" (`node.blob`) on the agents'. API.
   uploads (the length, hash and board tag checked, nothing switched otherwise; a bad image rolls back), a phone with
   `node.blob` (pieces in order, the hash at the end, at most two blobs); tests for an upload, a hash mismatch, another board, a
   roll back, a reinstall, a rollout across an AP's stations, through a tunnel, and restarts told only by the boot id.
+
+## MQTT and Home Assistant (ESP32 devices)
+An ESP32 device with the cap `mqtt` (and `rtl433` for the rtl433 app's receivers) publishes to an MQTT broker itself, with Home
+Assistant discovery; its settings `esp32.mqtt` and `esp32.rtl433.mqtt` are edited in Configuration → Hardware → MQTT / Home Assistant
+(shared `esp32Config.ts`, the device's refusals word for word; the device's CONFIG.md decides).
+
+| Topic | Decision | Why |
+|---|---|---|
+| Who talks to the broker | The device alone; the server only edits the settings. | The server never needs the broker, and the board works on without the server. |
+| The password | `esp32.mqtt.password` is a secret the device keeps to itself, like the Wi-Fi passwords it joins with: stored and shown as the mask, a typed one sent once, `secrets=1` shows the mask too. A new broker in the editor asks for its password again. | A kept password must not follow a broker that changed. |
+| Commands from the broker | `esp32.mqtt.commands`, off unless switched on; the editor warns that whoever can write to the broker can then act on the device. | A broker is often shared and open inside a home network; listening must be a choice. |
+| Config sets | **Not** in config sets yet (CONFIG-SETS.md 1.1). | See there. |
+
+## ESP32 firmware from releases
+An ESP32 device whose firmware has a release source (cap `segapd.upgrade`: apps/segap `esp32-v…`, the rtl433 app `rtl433-v…`)
+is upgraded like a router (API.md "A router's SegAP software"); its setting `esp32.update` is edited in Configuration → Hardware →
+Updates.
+
+| Topic | Decision | Why |
+|---|---|---|
+| Who fetches a release | **The device, from GitHub**, for a manual Install and for the server's automatic update alike (`segapd.upgrade`). Images uploaded to the server (`segapd.install`) still need "Remote access for tests". | The device checks the release's SHA256SUMS, its chip and board itself; the server adds no path for firmware. |
+| Automatic by the server | `esp32.update.auto` `server`: **one round an hour, one device at a time** (services/autoupdate.ts): the next device only once the last one runs its new firmware or went back. The decision is a pure function (shared `updates.ts`, `autoUpgradeDecision`). | A bad release stops at the first device: it goes back by itself there, and the round doesn't go on while that one isn't over. |
+| Never the same mistake twice | A version that went back after an automatic upgrade is kept per device (`device_auto_updates.rolled_back`) and never installed there by itself again; by hand it still can be. The outcome comes from the device's `segapd.upgrade.status` (`result.rolledBack`). | The board does the same for its own GitHub checks (in its NVS); the server can't see that list, so it keeps its own. |
+| The window | `window` counts in **UTC**: the server doesn't know a device's time zone (SegAP keeps none), and the editor says so. `autoUpgradeDecision` takes an offset for when one is known. | A wrong guess would put an install into working hours. |

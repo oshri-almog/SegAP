@@ -62,7 +62,7 @@ int xTaskCreateWithCaps(void (*fn)(void *), const char *name, uint32_t stack, vo
 typedef struct {
     const char *head[8][2];
     const char *body; size_t len, at; int lost_after;   // lost_after: the connection breaks there, -1 = never
-    char status[40], type[60], out[70000];
+    char status[40], type[60], out[90000];
     char set[16][2][600]; int sets, sent, detached, completed, closed;
 } fake_t;
 static fake_t f;
@@ -250,6 +250,14 @@ void segap_agent_forget(void) { forgot++; }
 esp_err_t segap_agent_enroll(const char *server, const char *code, segap_why_t *w) {
     snprintf(last, sizeof last, "%s|%s", server, code ? code : "-");
     return strstr(server, "bad") ? segap_fail(w, ESP_ERR_INVALID_ARG, "That is not a server address") : ESP_OK;
+}
+static char installed[24] = "-";
+static int checks;
+esp_err_t segap_release_check(segap_why_t *w) { checks++; return checks > 1 ? segap_fail(w, ESP_ERR_INVALID_STATE, "An update or a look at the releases is under way already") : ESP_OK; }
+esp_err_t segap_release_install(const char *v, segap_why_t *w) {
+    if (v && strcmp(v, "0.2.0-1")) return segap_fail(w, ESP_ERR_INVALID_ARG, "version must look like 0.2.0-1");
+    snprintf(installed, sizeof installed, "%s", v ? v : "newest");
+    return ESP_OK;
 }
 void segap_usb_watch(uint32_t s) { (void)s; }
 esp_err_t segap_usb_board(const char *serial, segap_usb_board_t *b) {
@@ -574,6 +582,10 @@ static void test_calls(void) {
     assert(GET("log?kind=usb&lines=99999") == 200 && !strcmp(last, "usb 2000") && !strncmp(f.type, "text/plain", 10));
     assert(GET("log") == 200 && !strcmp(last, "app 300") && GET("log?kind=other") == 400 && GET("log?lines=-5") == 200 && !strcmp(last, "app 1"));
     assert(POST("firmware/keep", "") == 200 && kept == 1 && POST("restart", "") == 200 && restarts == 1);
+    // releases on GitHub: started here, followed in status.update
+    assert(POST("update/check", "") == 200 && checks == 1 && POST("update/check", "") == 409);
+    assert(POST("update/install", "{}") == 200 && !strcmp(installed, "newest") && POST("update/install", "{\"version\":\"0.2.0-1\"}") == 200 && !strcmp(installed, "0.2.0-1"));
+    assert(POST("update/install", "{\"version\":\"x\"}") == 400 && POST("update/install", "[") == 400);
     assert(POST("reset", "{}") == 400 && POST("reset", "{\"confirm\":true}") == 400 && !resets && POST("reset", "{\"confirm\":\"reset\"}") == 200 && resets == 1);
     assert(GET("nothing") == 404 && GET("") == 404 && GET("statusx") == 404 && GET("wifi") == 405 && ask(HTTP_PUT, "status", "{}") == 405 && ask(HTTP_DELETE, "wifi", "") == 405);
     host = "evil.example"; assert(GET("status") == 403); host = NULL; assert(GET("status") == 403); host = "P4-0001.local:80"; assert(GET("status") == 200); host = "192.168.4.1";

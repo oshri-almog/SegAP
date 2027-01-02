@@ -2,12 +2,14 @@
  * The demo's ESP32 device, "Workshop P4" (SegAP for ESP32-P4 0.3): four HaLow boards on its USB, three on a hub and one
  * on the main port. One joins the depot's HaLow network and gives it internet; two carry its Home network on their
  * Wi-Fi (channels 3 and 9) and on HaLow (access point, mesh gateway); one carries the network Yard cams on HaLow, has the
- * GPS receiver, and went back from a setting. One board waits for its login. Everything is made up.
+ * GPS receiver, and went back from a setting. One board waits for its login. It runs the rtl433 receivers too, sends to an
+ * MQTT broker for Home Assistant, and leaves its firmware updates to this server: the last automatic one went back.
+ * Everything is made up.
  */
 import {
-  CAP_AUTO24, CAP_CARRIERS, CAP_CONSOLE, CAP_COREDUMP, CAP_ESP32, CAP_GPS, CAP_INSTALL, CAP_LOGIN_ASK, CAP_NODE_SIGN, CAP_STORAGE, CAP_TRIAL,
-  CAP_TS_ROUTES, CAP_UPLINK_USE, CAP_USB_APPLY, ROUTER_CAPS, type GpsState, type LoginRequest, type PortTelemetry, type Rc32Telemetry,
-  type SegmentTelemetry,
+  CAP_AUTO24, CAP_CARRIERS, CAP_CONSOLE, CAP_COREDUMP, CAP_ESP32, CAP_GPS, CAP_INSTALL, CAP_LOGIN_ASK, CAP_MQTT, CAP_NODE_SIGN, CAP_RTL433, CAP_STORAGE,
+  CAP_TRIAL, CAP_TS_ROUTES, CAP_UPGRADE, CAP_UPLINK_USE, CAP_USB_APPLY, ROUTER_CAPS, type GpsState, type LoginRequest, type PortTelemetry, type Rc32Telemetry,
+  type SegmentTelemetry, type SoftwareAuto,
 } from "@segap/shared";
 import { offset } from "./random";
 import {
@@ -27,6 +29,10 @@ export interface Esp32Model {
   boards: Record<string, Pick<Rc32Telemetry, "where" | "owns" | "login" | "pending" | "failed" | "factoryLogin">>;
   boardLogins: boolean;
   loginRequests: LoginRequest[];
+  /** What this server's automatic update did (GET /software `auto`, without the settings, which are the configuration's). */
+  autoUpdate: Pick<SoftwareAuto, "checkedAt" | "lastTry" | "rolledBack">;
+  /** Its releases on GitHub, newest first. */
+  releases: { version: string; name: string; prerelease: boolean; published: string }[];
 }
 
 const MIN = 60_000;
@@ -78,6 +84,9 @@ export function p4Config(): Record<string, unknown> {
     eth: { module: "w5500" }, usbPort: { use: "boards" },
     gps: { mode: "off", useBoards: true, giveBoards: true, share: true },
     storage: { enabled: true },
+    mqtt: { enabled: true, host: "192.168.1.20", port: 0, tls: false, username: "segap", password: "mqtt-demo-4711", discovery: true, location: true, commands: false },
+    rtl433: { mqtt: { events: true, undecoded: false, discovery: true, minSeen: 2, maxDevices: 50 } },
+    update: { auto: "server", window: { from: "02:00", to: "05:00" }, pre: false },
   };
   return c;
 }
@@ -142,7 +151,7 @@ export function p4Device(now: number, config: Record<string, unknown>): PhoneMod
     tsLoginPaused: [],
     esp32: {
       caps: [...ROUTER_CAPS, CAP_ESP32, CAP_AUTO24, CAP_NODE_SIGN, CAP_CONSOLE, CAP_COREDUMP, CAP_INSTALL, CAP_TRIAL, CAP_CARRIERS, CAP_UPLINK_USE, CAP_TS_ROUTES,
-        CAP_LOGIN_ASK, CAP_USB_APPLY, CAP_GPS, CAP_STORAGE],
+        CAP_LOGIN_ASK, CAP_USB_APPLY, CAP_GPS, CAP_STORAGE, CAP_UPGRADE, CAP_MQTT, CAP_RTL433],
       segments: [
         home("radio0", "10.192.40.0/24", "10.192.40.1", { channel: 1, first: true, clients: 2 }),
         home("wifi:u2", "10.192.47.192/26", "10.192.47.193", { channel: 3, clients: 2 }),
@@ -168,6 +177,17 @@ export function p4Device(now: number, config: Record<string, unknown>): PhoneMod
       },
       boardLogins: false,
       loginRequests: [{ id: "1", deviceId: DEVICE_P4, nodeId: UNIT_P4_B, serial: P4_SERIALS[2], unit: "RC32 B", paired: true, at: new Date(now - 3 * MIN).toISOString() }],
+      autoUpdate: {
+        checkedAt: new Date(now - 38 * MIN).toISOString(),
+        lastTry: { at: new Date(now - 22 * HOUR).toISOString(), version: "0.3.1-1", from: "0.3.0-1", outcome: "rolled-back",
+          message: "SegAP 0.3.1-1 did not prove itself: 0.3.0-1 runs again" },
+        rolledBack: ["0.3.1-1"],
+      },
+      releases: [
+        { version: "0.3.2-1", name: "SegAP for ESP32-P4 0.3.2-1", prerelease: false, published: new Date(now - 5 * HOUR).toISOString() },
+        { version: "0.3.1-1", name: "SegAP for ESP32-P4 0.3.1-1", prerelease: false, published: new Date(now - 2 * DAY).toISOString() },
+        { version: "0.3.0-1", name: "SegAP for ESP32-P4 0.3.0-1", prerelease: true, published: "2027-01-01T12:00:00Z" },
+      ],
     },
   };
 }

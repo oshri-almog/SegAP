@@ -133,6 +133,6 @@ direct_dependencies:
 - espressif/w6100
 - idf
 - joltwallet/littlefs
-manifest_hash: becfb7b351712c243118bf6a5c23758f949660dbc3877974036eac892cdbbbdd
+manifest_hash: 3f7c5b75a9e6aef621e78dd39dcc1baaf84d90beec58c97828026941a93979e5
 target: esp32p4
 version: 2.0.0

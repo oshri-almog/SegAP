@@ -92,10 +92,23 @@ typedef struct {
     struct { enum { SEGAP_GPS_OFF, SEGAP_GPS_AUTO, SEGAP_GPS_UART } mode; int8_t rx, tx; uint32_t baud;
              bool set_clock, use_boards, give_boards, share, prefer_fixed; uint16_t precision_m; } gps;
     struct { bool enabled, logs, reports, traffic, track, backups; uint16_t log_days; } storage;
+    struct {                    // esp32.mqtt; password: the real one
+        bool enabled, tls, discovery, location, commands;
+        uint16_t port;          // 0 = 1883, with tls 8883
+        char host[65], topic[65], prefix[33];
+        char username[193], password[193], client_id[193];     // 64 characters, in UTF-8
+    } mqtt;
+    struct { bool events, undecoded, discovery; uint8_t min_seen, max_devices; } rtl433;     // esp32.rtl433.mqtt
+    struct {                    // esp32.update
+        enum { SEGAP_AUTO_OFF, SEGAP_AUTO_GITHUB, SEGAP_AUTO_SERVER } by;
+        uint8_t check_h;
+        int16_t from_min, to_min;   // the window in minutes of the local day; -1 = any time
+        bool pre;
+    } update;
     bool has_location;
     double lat, lon;
     esp_ip4_addr_t block, block_mask;           // the server's address block for this device, 0 = none
-} segap_plan_t;                 // about 8 KB
+} segap_plan_t;                 // about 9 KB
 
 // The plan in force. Caller owns: segap_plan_free() (it wipes the passwords). NULL: no memory, or before the config store runs. [any]
 segap_plan_t *segap_plan_get(void);

@@ -159,3 +159,26 @@ esp_err_t segap_project_op(const char *name, const cJSON *args, cJSON *answer, s
     taskEXIT_CRITICAL(&lock);
     return o ? o->fn(args, answer, why, o->arg) : ESP_ERR_NOT_FOUND;     // without a text: that is how the agent knows "unknown_op"
 }
+
+// ---------------------------------------------------------------- the project's capabilities
+
+static char caps[4][25];
+static bool caps_closed;
+
+esp_err_t segap_announce(const char *cap) {
+    size_t n = cap ? strlen(cap) : 0;
+    if (n < 1 || n > 24 || strspn(cap, "abcdefghijklmnopqrstuvwxyz0123456789.-") != n) return ESP_ERR_INVALID_ARG;
+    esp_err_t e = ESP_ERR_NO_MEM;
+    taskENTER_CRITICAL(&lock);
+    if (caps_closed) e = ESP_ERR_INVALID_STATE;
+    for (int i = 0; i < 4 && e == ESP_ERR_NO_MEM; i++) {
+        if (!strcmp(caps[i], cap)) e = ESP_OK;
+        else if (!caps[i][0]) { memcpy(caps[i], cap, n + 1); e = ESP_OK; }
+    }
+    taskEXIT_CRITICAL(&lock);
+    return e;
+}
+
+void core_caps_close(void) { caps_closed = true; }
+
+const char *segap_project_cap(int n) { return caps_closed && n >= 0 && n < 4 && caps[n][0] ? caps[n] : NULL; }

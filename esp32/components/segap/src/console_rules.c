@@ -38,11 +38,11 @@ console_class_t console_class(const char *line) {
     static const char *const board_reads[] = { "status", "clients", "config", "log", "uplink", "gps", "gps diag", NULL };
     static const char *const board_acts[] = { "halow base", "gps probe", "gps listen", "mesh", "ping", "battery", "display", "update", "reboot", "halowtest", NULL };
     static const char *const reads[] = { "help", "status", "tasks", "mem", "net", "ts", "plan", "settings", "ports", "ports look", "usb", "uplink", "gps", "gps look",
-        "card", "pins", "crash show", NULL };
+        "card", "pins", "crash show", "mqtt", "update", "update status", "update check", NULL };
     static const char *const reads_with[] = { "log", "card list", NULL };
     static const char *const acts[] = { "restart", "flash", "fw back", "crash panic", "crash radio", "settings keep", "settings undo", "survey", "survey 5g", "gps stop",
         "card eject", "card mount", NULL };
-    static const char *const acts_with[] = { "safe", "log level", "uplink fault", "uplink use", "usb again", "gps play", NULL };
+    static const char *const acts_with[] = { "safe", "log level", "uplink fault", "uplink use", "usb again", "gps play", "update install", NULL };
     char serial[13];
     const char *board = console_rc32(line, serial);
     if (board) return !serial[0] ? CONSOLE_LOCAL : one_of(board, board_reads, false) ? CONSOLE_FREE : one_of(board, board_acts, true) ? CONSOLE_DANGEROUS : CONSOLE_LOCAL;

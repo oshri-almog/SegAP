@@ -143,6 +143,9 @@ and [how it works](https://github.com/oshri-almog/SegAP/wiki/How-it-works). The 
 | [`openwrt/`](openwrt/) | SegAP on OpenWrt and on Linux boards: segapd (Go), the lite edition (Lua), the LuCI and GL pages, packaging |
 | [`docs/screenshots/`](docs/screenshots/) | The screenshots used here and in the wiki |
 
+SegAP is under the MIT license ([LICENSE](LICENSE)). Code of others in its folders (for example `esp32/components/microlink`, `usb`,
+`segap_usbport/tinyusb`, the Linux package's `licences/`) keeps its own licence, which stands beside it.
+
 A personal project, not a Play Store app. Tailscale is © Tailscale Inc. & contributors (BSD-3-Clause,
 https://github.com/tailscale/tailscale): SegAP doesn't redistribute it, the app and the routers download the official
 package.

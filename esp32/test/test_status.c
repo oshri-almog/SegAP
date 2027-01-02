@@ -140,6 +140,9 @@ segap_eth_state_t segap_eth_state(char m[16], segap_why_t *w) { m[0] = 0; return
 static int looks;
 void segap_eth_look(void) { looks++; }
 bool segap_location(segap_location_t *l) { memset(l, 0, sizeof *l); l->lat = 1.5; strcpy(l->source, "board"); strcpy(l->serial, "0E5EA1000002"); l->acc_m = what == FULL ? INFINITY : 6; return what != EMPTY; }
+void segap_release_status(cJSON *u) { cJSON_AddStringToObject(u, "auto", "github"); cJSON_AddNullToObject(u, "checked"); }
+cJSON *segap_mqtt_status_json(void) { return cJSON_Parse("{\"enabled\":true,\"state\":\"CONNECTED\",\"broker\":\"broker.lan:1883\"}"); }
+const char *segap_project_cap(int n) { return n == 0 ? "rtl433" : NULL; }
 cJSON *segap_gps_status(void) { return cJSON_Parse(what == FULL ? "{\"state\":\"none\",\"error\":\"no receiver\"}" : "{\"state\":\"off\"}"); }
 void segap_store_state(segap_store_state_t *s) { memset(s, 0, sizeof *s); if (what == FULL) { s->state = SEGAP_CARD_FULL; s->total_mb = 29810; FULLEST(s->name); FULLEST(s->error); } }
 cJSON *segap_store_list(const char *d, int f, int m, segap_why_t *w) { return !strcmp(d, "logs") ? cJSON_Parse("[{\"name\":\"a.log\",\"size\":12}]") : NULL; }
@@ -173,7 +176,7 @@ static cJSON *status(void) {
     cJSON_Delete(again_);
     // everything of 0.2 and of 0.3 is always there
     static const char *const keys[] = { "product", "version", "model", "name", "uptimeS", "timeMs", "safeMode", "lastStart", "remote", "crash", "online", "uplink", "uplinks", "radio", "hotspot",
-        "segments", "ports", "usbPort", "ethernet", "boards", "notOn", "location", "gps", "card", "tailscale", "server", "config", "update", "memory", "warnings" };
+        "segments", "ports", "usbPort", "ethernet", "boards", "notOn", "location", "gps", "card", "tailscale", "server", "config", "update", "memory", "warnings", "caps", "mqtt" };
     for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) if (!cJSON_HasObjectItem(s, keys[i])) { puts(keys[i]); abort(); }
     free(t);
     return s;
@@ -182,6 +185,7 @@ static cJSON *status(void) {
 static void test_json(void) {
     what = EMPTY;
     cJSON *s = status();
+    want(s, "caps", "[\"rtl433\"]"); want(s, "mqtt.state", "\"CONNECTED\""); want(s, "update.auto", "\"github\""); want(s, "update.trial", "false");
     want(s, "location", "null"); want(s, "uplinks", "[]"); want(s, "segments", "[]"); want(s, "ports", "[]"); want(s, "boards", "[]"); want(s, "warnings", "[]");
     want(s, "notOn", "[\"usbPort\",\"eth\",\"gps\",\"storage\"]"); want(s, "card.state", "\"OFF\""); want(s, "config.trialBy", "null"); want(s, "radio.chip", "null"); want(s, "usbPort.state", "\"CONSOLE\""); want(s, "ethernet.state", "\"OFF\""); want(s, "ethernet.model", "null");
     cJSON_Delete(s);

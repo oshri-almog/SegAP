@@ -432,6 +432,42 @@ static void make_storage(segap_plan_t *p, const cJSON *s) {
     p->storage.log_days = (uint16_t)(days < 1 || days > 365 ? 30 : days);
 }
 
+static void make_mqtt(segap_plan_t *p, const cJSON *esp, const cJSON *pw) {
+    const cJSON *m = get(esp, "mqtt"), *r = get(get(esp, "rtl433"), "mqtt");
+    const char *password = str(m, "password", ""), *topic = str(m, "topic", "segap"), *prefix = str(m, "discoveryPrefix", "homeassistant");
+    int port = num(m, "port", 0), seen = num(r, "minSeen", 2), most = num(r, "maxDevices", 50);
+    if (!strcmp(password, MASK)) password = str(pw, CFG_PW_MQTT, "");
+    p->mqtt.enabled = flag(m, "enabled", false) && *str(m, "host", "");
+    p->mqtt.tls = flag(m, "tls", false);
+    p->mqtt.port = (uint16_t)(port > 0 && port <= 65535 ? port : p->mqtt.tls ? 8883 : 1883);
+    COPY(p->mqtt.host, str(m, "host", ""));
+    COPY(p->mqtt.username, str(m, "username", ""));
+    COPY(p->mqtt.password, password);
+    COPY(p->mqtt.client_id, str(m, "clientId", ""));
+    COPY(p->mqtt.topic, *topic ? topic : "segap");
+    COPY(p->mqtt.prefix, *prefix ? prefix : "homeassistant");
+    p->mqtt.discovery = flag(m, "discovery", true);
+    p->mqtt.location = flag(m, "location", false);
+    p->mqtt.commands = flag(m, "commands", false);
+    p->rtl433.events = flag(r, "events", true);
+    p->rtl433.undecoded = flag(r, "undecoded", false);
+    p->rtl433.discovery = flag(r, "discovery", true);
+    p->rtl433.min_seen = (uint8_t)(seen >= 1 && seen <= 10 ? seen : 2);
+    p->rtl433.max_devices = (uint8_t)(most >= 1 && most <= 200 ? most : 50);
+}
+
+static void make_update(segap_plan_t *p, const cJSON *u) {
+    const char *by = str(u, "auto", "off");
+    const cJSON *w = get(u, "window");
+    int every = num(u, "checkH", 24), from = cfg_rules_clock(str(w, "from", "")), to = cfg_rules_clock(str(w, "to", ""));
+    p->update.by = !strcmp(by, "github") ? SEGAP_AUTO_GITHUB : !strcmp(by, "server") ? SEGAP_AUTO_SERVER : SEGAP_AUTO_OFF;
+    p->update.check_h = (uint8_t)(every >= 1 && every <= 168 ? every : 24);
+    bool window = from >= 0 && to >= 0 && from != to;
+    p->update.from_min = (int16_t)(window ? from : -1);
+    p->update.to_min = (int16_t)(window ? to : -1);
+    p->update.pre = flag(u, "pre", false);
+}
+
 static void make_lists(segap_plan_t *p, const cJSON *doc, const cJSON *esp, const cJSON *pw) {
     const cJSON *v;
     cJSON_ArrayForEach(v, get(esp, "wifi")) {
@@ -479,6 +515,8 @@ void plan_build(segap_plan_t *p, const cJSON *doc, const cJSON *pw, const plan_e
     make_ports(p, esp, env->able);
     make_gps(p, get(esp, "gps"));
     make_storage(p, get(esp, "storage"));
+    make_mqtt(p, esp, pw);
+    make_update(p, get(esp, "update"));
     make_lists(p, doc, esp, pw);
     if (cJSON_IsNumber(get(at, "lat")) && cJSON_IsNumber(get(at, "lon"))) {
         p->has_location = true;

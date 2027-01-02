@@ -11,6 +11,8 @@ const KEYS = [
   ...list("esp32.", "uplinks uplinkFailbackS uplinkCheck uplinkProbe.hosts uplinkProbe.everyS uplinkProbe.failN uplinkProbe.okN wifi[].ssid wifi[].password country security hotspotFallback halowRegion"),
   ...list("esp32.eth.", "module address pins.sclk pins.mosi pins.miso pins.cs pins.int pins.rst"), ...list("esp32.usbeth.", "mac address"), ...list("esp32.usbPort.", "use address offerGateway"),
   ...list("esp32.gps.", "mode rx tx baud setClock useBoards giveBoards share precisionM prefer"), ...list("esp32.storage.", "enabled logs reports traffic backups track logDays"),
+  ...list("esp32.mqtt.", "enabled host port tls username password clientId topic discovery discoveryPrefix location commands"), ...list("esp32.rtl433.mqtt.", "events undecoded discovery minSeen maxDevices"),
+  ...list("esp32.update.", "auto checkH window pre"),
 ];
 // [how the row begins, page, what must be there: a text of a button, link, heading or field]
 const ROWS = [
@@ -21,6 +23,8 @@ const ROWS = [
   ["a board's own settings", "usb/u2/manage", ["Name and time", "Its other uplinks", "HaLow details", "GPS", "Access and updates", "Firmware", "Restart the board"]], ["`esp32.usbPort.use`", "usb", ["Main USB port", "What is this port for?"]],
   ["`esp32.eth.*`", "ethernet", ["Ethernet on the device", "USB Ethernet adapter", "Hardware (advanced)"]], ["`esp32.uplinks`", "uplinks", ["Order", "Health check", "Search for networks", "Forget"]], ["*Use now*", "status", ["Use now"]], ["`location`", "location", ["Share my position", "Look again", "Show its last sentences", "Save position"]],
   ["`esp32.storage.*`", "card", ["Use the SD card"]], ["files", "card", ["Files", "Load", "Delete", "Format the card", "Remove safely"]], ["Tailscale, enrollment", "server", ["Enroll", "Leave the server"]], ["remote access switch", "system", ["Remote access for tests", "Upload and restart"]],
+  ["`esp32.mqtt.*`", "mqtt", ["Broker", "Connect to an MQTT broker", "Home Assistant", "Home Assistant discovery"]], ["`esp32.rtl433.mqtt.*`", "mqtt", ["Radio signals", "Publish each decoded message"]],
+  ["`esp32.update.*`", "system", ["Updates", "Who installs new releases", "Install from a file", "Check GitHub"]],
 ];
 const MORE = [["tailscale", ["Who uses it"]], ["system", ["Change this page's password", "Save to a file", "Load this file", "Restart", "Delete everything"]], ["logs", ["Console", "Ping", "Measure", "Read again"]], ["logs", ["Last crash", "Load the dump", "Remove"], "trouble"],
   ["usb", ["Try again"], "trouble"], ["status", ["Leave safe mode (restarts)", "Keep it now"], "trouble"], ["status", ["Not switched on", "Switch on"]], ["map", ["Map", "Devices ("]]];

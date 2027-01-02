@@ -30,6 +30,7 @@
 #include "nvs.h"
 #include "ops.h"
 #include "release.h"
+#include "updates.h"
 #include "session.h"
 #include "telbuf.h"
 #include "text.h"
@@ -952,6 +953,10 @@ esp_err_t segap_agent_start(void) {
         xTaskCreateWithCaps(relay_task, "sg_upload", 8192, uploads, 4, NULL, PSRAM_STACK) != pdPASS ||
         xTaskCreateWithCaps(card_task, "sg_card", 8192, NULL, 3, NULL, PSRAM_STACK) != pdPASS ||
         xTaskCreateWithCaps(arms_task, "sg_arms", 8192, NULL, 5, &arms_handle, PSRAM_STACK) != pdPASS) return ESP_ERR_NO_MEM;
+#ifdef ESP_PLATFORM
+    esp_err_t e = updates_start();      // releases by hand and by themselves: sg_release
+    if (e != ESP_OK) segap_log(ESP_LOG_ERROR, SEGAP_LOG_AGENT, "Releases can't be looked for: %s", esp_err_to_name(e));
+#endif
     return segap_listen(on_event, NULL);
 }
 

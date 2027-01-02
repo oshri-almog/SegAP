@@ -29,8 +29,13 @@ needs its place in `test/page/keys.js`.
 | files: list, load, delete; format, remove safely | `card` | Card |
 | Tailscale, enrollment, page password | `tailscale`, `server`, `system` | as today |
 | remote access switch, console, crash, install, confirm, back | `system`, `logs` | Diagnostics (the switch only on the page) |
+| `esp32.mqtt.*`: broker, login, topic, Home Assistant discovery, position, commands | `mqtt` | ESP32 settings, MQTT / Home Assistant |
+| `esp32.rtl433.mqtt.*` (a device with the capability `rtl433`) | `mqtt`, card *Radio signals* | ESP32 settings, MQTT / Home Assistant |
+| `esp32.update.*`; *Check GitHub*, *Install* a release, install from a file | `system`, card *Updates* | ESP32 settings, Updates; Software (releases, install, "automatic") |
 
 - *LAN* on a port asks for its network in the same form, because a port without one is off.
 - *Location (GPS)*: the first switch is *Share my position*; the second is the receiver on SegAP. Positions from and to HaLow boards are switches
   of their own and work without a receiver.
 - "What is this board for?" (`usb`, a board; on the server USB links) changes the link, the networks' `on`, the channel and the uplinks in one step.
+- *MQTT*: the password is masked like the Wi-Fi passwords; an empty field keeps it. The card *Radio signals* is there only when `status.caps` has `rtl433`.
+- *Updates*: *Check GitHub* and *Install* exist only on a firmware with a release source (`status.update.source`); "this device, from GitHub" needs one too.

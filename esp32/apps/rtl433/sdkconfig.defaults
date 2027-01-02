@@ -1,2 +1,0 @@
-# The carrier board with four CC1101 and a GPS receiver sits on a Waveshare ESP32-P4-WIFI6
-CONFIG_SEGAP_BOARD="waveshare-p4-wifi6"

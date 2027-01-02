@@ -714,6 +714,98 @@ static void test_esp(void) {
     one("esp32.storage", "{\"enabled\":true,\"logDays\":365}", NULL); one("esp32.storage", "{\"logDays\":0}", "SD card: days must be 1-365"); one("esp32.storage", "{\"track\":\"x\"}", "esp32.storage.track must be true or false");
 }
 
+// MQTT, Home Assistant, the rtl433 app's part (CONFIG.md 5)
+static void test_mqtt(void) {
+    one("esp32.mqtt", "{\"enabled\":true,\"host\":\"broker.example\",\"port\":8883,\"tls\":true,\"username\":\"ha\",\"password\":\"pw\",\"clientId\":\"p4\","
+        "\"topic\":\"home/segap\",\"discovery\":false,\"discoveryPrefix\":\"ha\",\"location\":true,\"commands\":true}", NULL);
+    one("esp32.mqtt", "{\"commands\":\"on\"}", "esp32.mqtt.commands must be true or false");
+    one("esp32.mqtt", "{\"enabled\":false}", NULL); one("esp32.mqtt", "{\"enabled\":true}", "MQTT: type the broker's name or address");
+    one("esp32.mqtt", "{\"host\":\"10.0.0.5\"}", NULL); one("esp32.mqtt", "{\"host\":\"mqtt_1.lan\"}", NULL);
+    one("esp32.mqtt", "{\"host\":\"bad name\"}", "MQTT: 'bad name' is not a name or an address"); one("esp32.mqtt", "{\"host\":\"a..b\"}", "MQTT: 'a..b' is not a name or an address");
+    one("esp32.mqtt", "{\"host\":\"" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "\"}", "MQTT: the broker's name is longer than 64 characters");
+    one("esp32.mqtt", "{\"port\":65536}", "MQTT: port must be 0-65535"); one("esp32.mqtt", "{\"port\":-1}", "MQTT: port must be 0-65535");
+    one("esp32.mqtt", "{\"port\":1.5}", "esp32.mqtt.port must be a whole number"); one("esp32.mqtt", "{\"tls\":1}", "esp32.mqtt.tls must be true or false");
+    one("esp32.mqtt", "{\"username\":\"" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "\"}", "MQTT: the user name is longer than 64 characters");
+    one("esp32.mqtt", "{\"password\":\"" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "\"}", "MQTT: the password is longer than 64 characters");
+    one("esp32.mqtt", "{\"password\":\"" MASK "\"}", "MQTT: type the password");
+    one("esp32.mqtt", "{\"clientId\":\"" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "\"}", "MQTT: the client id is longer than 64 characters");
+    const char *topics[] = { "\"\"", "\"/segap\"", "\"segap/\"", "\"a/#\"", "\"a+b\"", "\"a b\"" };
+    for (size_t i = 0; i < sizeof topics / sizeof *topics; i++) {
+        char v[80];
+        snprintf(v, sizeof v, "{\"topic\":%s}", topics[i]);
+        one("esp32.mqtt", v, "MQTT: the topic must be 1-64 letters, digits, - _ or /, and can't begin or end with /");
+        snprintf(v, sizeof v, "{\"discoveryPrefix\":%s}", topics[i]);
+        one("esp32.mqtt", v, "MQTT: the discovery prefix must be 1-32 letters, digits, - _ or /, and can't begin or end with /");
+    }
+    one("esp32.mqtt", "{\"topic\":\"a/b-c_D9\"}", NULL);
+    one("esp32.rtl433", "{\"mqtt\":{\"events\":false,\"undecoded\":true,\"discovery\":false,\"minSeen\":10,\"maxDevices\":200}}", NULL);
+    one("esp32.rtl433", "{\"mqtt\":{\"minSeen\":0}}", "MQTT: minSeen must be 1-10"); one("esp32.rtl433", "{\"mqtt\":{\"maxDevices\":201}}", "MQTT: maxDevices must be 1-200");
+    one("esp32.rtl433", "{\"mqtt\":{\"events\":\"yes\"}}", "esp32.rtl433.mqtt.events must be true or false"); one("esp32.rtl433", "{\"other\":1}", NULL);    // kept
+
+    // what a change touches: MQTT goes on trial
+    assert(diff(NULL, NULL, "esp32.mqtt", "{\"enabled\":true,\"host\":\"b\"}") == CFG_MQTT && diff(NULL, NULL, "esp32.mqtt", "{\"enabled\":false}") == CFG_OTHER);
+    assert(diff(NULL, NULL, "esp32.mqtt", "{\"commands\":true}") == CFG_MQTT && diff(NULL, NULL, "esp32.mqtt", "{\"commands\":false}") == CFG_OTHER);
+    assert(diff(NULL, NULL, "esp32.rtl433", "{\"mqtt\":{\"minSeen\":3}}") == CFG_MQTT && diff(NULL, NULL, "esp32.rtl433", "{\"mqtt\":{\"minSeen\":2}}") == CFG_OTHER);
+    assert((CFG_TRIAL & CFG_MQTT) && !(CFG_TRIAL & CFG_OTHER));
+
+    // the broker's password lives in the private part, the document keeps the mask; the mask or nothing keeps it
+    cJSON *d = base(), *pw, *pw2, *pw3;
+    set(d, "esp32.mqtt", "{\"enabled\":true,\"host\":\"b\",\"password\":\"broker-secret\"}");
+    cJSON *x = cfg_rules_prepare(d, NULL, NULL, &pw);
+    assert(!strcmp(txt(cJSON_GetObjectItem(cJSON_GetObjectItem(x, "esp32"), "mqtt"), "password"), MASK) && !strcmp(txt(pw, CFG_PW_MQTT), "broker-secret"));
+    char *t = cfg_rules_text(x);
+    assert(!strstr(t, "broker-secret"));
+    cJSON_free(t);
+    cJSON *y = cfg_rules_prepare(x, x, pw, &pw2);          // sent back with the mask
+    assert(!strcmp(txt(pw2, CFG_PW_MQTT), "broker-secret") && !cfg_rules_diff(x, y) && !cfg_rules_diff_pw(pw, pw2));
+    set(y, "esp32.mqtt.password", "\"new-secret\"");
+    cJSON *z = cfg_rules_prepare(y, x, pw, &pw3);
+    assert(!strcmp(txt(pw3, CFG_PW_MQTT), "new-secret") && cfg_rules_diff_pw(pw, pw3) == CFG_MQTT && !cfg_rules_diff(x, z));
+    cJSON_Delete(z); cJSON_Delete(pw3);
+    set(y, "esp32.mqtt.host", "\"other.broker\"");        // another broker with the mask: its password must be typed
+    set(y, "esp32.mqtt.password", "\"" MASK "\"");
+    z = cfg_rules_prepare(y, x, pw, &pw3);
+    cJSON *problems = cJSON_CreateArray(), *later = cJSON_CreateObject();
+    cfg_rules_check(z, pw3, &able, problems, later);
+    assert(!cJSON_GetObjectItem(pw3, CFG_PW_MQTT) && has(problems, "MQTT: type the password"));
+    cJSON_Delete(problems); cJSON_Delete(later); cJSON_Delete(z); cJSON_Delete(pw3);
+    set(y, "esp32.mqtt.password", "\"other-secret\"");      // typed: fine
+    z = cfg_rules_prepare(y, x, pw, &pw3);
+    assert(!strcmp(txt(pw3, CFG_PW_MQTT), "other-secret"));
+    cJSON_Delete(z); cJSON_Delete(pw3);
+    set(y, "esp32.mqtt.host", "\"b\"");
+    set(y, "esp32.mqtt.password", "\"\"");                // none
+    z = cfg_rules_prepare(y, x, pw, &pw3);
+    assert(!cJSON_GetObjectItem(pw3, CFG_PW_MQTT) && !strcmp(txt(cJSON_GetObjectItem(cJSON_GetObjectItem(z, "esp32"), "mqtt"), "password"), ""));
+    cJSON *shown = cJSON_Duplicate(d, true);
+    cfg_rules_mask(shown);
+    assert(!strcmp(txt(cJSON_GetObjectItem(cJSON_GetObjectItem(shown, "esp32"), "mqtt"), "password"), MASK));
+    cJSON_Delete(shown); cJSON_Delete(z); cJSON_Delete(pw3); cJSON_Delete(y); cJSON_Delete(pw2); cJSON_Delete(x); cJSON_Delete(pw); cJSON_Delete(d);
+
+    // a warning: a position that can't be shared
+    cJSON *w = cJSON_CreateArray();
+    d = base();
+    set(d, "esp32.mqtt", "{\"enabled\":true,\"host\":\"b\",\"location\":true}");
+    set(d, "esp32.gps", "{\"share\":false}");
+    cfg_rules_warn(d, w);
+    assert(has(w, "MQTT: the position isn't published while \"Share my position\" is off"));
+    cJSON_Delete(w); cJSON_Delete(d);
+}
+
+// Updates (CONFIG.md 5, esp32.update): no trial, they change nothing on the air
+static void test_update(void) {
+    one("esp32.update", "{\"auto\":\"github\",\"checkH\":168,\"window\":{\"from\":\"23:30\",\"to\":\"05:00\"},\"pre\":true}", NULL);
+    one("esp32.update", "{\"auto\":\"server\",\"window\":null}", NULL); one("esp32.update", "{\"auto\":\"always\"}", "Updates: auto must be off, github or server");
+    one("esp32.update", "{\"checkH\":0}", "Updates: checkH must be 1-168 hours"); one("esp32.update", "{\"window\":{\"from\":\"2:00\",\"to\":\"04:00\"}}", "Updates: the window needs from and to as times like 02:00");
+    one("esp32.update", "{\"window\":{\"from\":\"24:00\",\"to\":\"04:00\"}}", "Updates: the window needs from and to as times like 02:00");
+    one("esp32.update", "{\"window\":{\"from\":\"04:00\"}}", "Updates: the window needs from and to as times like 02:00");
+    one("esp32.update", "{\"window\":{\"from\":\"04:00\",\"to\":\"04:00\"}}", "Updates: the window's from and to can't be the same");
+    one("esp32.update", "{\"window\":\"night\"}", "esp32.update.window must be an object");
+    able.no_releases = true; one("esp32.update", "{\"auto\":\"github\"}", "Updates: this firmware has no releases to install by itself"); one("esp32.update", "{\"auto\":\"server\"}", NULL); able = c6;
+    assert(cfg_rules_clock("00:00") == 0 && cfg_rules_clock("23:59") == 1439 && cfg_rules_clock("12:60") == -1 && cfg_rules_clock("1:00") == -1 && cfg_rules_clock("12:3a") == -1 && cfg_rules_clock(NULL) == -1);
+    assert(diff(NULL, NULL, "esp32.update", "{\"auto\":\"github\"}") == CFG_OTHER);
+}
+
 // The example of the design (2.6) in full: one network everywhere, one on a camera board only
 #define NEW_LINK(id, name, serial, net, halow) "{\"id\":\"" id "\",\"name\":\"" name "\",\"serial\":\"" serial "\",\"mode\":\"PHONE_ROUTER\",\"gateway\":\"10.48." net ".1\"," \
     "\"peerIp\":\"10.48." net ".2\",\"prefix\":24,\"shareBoard\":true,\"tailscale\":true,\"halow\":" halow "}"
@@ -942,7 +1034,7 @@ int main(void) {
     setbuf(stdout, NULL);
     srand(1);
     test_rules(); test_outside(); test_text(); test_diff(); test_edits(); test_store(); test_damage(); test_previous();
-    test_on(); test_5ghz(); test_boards(); test_esp(); test_example(); test_names(); test_later(); test_other_versions(); test_noise();
+    test_on(); test_5ghz(); test_boards(); test_esp(); test_mqtt(); test_update(); test_example(); test_names(); test_later(); test_other_versions(); test_noise();
     set_file(0, NULL, 0); set_file(1, NULL, 0);
     puts("config: all good");
 }

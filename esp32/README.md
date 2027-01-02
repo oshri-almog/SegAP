@@ -3,7 +3,8 @@
 **[Live demo](https://oshri-almog.github.io/SegAP/esp32-p4/)**: the setup page with a fictional device, in your browser.
 
 Gives an ESP32-P4 board its connections: internet over HaLow boards on USB, Wi-Fi, Ethernet or a USB adapter with failover, a hotspot, networks
-on the HaLow boards and on its ports, Tailscale, a setup page, its position, firmware updates, and management by the SegAP management server. Use it as
+on the HaLow boards and on its ports, Tailscale, a setup page, its position, firmware updates (a file, GitHub, the server; by hand or by themselves), MQTT and
+Home Assistant, and management by the SegAP management server. Use it as
 
 - a **finished firmware** (`apps/segap`) for a board that does nothing else, or
 - **components** in a project of your own, with ESP-IDF ([examples/sensor](examples/sensor)) or as an Arduino sketch
@@ -34,9 +35,10 @@ The setup page's API: [components/segap_web/API.md](components/segap_web/API.md)
 | `segap_ts` | Tailscale with shared networks as routes, on top of `microlink` and `wireguard_lwip` (third party, patches in `microlink/README.segap.md`) |
 | `segap_agent` | enrollment, connection to the management server, its requests |
 | `segap_web` | web server and setup page |
+| `segap_mqtt` | MQTT and Home Assistant: the device's state and entities, and what the project publishes. [Topics, entities](components/segap_mqtt/MQTT.md) |
 
-Not in `components/`, for firmwares that name it: `optional/segap_rtl433` receives and decodes 315 and 433.92 MHz with four CC1101
-([RTL433.md](optional/segap_rtl433/RTL433.md)). It contains GPL code ([LICENSING.md](optional/segap_rtl433/LICENSING.md)). Firmware with it: `apps/rtl433`.
+**A project of your own on SegAP:** [USING.md](USING.md). The example is [rtl433_p4_4ch](https://github.com/oshri-almog/rtl433_p4_4ch): four CC1101 receivers with rtl_433's decoders,
+their sensors in Home Assistant over MQTT, its own releases; SegAP is its submodule.
 
 ## Boards
 
@@ -60,16 +62,25 @@ powershell -ExecutionPolicy Bypass -File idf.ps1 segap build     # the first tim
 powershell -ExecutionPolicy Bypass -File nin.ps1 segap           # after changes of sources only
 ```
 
+A project of your own outside this folder: its path in place of `segap`, with `idf.ps1`, `nin.ps1`, `flash.sh` and `tools/release.sh` ([USING.md](USING.md)).
 Elsewhere: `idf.py -C apps/segap build`. After a change in `sdkconfig.p4` or another settings file, delete the generated
 `apps/segap/sdkconfig` first: it wins over them.
 
 The version is `PROJECT_VER` in `apps/segap/CMakeLists.txt`, in the form `1.2.3-4`.
 
-**A release** that the server can install: GitHub release with the tag `esp32-v<version>`, in it `apps/segap/build/segap.bin` as
+**A release** that the board, the page and the server can install: GitHub release with the tag `esp32-v<version>`, in it `apps/segap/build/segap.bin` as
 `segap_<version>_<board>-rev1.bin` (`-rev3` for chips from v3.0 on), for example `segap_0.2.0-5_firebeetle2-p4-rev1.bin`, one for each
-board, and `SHA256SUMS` with their sums. `tools/release.sh` makes both and refuses an image that names the folder it was built in. After such an update the board must be connected to the server for a minute within 15
+board, and `SHA256SUMS` with their sums. A project of your own names its own releases in `segap_config_t` (`release_repo`, `release_tag`, `release_asset`:
+[USING.md](USING.md)). `tools/release.sh <app or project folder> <board>-rev<n> <folder> [version]` makes them (`bash tools/release.sh segap
+firebeetle2-p4-rev1 out`, or the path of your project's folder), keeps the other lines
+of `SHA256SUMS` in that folder, and refuses an image that names the folder it was built in. It publishes nothing. After such an update the board must be connected to the server for a minute within 15
 minutes, else it goes back to the old firmware. **Keep the .elf of every image that was ever installed** (`release.sh` copies it to `<folder>/elf`):
 without it a crash dump can't be read. Don't publish it.
+
+**Who installs them** (`esp32.update`, setup page **System**, **Updates**): by hand a file, or *Check GitHub* and *Install* (console `update check`,
+`update install [version]`, `update status`), or the server's Software card; by itself with `auto` `github` the board (it looks every `checkH` hours,
+the first time 10 minutes after the start, and installs inside `window` only), with `server` the management server. A version that went back on
+this board is never installed by itself again.
 
 **Images for tests** are the same code with another version, or bad on purpose. The choice stays in the build's folder until it is taken back:
 
@@ -78,7 +89,7 @@ idf.ps1 segap -DSEGAP_VERSION=0.2.1-2 build                 # another version, t
 idf.ps1 segap -DSEGAP_BAD=A build                           # 0.2.1-901 crashes 5 s after the start; B -902: a start function never returns;
                                                             # C -903: has internet, but never talks to the server
 idf.ps1 segap -DSEGAP_BAD= -DSEGAP_VERSION= build           # back to normal
-bash tools/release.sh firebeetle2-p4-rev1 <folder> 0.2.1-901
+bash tools/release.sh segap firebeetle2-p4-rev1 <folder> 0.2.1-901
 ```
 
 ## Flash
@@ -131,6 +142,8 @@ like every other change:
 | A GPS receiver | **Location (GPS)** | NMEA: its TX to GPIO32, its RX to GPIO33, 3V3, GND. HaLow boards' positions are used without it |
 | The SD card | **SD card** | FAT32, or any card and the button **Format** |
 | A network or HaLow board for the whole tailnet | **Networks**, **USB**: *Share with tailnet* | somebody approves it once in Tailscale's admin console: Machines, this device, Edit route settings |
+| MQTT and Home Assistant | **MQTT / Home Assistant** | a broker (Home Assistant's Mosquitto add-on, or any other), on a network the device reaches or in its tailnet |
+| New releases installed by themselves | **System**, **Updates** | internet; a window at night, if you like |
 
 The same on the console: `wifi "My network" "my password"`, `enroll <link>` or `enroll <server> <code>`, `status`, `log`. `help` lists all.
 
@@ -158,6 +171,9 @@ console, or on the setup page.
   start; on a device that never ran 0.2.1, and after a factory reset, it is off.
 
 ## In a project of your own
+
+The whole way, with the example [rtl433_p4_4ch](https://github.com/oshri-almog/rtl433_p4_4ch) (SegAP as a submodule, its own component, page,
+MQTT and releases): [USING.md](USING.md).
 
 Copy [examples/sensor](examples/sensor): a value in the server's telemetry, a request from the server, a page of its own, its own
 version, in 57 lines. The shortest form:
@@ -235,6 +251,8 @@ bash test/run.sh            # all of them, a few minutes
 bash test/run.sh net web    # some
 ```
 
+A project of your own adds its suites: `EXTRA_SUITES=<its test folder> bash test/run.sh <names>` ([USING.md](USING.md)).
+
 `page`, `map` and `page_browser` need node (in WSL the one of Windows will do). `page_browser` takes about 2 minutes, needs node 22 and Edge, Chrome or
 Chromium, and is content without them.
 
@@ -270,6 +288,8 @@ Before another ESP-Hosted is taken (now 2.13.1) run `test/run.sh radio`: it comp
   - going back to 0.2.1 with a 0.3 configuration and forward again; 129 KB of internal memory free with all of this running
   - a device behind an RC32 with about 6 Mbit/s in both directions together over HaLow
 - **Not yet on a board**; built, and the logic tested on a PC:
+  - MQTT and Home Assistant (a broker, TLS, a broker found in the tailnet, the entities in a real Home Assistant, a project's sensors and remotes)
+  - releases by hand and by themselves from GitHub (`sg_release`), the time window
   - Ethernet modules on the header and the boards' own PHYs; a GPS receiver, here or on a HaLow board (only played sentences); four HaLow boards at once
   - the main USB port as a network adapter; a USB Ethernet adapter as a LAN
   - several networks on the board's own radio (they come with 0.3.1)
@@ -318,5 +338,8 @@ Known limits:
 - Wi-Fi passwords, the server's token, the Tailscale keys and the HaLow boards' logins lie unencrypted in the flash. A reset removes
   them from use, but old copies may stay in the memory chip: before you give a board away, clear it with `flash.sh ... erase`.
 - Firmware images aren't signed: whoever knows the setup page's password can load any image with the same project name, and while "Remote access
-  for tests" is on also whoever controls the management server.
+  for tests" is on also whoever controls the management server. Releases from GitHub are checked against their `SHA256SUMS`, which come from the same place.
+- MQTT without TLS sends the broker's user name and password in clear text; over Tailscale WireGuard protects them. The broker's certificate is checked
+  against ESP-IDF's bundle of public authorities: a broker with a certificate of its own authority needs TLS off, or a certificate from a public one.
+- The window of automatic updates uses a time zone from the position's longitude (15° an hour, no summer time), else UTC.
 - Devices on the hotspot reach the networks behind the uplink too, like behind any router.

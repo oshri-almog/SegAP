@@ -26,6 +26,7 @@
 #include "pc.h"
 #include "relay.h"
 #include "release.h"
+#include "upd_rules.h"
 #include "segap_int.h"
 #include "session.h"
 #include "telbuf.h"
@@ -41,7 +42,11 @@ static void one_board(void);
 // ---------------------------------------------------------------- the other components, faked
 
 static segap_ident_t ident = { .product = "p4", .version = "0.1.0-1", .mac_text = "0e:5e:a1:00:00:01", .suffix = "0001",
-    .hostname = "p4-0001", .os = "SegAP-ESP32 / ESP-IDF v5.5.5" };
+    .hostname = "p4-0001", .os = "SegAP-ESP32 / ESP-IDF v5.5.5", .release_repo = "oshri-almog/SegAP", .release_tag = "esp32-v", .release_asset = "segap" };
+static const char *project_caps[4];
+const char *segap_project_cap(int n) { return n >= 0 && n < 4 ? project_caps[n] : NULL; }
+cJSON *segap_mqtt_status_json(void) { return cJSON_Parse("{\"enabled\":false,\"state\":\"OFF\",\"broker\":null,\"published\":0}"); }
+void segap_release_status(cJSON *u) { cJSON_AddStringToObject(u, "auto", "off"); cJSON_AddNullToObject(u, "last"); }
 static int64_t clock_ms = NOW;
 static cJSON *cfg;
 static char cfg_rev[SEGAP_REV_SIZE] = "rev0";
@@ -64,7 +69,6 @@ static esp_err_t next_error;            // what the next faked call that can fai
 static char next_why[100];
 static int watch_seconds = -1, board_port;
 extern size_t ag_pc_psram;
-extern const char *ag_pc_project;
 static esp_netif_t netif;
 
 static esp_err_t fail_next(segap_why_t *why) {
@@ -1699,24 +1703,65 @@ static void test_release_rules(void) {
     for (size_t i = 0; i < 3; i++) assert(release_version_ok(good[i]));
     for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) assert(!release_version_ok(bad[i]));
     assert(release_compare("0.6.0-1", "0.5.0-12") > 0 && release_compare("0.5.0-12", "0.5.0-2") > 0 && release_compare("0.10.0-1", "0.9.9-9") > 0 && !release_compare("1.2.3-4", "1.2.3-4") && release_compare("0.1.0-1", "0.1.1-1") < 0);
-    char f[64], hex[65];
-    release_file(f, "0.2.0-1", "firebeetle2-p4", 103);
+    char f[96], hex[65];
+    release_file(f, "segap", "0.2.0-1", "firebeetle2-p4", 103);
     assert(!strcmp(f, "segap_0.2.0-1_firebeetle2-p4-rev1.bin"));
-    release_file(f, "0.2.0-1", "firebeetle2-p4", 301);
+    release_file(f, "segap", "0.2.0-1", "firebeetle2-p4", 301);
     assert(!strcmp(f, "segap_0.2.0-1_firebeetle2-p4-rev3.bin"));
+    release_file(f, "rtl433", "0.1.0-2", "waveshare-p4-wifi6", 103);
+    assert(!strcmp(f, "rtl433_0.1.0-2_waveshare-p4-wifi6-rev1.bin"));
     char s1[] = SUMS, s2[] = "junk\n\n" SUM_A "\nAAAA  x\n" SUM_A " *x\r\n", s3[] = "zz" SUM_A "  x\n", s4[] = "";
     assert(release_sum(s1, "segap_0.2.0-1_firebeetle2-p4-rev1.bin", hex) && !strcmp(hex, SUM_A) && release_sum(s2, "x", hex) && !release_sum(s3, "x", hex) && !release_sum(s4, "x", hex));
     cJSON *list = cJSON_CreateArray();
     static const char page[] = "[{\"tag_name\":\"openwrt-v0.9.9-1\"},{\"tag_name\":\"esp32-v0.2.0-1\",\"name\":\"SegAP 0.2.0\",\"draft\":false,\"prerelease\":true,\"published_at\":\"2027-01-01T00:00:00Z\",\"html_url\":\"https://x\"},"
         "{\"tag_name\":\"esp32-v0.10.0-1\"},{\"tag_name\":\"esp32-v0.3.0-1\",\"draft\":true},{\"tag_name\":\"esp32-vnext\"},{\"tag_name\":\"esp32-v0.2.0-1\"},{\"tag_name\":7},5,null,{\"tag_name\":\"esp32-v0.1.0-2\"}]";
-    assert(release_read(page, strlen(page), list) == 10 && cJSON_GetArraySize(list) == 3);
+    assert(release_read(page, strlen(page), "esp32-v", list) == 10 && cJSON_GetArraySize(list) == 3);
     char *t = cJSON_PrintUnformatted(list);
     assert(has(t, "[{\"version\":\"0.10.0-1\",\"name\":null,\"prerelease\":false,") && has(t, "{\"version\":\"0.2.0-1\",\"name\":\"SegAP 0.2.0\",\"prerelease\":true,\"published\":\"2027-01-01T00:00:00Z\",\"url\":\"https://x\"},{\"version\":\"0.1.0-2\""));
     free(t);
     cJSON_Delete(list);
     list = cJSON_CreateArray();
-    assert(release_read("{}", 2, list) == -1 && release_read("[", 1, list) == -1 && release_read("[]", 2, list) == 0 && release_read("", 0, list) == -1);
+    assert(release_read("{}", 2, "esp32-v", list) == -1 && release_read("[", 1, "esp32-v", list) == -1 && release_read("[]", 2, "esp32-v", list) == 0 && release_read("", 0, "esp32-v", list) == -1);
     cJSON_Delete(list);
+    // another project's releases in the same repository: only its own tags count
+    list = cJSON_CreateArray();
+    static const char mixed[] = "[{\"tag_name\":\"esp32-v0.3.0-1\"},{\"tag_name\":\"rtl433-v0.1.0-2\",\"prerelease\":true},{\"tag_name\":\"rtl433-v0.1.0-1\"},{\"tag_name\":\"rtl433-vx\"}]";
+    assert(release_read(mixed, strlen(mixed), "rtl433-v", list) == 4 && cJSON_GetArraySize(list) == 2 && !strcmp(cJSON_GetArrayItem(list, 0)->child->valuestring, "0.1.0-2"));
+    assert(release_read(mixed, strlen(mixed), "", list) == 4 && cJSON_GetArraySize(list) == 2);      // no tag: nothing is ours
+    cJSON_Delete(list);
+}
+
+// esp32.update.auto "github": when the board looks, which release it takes, what it never takes again
+static void test_update_rules(void) {
+    // the first look 10 minutes after the start, then every check_h hours, +-10 %
+    int64_t lo = INT64_MAX, hi = 0;
+    for (uint32_t r = 0; r < 100000; r += 997) { int64_t t = upd_next_ms(1000, true, 24, r * 2654435761u); lo = t < lo ? t : lo; hi = t > hi ? t : hi; }
+    assert(lo >= 1000 + 540000 && hi <= 1000 + 660000 && hi - lo > 100000);
+    lo = INT64_MAX; hi = 0;
+    for (uint32_t r = 0; r < 100000; r += 997) { int64_t t = upd_next_ms(0, false, 24, r * 2654435761u); lo = t < lo ? t : lo; hi = t > hi ? t : hi; }
+    assert(lo >= 24 * 3600000LL * 9 / 10 && hi <= 24 * 3600000LL * 11 / 10);
+    assert(upd_next_ms(0, false, 1, 0) == 3240000 && upd_next_ms(0, false, 0, 0) == 3240000 && upd_next_ms(0, false, 500, 0) == 168 * 3600000LL * 9 / 10);
+    // the window, also over midnight; "to" is outside
+    assert(upd_in_window(-1, -1, 700) && upd_in_window(120, 300, 120) && upd_in_window(120, 300, 299) && !upd_in_window(120, 300, 300) && !upd_in_window(120, 300, 60));
+    assert(upd_in_window(1380, 270, 1439) && upd_in_window(1380, 270, 0) && upd_in_window(1380, 270, 269) && !upd_in_window(1380, 270, 270) && !upd_in_window(1380, 270, 1000));
+    // local time by the position's longitude, else UTC: 2027-01-01 00:30 UTC
+    const int64_t t = 1798763400000LL;
+    assert(upd_local_minute(t, false, 0) == 30 && upd_local_minute(t, true, 34.8) == 150 && upd_local_minute(t, true, -74) == 1440 - 270 && upd_local_minute(t, true, 180) == 750);
+    // which release
+    cJSON *r = cJSON_Parse("[{\"version\":\"0.5.0-1\",\"prerelease\":true},{\"version\":\"0.4.0-2\"},{\"version\":\"0.4.0-1\"},{\"version\":\"0.3.0-1\"},{\"version\":\"0.2.0-1\"}]");
+    assert(!strcmp(ag_json_str(upd_pick(r, "0.3.0-1", false, ""), "version"), "0.4.0-2") && !strcmp(ag_json_str(upd_pick(r, "0.3.0-1", true, ""), "version"), "0.5.0-1"));
+    assert(!strcmp(ag_json_str(upd_pick(r, "0.3.0-1", false, "0.1.0-1 0.4.0-2"), "version"), "0.4.0-1") && !upd_pick(r, "0.3.0-1", false, "0.4.0-2 0.4.0-1"));
+    assert(!upd_pick(r, "0.4.0-2", false, "") && !upd_pick(r, "0.6.0-1", true, "") && !upd_pick(NULL, "0.1.0-1", true, ""));
+    assert(!strcmp(ag_json_str(upd_newest(r, false), "version"), "0.4.0-2") && !strcmp(ag_json_str(upd_newest(r, true), "version"), "0.5.0-1"));
+    cJSON_Delete(r);
+    // what went back is never installed by itself again; four are kept, the oldest goes
+    char list[UPD_REFUSED] = "";
+    upd_refuse(list, "0.2.0-1"); upd_refuse(list, "0.2.0-1"); upd_refuse(list, "unknown");
+    assert(!strcmp(list, "0.2.0-1") && upd_refused(list, "0.2.0-1") && !upd_refused(list, "0.2.0-10") && !upd_refused(list, "0.2.0") && !upd_refused(list, ""));
+    upd_refuse(list, "0.3.0-1"); upd_refuse(list, "0.4.0-1"); upd_refuse(list, "10.20.30-400"); upd_refuse(list, "0.5.0-1");
+    assert(!strcmp(list, "0.3.0-1 0.4.0-1 10.20.30-400 0.5.0-1") && !upd_refused(list, "0.2.0-1") && upd_refused(list, "10.20.30-400"));
+    for (int i = 0; i < 8; i++) upd_refuse(list, "999.999.999-999");
+    assert(strlen(list) < UPD_REFUSED && upd_refused(list, "999.999.999-999"));
 }
 
 #ifndef main        // run.c has the real thing over sockets
@@ -1871,12 +1916,12 @@ static void test_releases(void) {
     expect("segapd.upgrade.status", "{}", "\"data\":{\"running\":false,\"current\":\"0.3.0-1\",\"edition\":\"esp32\"}");
     strcpy(ident.version, "0.1.0-1");
     segap_secret_set("agent.upgrade", NULL);
-    // a project's own firmware
-    ag_pc_project = "my-sensor";
+    // a project's own firmware without releases
+    ident.release_repo[0] = 0;
     expect("segapd.releases", "{}", "a firmware of its own");
     expect("segapd.upgrade", "{\"version\":\"0.2.0-1\"}", "\"code\":\"unavailable\"");
     assert(!release_possible());
-    ag_pc_project = "segap";
+    strcpy(ident.release_repo, "oshri-almog/SegAP");
 }
 #endif
 
@@ -2366,9 +2411,15 @@ static void test_caps(void) {
     char *yes = proto_hello(&ident, "m", "r", NOW, PROTO_CAN_HOLD_IMAGES | PROTO_CAN_REMOTE), *no_room = proto_hello(&ident, "m", "r", NOW, PROTO_CAN_REMOTE), *off = proto_hello(&ident, "m", "r", NOW, 3);
     assert(has(yes, "\"diag.console\"") && has(yes, "\"segapd.install\"") && has(no_room, "\"diag.console\"") && !has(no_room, "\"segapd.install\"") && !has(off, "\"diag.console\"") && !has(off, "\"segapd.install\""));
     assert(has(off, "\"diag.coredump\"") && has(off, "\"segapd.trial\""));
-    static const char *const now[] = { "net.carriers", "uplink.use", "rc32.login.ask", "usb.apply", "gps" }, *const maybe[] = { "radio.5g", "radio.multinet", "ts.routes", "storage" };
+    static const char *const now[] = { "net.carriers", "uplink.use", "rc32.login.ask", "usb.apply", "gps", "mqtt" }, *const maybe[] = { "radio.5g", "radio.multinet", "ts.routes", "storage" };
     char *full = proto_hello(&ident, "m", "r", NOW, 0xFF), word[30];
-    for (int i = 0; i < 5; i++) { snprintf(word, sizeof word, "\"%s\"", now[i]); assert(has(off, word)); }
+    for (int i = 0; i < 6; i++) { snprintf(word, sizeof word, "\"%s\"", now[i]); assert(has(off, word)); }
+    assert(!has(off, "\"rtl433\""));
+    project_caps[0] = "rtl433";         // segap_announce() of the rtl433 app
+    char *app = proto_hello(&ident, "m", "r", NOW, 3);
+    assert(has(app, "\"mqtt\",") && has(app, "\"rtl433\""));
+    free(app);
+    project_caps[0] = NULL;
     for (int i = 0; i < 4; i++) { snprintf(word, sizeof word, "\"%s\"", maybe[i]); assert(!has(off, word) && has(full, word)); }
     free(full);
     welcome_t w;
@@ -2687,6 +2738,7 @@ int main(int argc, char **argv) {
         test_pair();
         test_telbuf();
         test_release_rules();
+        test_update_rules();
 #ifndef main
         test_releases();
 #endif

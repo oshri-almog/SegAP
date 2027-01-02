@@ -16,6 +16,7 @@ typedef struct {
     char hostname[32];          // "<product>-<suffix>": DHCP, mDNS (<hostname>.local), a first name for the server
     char os[64];                // "SegAP-ESP32 / ESP-IDF v5.5.5"
     uint32_t flags;             // SEGAP_FLAG_...
+    char release_repo[48], release_tag[16], release_asset[24];      // segap_config_t's, "" = no releases
 } segap_ident_t;
 const segap_ident_t *segap_ident(void);     // [any] never NULL, constant from the first [start] call on
 
@@ -101,6 +102,8 @@ esp_err_t segap_crash_erase(void);                  // [waits: flash]
 cJSON *segap_project_telemetry(void);
 // Runs the project's op of that name in the calling task. ESP_ERR_NOT_FOUND: no such op (answer "unknown_op").
 esp_err_t segap_project_op(const char *name, const cJSON *args, cJSON *answer, segap_why_t *why);
+// The capabilities of segap_announce(): n-th, NULL after the last. [any]
+const char *segap_project_cap(int n);
 
 // ---------------------------------------------------------------- pins
 // One table of who uses a GPIO. Everything that is set by the configuration asks here first. owner: a fixed text, "GPS".
