@@ -190,6 +190,20 @@ as sh -c "cat /tmp/login > $L/tailscaled.state"
 yes_ "back to root, and nobody can look at it" env SEGAP_BIN=/bin/false sh "$F" to-root
 is "then no login stays" "$(ls $R/var/lib/segap)" ""
 
+echo "== the web page's logins"
+fresh
+yes_ "to segapduser" sh "$F" to-user
+as sh -c "echo mine > $R/run/segap/webui-sessions.json"
+yes_ "back to root" sh "$F" to-root
+yes_ "once more" sh "$F" to-root
+is "the SegAP that runs as root doesn't get them" "$(ls $R/run/segap) $(stat -c '%a %U' $R/run/segap-root/sessions)" "usbport 600 root"
+yes_ "to segapduser" sh "$F" to-user
+is "after an upgrade they are there again" "$(stat -c %U $R/run/segap/webui-sessions.json) $(cat $R/run/segap/webui-sessions.json) $(ls $R/run/segap-root)" "segapduser mine usbport"
+yes_ "back to root" sh "$F" to-root
+echo newer > $R/run/segap/webui-sessions.json
+yes_ "to segapduser" sh "$F" to-user
+is "an older SegAP's are newer" "$(cat $R/run/segap/webui-sessions.json) $(ls $R/run/segap-root)" "newer usbport"
+
 echo "== broken off in the middle"
 fresh
 yes_ "to segapduser" sh "$F" to-user

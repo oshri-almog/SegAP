@@ -219,7 +219,12 @@ done
 cat > /tmp/die <<'END'
 #!/bin/sh
 echo dead > /tmp/cut.done
-pkill -9 -f 'upgrade/[r]un.sh|^apt-get |^/usr/bin/dpkg |^dpkg |info/segap\.(prerm|postinst|postrm)|/dpkg/tmp.ci/|/tmp/cut/'
+# Until nothing is left: a program that is started while pkill looks around would go on by itself, as after no power cut.
+for n in 1 2 3 4 5 6 7 8 9; do
+	pkill -9 -f 'upgrade/[r]un.sh|^apt-get |^/usr/bin/dpkg |^dpkg |info/segap\.(prerm|postinst|postrm)|/dpkg/tmp.ci/|/tmp/cut/' || break
+	[ $n = 1 ] || echo "round $n" >> /tmp/die.rounds
+	sleep 0.05
+done
 END
 chmod 755 /tmp/cut/* /tmp/die
 echo 'DPkg::Path "/tmp/cut:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin";' > /etc/apt/apt.conf.d/99segap-test
@@ -250,6 +255,7 @@ every() {
 		echo 0 > /tmp/cut.n; echo $at > /tmp/cut.at; rm -f /tmp/cut.done
 		run
 		[ -e /tmp/cut.done ] || break
+		while pgrep -f '^/bin/sh /tmp/die' > /dev/null; do sleep 0.05; done # it was started by what it ends
 		sleep 0.1
 		[ "$5" = kill ] || power
 		after "$1, $5 at $at ($(cut -c1-70 /tmp/cut.what))" "$2" "$3"
@@ -278,5 +284,5 @@ for i in $(seq 24); do
 	power
 	after "after $ms ms" $A $to
 done
-echo "     $back times $A, $forth times the new one"
+echo "     $back times $A, $forth times the new one; programs that one round of pkill left: $(grep -c . /tmp/die.rounds 2>/dev/null)"
 end

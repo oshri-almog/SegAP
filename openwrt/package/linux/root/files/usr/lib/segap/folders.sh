@@ -108,6 +108,17 @@ clean_logins() {
 		{ echo "SegAP: the Tailscale logins can't be checked and are deleted: sign in again" >&2; rm -rf "$R/var/lib/segap/ts"; }
 }
 
+# SESSIONS are the web page's logins meanwhile, so that an upgrade logs nobody out. A SegAP that runs as root doesn't get them: who had
+# broken into segapduser could have put one of its own there.
+SESSIONS=$R/run/segap-root/sessions
+keep_sessions() {
+	[ -z "$(find "$R/run/segap/webui-sessions.json" -type f -size -1025k 2>/dev/null)" ] || install -m 600 "$R/run/segap/webui-sessions.json" "$SESSIONS"
+}
+give_sessions() {
+	! from_root "$R/run/segap" || [ ! -f "$SESSIONS" ] || [ -e "$R/run/segap/webui-sessions.json" ] || cp "$SESSIONS" "$R/run/segap/webui-sessions.json"
+	rm -f "$SESSIONS"
+}
+
 # paths <from> <to> <file>: the port's own files name its folder.
 paths() { [ ! -f "$3" ] || sed -i "s#$1/#$2/#g" "$3"; }
 
@@ -143,6 +154,7 @@ to_user() {
 		fi
 	fi
 	note_programs
+	give_sessions
 	for d in "$R/etc/segap" "$R/var/lib/segap" "$R/run/segap"; do
 		[ -d "$d" ] || install -d -o "$USER" -g "$USER" -m 0700 "$d"
 		to_them "$d"
@@ -160,6 +172,7 @@ to_root() {
 		[ ! -d "$d" ] || to_us "$d"
 	done
 	[ ! -d "$R/var/lib/segap" ] || { drop_programs; clean_logins; }
+	[ ! -d "$R/run/segap-root" ] || keep_sessions
 	# Of the state only the leases stay. SegAP is off and has given everything back; the plan that root would find there says
 	# which files and interfaces to take away.
 	[ ! -d "$R/run/segap" ] || find "$R/run/segap" -xdev -mindepth 1 \( ! -path "$R/run/segap/dhcp.leases" -o ! -type f \) -delete
