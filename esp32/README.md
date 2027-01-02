@@ -298,7 +298,10 @@ Before another ESP-Hosted is taken (now 2.13.1) run `test/run.sh radio`: it comp
   - firmware of the device from a file, over the hotspot and over Tailscale; eight wrong or damaged files were refused; an image that crashes was undone by itself,
     online again after 30 s, and isn't taken again
   - enrollment over the public address; an order of the server to install its own firmware is refused until the device's own page allows it
-  - 0.3.0 to 0.4 on a board in use, from the server
+  - updates by themselves, from GitHub and from the management server: a test copy called 0.3.9 found 0.4.0-1 at its hour, loaded it, restarted and kept it, in about
+    two and four minutes; the hour in the server's time zone
+  - the release itself from GitHub: 0.3.0 to 0.4.0-1 on a FireBeetle, the radio's firmware too, and the way back to 0.3.0
+  - the server took the release from GitHub and handed it out
 - **Not yet on a board**; built, and the logic tested on a PC:
   - Ethernet modules on the header and the boards' own PHYs; a GPS receiver, here or on a HaLow board (only played sentences); four HaLow boards at once
   - the main USB port as a network adapter; a USB Ethernet adapter as a LAN
@@ -308,8 +311,7 @@ Before another ESP-Hosted is taken (now 2.13.1) run `test/run.sh radio`: it comp
   - both examples
 - **PlatformIO** itself was not run with `examples/arduino`.
 - The setup page was tried in Edge against a pretended device, not in Firefox, Safari or on a phone.
-- **Of 0.4:** updates that come by themselves, from GitHub or the management server; installing a release from GitHub (only looking there); a power cut while the radio is
-  written; a run of more than about an hour; ESP-NOW's range. The server's own firmware for the device (not the radio's) was only offered and refused.
+- **Of 0.4:** a power cut while the radio is written; a run of more than about an hour; ESP-NOW's range; the radio's firmware coming by itself after the device's.
 - A radio with an ESP32-C61: no such board was there. On an ESP32-C5 hotspot and uplink ran on 2.4 and on 5 GHz, both at once, for a short time.
 - **Boards** other than the FireBeetle 2 and the OSPTEK ESP32-P4C5, chips from v3.0 on.
 - **Phones:** whether iOS and Android open the setup page by themselves.
