@@ -111,6 +111,15 @@ SegAP is a personal project, and **I need funding to add new support to it**. Th
 - **AI credit**, for developing the new features
 - **Hardware**, for developing and testing them on real devices
 
+**Donate with Bitcoin** (Bitcoin network only):
+
+```
+bc1q4k3rq77p53gj8c92789mrc4t92hp73zqrldvfe
+```
+
+**Gift a Claude subscription:** buy one at [claude.ai/gift](https://claude.ai/gift) and have it emailed to
+[Sponsorships.GitHub@almog.me](mailto:Sponsorships.GitHub@almog.me). Please don't post gift links in public issues.
+
 If you want to fund a feature or give hardware for it, [open an issue](https://github.com/oshri-almog/SegAP/issues/new) and
 say which one. Issues are public, so leave out payment details and private addresses.
 
