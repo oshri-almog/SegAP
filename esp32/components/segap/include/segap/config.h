@@ -16,7 +16,8 @@ extern "C" {
 #define SEGAP_CFG_PORTS    (1u << 4)    // esp32.eth, usbeth, usbPort
 #define SEGAP_CFG_GPS      (1u << 5)
 #define SEGAP_CFG_STORAGE  (1u << 6)
-#define SEGAP_CFG_TRIAL    (SEGAP_CFG_HOTSPOT | SEGAP_CFG_UPLINKS | SEGAP_CFG_USB | SEGAP_CFG_PORTS | SEGAP_CFG_GPS | SEGAP_CFG_STORAGE)
+#define SEGAP_CFG_MQTT     (1u << 7)    // esp32.mqtt, esp32.rtl433.mqtt, the broker's password
+#define SEGAP_CFG_TRIAL    (SEGAP_CFG_HOTSPOT | SEGAP_CFG_UPLINKS | SEGAP_CFG_USB | SEGAP_CFG_PORTS | SEGAP_CFG_GPS | SEGAP_CFG_STORAGE | SEGAP_CFG_MQTT)
 
 // Who makes the change. Only SEGAP_BY_SERVER is not "local": after every local one the agent sends config.changed.
 typedef enum { SEGAP_BY_SERVER, SEGAP_BY_PAGE, SEGAP_BY_CONSOLE, SEGAP_BY_BOARD, SEGAP_BY_ROLLBACK, SEGAP_BY_PAGE_TRIAL } segap_by_t;
@@ -61,7 +62,7 @@ esp_err_t segap_cfg_set_wifi(const char *ssid, const char *password, segap_by_t 
 // The real password of a network in esp32.wifi, for segap_net only. ESP_ERR_NOT_FOUND. Wipe after use. [any]
 esp_err_t segap_cfg_wifi_password(const char *ssid, char password[65]);
 
-// Replaces every password in a copy by SEGAP_MASK (the hotspot's too): for the setup page. [any]
+// Replaces every password in a copy by SEGAP_MASK (the hotspot's and the MQTT broker's too): for the setup page. [any]
 void segap_cfg_mask(cJSON *doc);
 
 // COMMIT-CONFIRM. A change by SEGAP_BY_SERVER that touches HOTSPOT, UPLINKS or USB is on trial for 120 s: without

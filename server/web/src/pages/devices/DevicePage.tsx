@@ -108,6 +108,7 @@ function StillKnown({ r }: { r: DeviceRemoval }) {
       )}
       {r.networks.length > 0 && <Text size="sm">The passwords of these Wi-Fi networks are in its settings: {r.networks.join(", ")}.</Text>}
       {!!r.halowLinks?.length && <Text size="sm">Also those of the HaLow networks of {r.halowLinks.join(", ")}.</Text>}
+      {r.mqttBroker && <Text size="sm">And the password for the MQTT broker {r.mqttBroker}.</Text>}
     </Stack>
   );
 }
@@ -137,7 +138,7 @@ export function DevicePage() {
       ].join("");
       notifySuccess(`The device was removed. It must be enrolled again to reconnect.${tail}`);
       navigate("/devices");
-      if (r.logins.length || r.networks.length || r.halowLinks?.length) {
+      if (r.logins.length || r.networks.length || r.halowLinks?.length || r.mqttBroker) {
         modals.open({ title: `What ${detail.data?.device.name ?? "the device"} still knows`, children: <StillKnown r={r} /> });
       }
     },

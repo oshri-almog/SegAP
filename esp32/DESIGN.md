@@ -34,13 +34,14 @@ esp32/
     segap_gps/    the GPS receiver, and which position counts
     segap_store/  the SD card
     segap_ts/     Tailscale: start, login, reconnect, status (wraps microlink)
-    segap_agent/  the management server: enrollment, connection, telemetry, requests
+    segap_agent/  the management server: enrollment, connection, telemetry, requests; the releases on GitHub
     segap_web/    the setup page and its API
+    segap_mqtt/   MQTT and Home Assistant (esp-mqtt), for the device and for the project
     microlink/ wireguard_lwip/ usb/   third party, pinned; usb: our copy of espressif/usb 1.7.0 with patches
   apps/segap/     the finished firmware
   apps/hwtest/    prints what a new board has: chip, radio, Wi-Fi, USB, memory
   apps/dev_*/     one component each, for work on it
-  examples/       a project of one's own: ESP-IDF, Arduino
+  examples/       a project of one's own: ESP-IDF, Arduino; segap.cmake and USING.md for one outside this tree (rtl433_p4_4ch)
   test/           unit tests that run on a PC (parsers, config rules, protocol)
   sdkconfig.p4, sdkconfig.radio-c6, partitions_16MB.csv
 ```
@@ -64,7 +65,12 @@ void app_main(void) {
 Optional: `segap_on_event()` (online, offline, uplink changed, tailnet up, server connected), `segap_set_telemetry()` (the
 project's own values in the server's telemetry), `segap_register_op()` (requests of its own from the server),
 `segap_httpd()` (its own pages on the board's web server), `segap_confirm_update()` (the project decides when a new
-firmware is good).
+firmware is good), `segap_announce()` (a capability of its own for the server, `rtl433`), `segap_mqtt_app()` (`segap/mqtt.h`: its values in the MQTT
+state, its Home Assistant sensors, its own messages). How to set up such a project, with the example [rtl433_p4_4ch](https://github.com/oshri-almog/rtl433_p4_4ch): [USING.md](USING.md).
+
+A project with releases on GitHub names them: `c.release_repo = "owner/name"`, `c.release_tag = "myapp-v"`, `c.release_asset = "myapp"` (images
+`myapp_<version>_<board>-rev<n>.bin` and `SHA256SUMS` in the release `myapp-v<version>`). Without them the server, the page and the console install images only.
+`apps/segap`: `oshri-almog/SegAP`, `esp32-v`, `segap`; the example rtl433_p4_4ch: its own repository, `v`, `rtl433`.
 
 ## 4. Network
 
@@ -186,8 +192,9 @@ firmware is good).
 - WebSocket to the server's name; a resolve hook gives it the stored 100.x address, so the certificate check and the Host
   header are right. SNTP first.
 - Capabilities: `openwrt`, `esp32`, `config`, `hotspot`, `watch`, `logs`, `diag.ping`, `uplinks`, `usb-boards`, `rc32`,
-  `radio.auto24`, `node.http`, `node.sign`, `node.tunnel`, `node.confirm`, `usb.pair`, `addressing`; `node.blob` with at least 12 MB of
-  PSRAM; `segapd.upgrade` only in `apps/segap` (a project's own firmware has no releases here); `diag.coredump`, `segapd.trial`; while
+  `radio.auto24`, `node.http`, `node.sign`, `node.tunnel`, `node.confirm`, `usb.pair`, `addressing`, `mqtt`; `node.blob` with at least 12 MB of
+  PSRAM; `segapd.upgrade` in a firmware with a release source (`apps/segap`, a project that names one); the project's own (`segap_announce`: rtl433_p4_4ch's
+  `rtl433`, whose settings `esp32.rtl433` the server then shows); `diag.coredump`, `segapd.trial`; while
   "Remote access for tests" is on `diag.console`, and with `node.blob` `segapd.install`. A capability is announced only when
   its requests work. From 0.3 also `net.carriers`, `uplink.use`, `rc32.login.ask`, `usb.apply`, `gps`; `radio.5g`, `radio.multinet`, `storage`
   and `ts.routes` by what the device has. When that changes (the radio names its chip only after the start) the agent signs in again.
@@ -211,7 +218,8 @@ firmware is good).
 
 - One JSON document (the server's router format plus `esp32`: Wi-Fi uplink and order of the uplinks), stored in LittleFS as
   two copies with a CRC, written only when it changes. Revision: SHA-256 of the stored bytes.
-- Secrets (server token, Wi-Fi passwords, the board's login) are never logged and are masked on the setup page.
+- Secrets (server token, Wi-Fi passwords, the board's login, the MQTT broker's password) are never logged and are masked on the setup page. The broker's
+  password lies beside the document like the Wi-Fi passwords; the server gets the mask.
 - **Commit-confirm:** a change from the server that takes the board offline is undone after 120 s without the server.
 
 ## 9. Setup
@@ -241,10 +249,19 @@ firmware is good).
   online count. After 15 minutes without that it goes back, so a server that is away for 15 minutes undoes a good update too.
 - The server can hold a trial (`segapd.install` with `holdMin`): then only `segapd.confirm` ends it.
 - In any case a timer ends a trial by a restart 2 minutes after the later of 20 minutes and `holdMin`, when the task that should judge it hangs.
-- Releases on GitHub: tag `esp32-v<version>` with `SHA256SUMS` and `segap_<version>_<board>-rev1.bin` (chips before v3.0) or `-rev3.bin`.
+- Releases on GitHub: tag `<release_tag><version>` of `release_repo` with `SHA256SUMS` and `<release_asset>_<version>_<board>-rev1.bin` (chips before
+  v3.0) or `-rev3.bin`: `esp32-v` and `segap_` for `apps/segap`, a project's own (`segap_config_t`; `tools/release.sh <app or project folder>`).
   `<board>` is the profile's id: the profile and the radio's pins are compiled in. From 0.2.1 on the image says so itself: 48 bytes at offset
   288, behind the application description, `SEGAP-BOARD:<id>-rev<n>` filled up with 0. A board refuses one for another board before it erases
   anything; images without these bytes are older and pass.
+- **Who installs** (`esp32.update`): by hand the setup page (*Install from a file*, *Check GitHub*, *Install*), the console (`update check|install
+  [version]|status`) and the server (`segapd.upgrade`); by itself with `auto` `github` the device, `server` the server (its hourly job; the device only
+  tells the setting). The device's own: the task `sg_release` (12 KB PSRAM, only with a release source) looks 10 minutes after the start or the change,
+  then every `checkH` hours, each ±10 %, only online, not on trial and not in safe mode; it installs the newest release newer than the running one
+  (pre-releases with `pre`) when the local time is inside `window` (the position's longitude gives the time zone, 15° an hour; without a position UTC),
+  else that one waits for the window. A version that went back on this device (`segap_update_status().rolled_back`) goes into NVS (`upd.refused`, the
+  last four) and is never installed by itself again. The last install that was started (`upd.last`: time, by itself or not, from, to) says after the
+  restart how it ended. The rules: `segap_agent/src/upd_rules.c`, tested on a PC.
 - The radio's firmware lies in the partition `radiofw`, and is written only when the versions differ and
   the running one answers, and only when the stored image is for the radio's own chip. The radio names its chip when it starts; ESP-Hosted
   would stop the board if it isn't the one it was built for, so `segap_radio` enters a C5, C61 or ESP32 as that one (wrap of
@@ -330,6 +347,8 @@ Order at a new configuration: the store writes, makes the plan (`segap/plan.h`),
 emits `CONFIG`. `wifi.c` takes the plan once and calls `net_ap_plan`, `net_ports_plan`, `net_uplink_plan`, `net_fwd_plan` in this
 order; it closes the step NET when these and the default route have followed.
 
+0. *What is on trial*: every flag but `OTHER`, MQTT's included (`SEGAP_CFG_MQTT`: a broker that takes the uplink's time or crashes is undone like a
+   driver). `esp32.update` is `OTHER`: who installs releases changes nothing on the air.
 1. *The server's change* is on trial for 120 s. The agent confirms it when it heard from the server with the change in force and an
    uplink works. *The page's change* is on trial for 300 s, and the user keeps it. *The console* has no trial: it is the last word at the
    device itself.
@@ -353,8 +372,8 @@ order; it closes the step NET when these and the default route have followed.
 
 1. Main port to the console, USB controllers reset, boot guard, deadline timer. 2. Log, flash, storage, configuration, events, network
 stack. 3. `segap_net_start`. 4. `segap_usbport_start` (returns at once, its task waits 4 s). 5. `segap_usb_start`. 6.
-`segap_eth_start`. 7. `segap_ts_start`, `segap_agent_start`, `segap_web_start`, the console. 8. `segap_gps_start`. 9.
-`segap_store_start`.
+`segap_eth_start`. 7. `segap_ts_start`, `segap_agent_start` (with `sg_release`), `segap_web_start`, the console. 8. `segap_mqtt_start` (its task only with
+`esp32.mqtt.enabled`). 9. `segap_gps_start`. 10. `segap_store_start`.
 
 **Safe mode 1:** Wi-Fi uplink, hotspot, tailnet, agent, page, and that part which last carried the connection to the server: the main
 port and USB for a board there, one board on the hub, Ethernet, or an adapter. **Safe mode 2:** also without the hotspot, and with the
@@ -368,6 +387,7 @@ configuration before the last change (in RAM only). No part knows this rule; eac
 | `segap_usbport` | `"usbport"` false: the port stays the console |
 | `segap_eth`, `segap_gps`, `segap_store` | not started unless allowed |
 | `segap_ts` | starts, without routes |
+| `segap_mqtt` | not started; `status.mqtt.error` says why |
 | `segap_agent`, `segap_web` | as always; `safeMode` in telemetry and status |
 | config store | 2: `segap_cfg_previous()`; a change by server, page or console is stored and counts after safe mode. Whoever reads the document asks for `segap_cfg_get()` (what runs) or `segap_cfg_stored()` (what is shown and changed) |
 
@@ -409,5 +429,6 @@ start nothing until the configuration names them. Then each of them goes on tria
 | GPS receiver | `esp32.gps.mode` | 3 |
 | SD card | `esp32.storage.enabled` | 8 |
 | routes for the tailnet | `shareSubnet`, `shareBoard` | - |
+| MQTT (task `sg_mqtt` and esp-mqtt's `mqtt_task`, both stacks in PSRAM) | `esp32.mqtt.enabled` | 2 |
 
 Below 40 KB of free memory for DMA Ethernet, the receiver, the main port's adapter and the SD card don't start, and say so.

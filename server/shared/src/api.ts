@@ -286,6 +286,8 @@ export interface DeviceRemoval {
   networks: string[];
   /** 0.3: names of the USB links whose HaLow password stands there. */
   halowLinks?: string[];
+  /** The MQTT broker (`esp32.mqtt.host`) whose password stands there. */
+  mqttBroker?: string;
 }
 
 /* ---------------------------------------------------------------- remote access to ESP32 devices (routes/remote.ts, admins) */

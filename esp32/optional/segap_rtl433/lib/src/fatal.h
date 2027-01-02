@@ -1,1 +1,0 @@
-#include "../include/fatal.h"

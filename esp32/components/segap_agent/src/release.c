@@ -10,19 +10,17 @@
 #include "text.h"
 
 #ifdef ESP_PLATFORM
-#include "esp_app_desc.h"
 #include "esp_chip_info.h"
-static const char *project(void) { return esp_app_get_description()->project_name; }
 static int chip_revision(void) { esp_chip_info_t c; esp_chip_info(&c); return c.revision; }
 #else
-const char *ag_pc_project = "segap";
-static const char *project(void) { return ag_pc_project; }
 static int chip_revision(void) { return 103; }
 #endif
 
-#define REPO        "oshri-almog/SegAP"
-#define TAG         "esp32-v"
-#define PROJECT     "segap"         // of apps/segap: an image of another project is refused
+// Where the releases are: segap_config_t's release_repo, release_tag, release_asset (apps/segap: oshri-almog/SegAP, esp32-v, segap). An image of
+// another project is refused by segap/update.h in any case.
+#define REPO        (segap_ident()->release_repo)
+#define TAG         (segap_ident()->release_tag)
+#define ASSET       (segap_ident()->release_asset)
 #define EDITION     "esp32"
 #define RECORD      "agent.upgrade" // secret store: "<from> <to>", and " back" once the board has gone back
 #define PER_PAGE    30              // the repository has other releases too
@@ -58,7 +56,12 @@ int release_compare(const char *a, const char *b) {
     return 0;
 }
 
-void release_file(char out[64], const char *version, const char *board, int revision) { snprintf(out, 64, "segap_%.20s_%.24s-rev%d.bin", version, board, revision < 300 ? 1 : 3); }
+void release_file(char out[96], const char *asset, const char *version, const char *board, int revision) {
+    snprintf(out, 96, "%.23s_%.20s_%.24s-rev%d.bin", asset, version, board, revision < 300 ? 1 : 3);
+}
+
+// How the firmware is called in texts: "SegAP 0.3.0-1 runs", "rtl433-p4 0.1.0-2 runs"
+const char *release_word(void) { return !strcmp(ASSET, "segap") ? "SegAP" : segap_ident()->product; }
 
 bool release_sum(char *sums, const char *file, char hex[65]) {
     char *next = NULL;
@@ -80,14 +83,15 @@ static bool listed(const cJSON *list, const char *version) {
     return false;
 }
 
-int release_read(const char *json, size_t n, cJSON *list) {
+int release_read(const char *json, size_t n, const char *prefix, cJSON *list) {
     cJSON *all = ag_json_depth_ok(json, n, 32) ? cJSON_ParseWithLength(json, n) : NULL;
     const cJSON *r;
+    size_t k = strlen(prefix);
     int entries = cJSON_IsArray(all) ? 0 : -1;
     if (!entries) cJSON_ArrayForEach(r, all) {
-        const char *tag = ag_json_str(r, "tag_name"), *v = tag + sizeof TAG - 1;
+        const char *tag = ag_json_str(r, "tag_name"), *v = strlen(tag) >= k ? tag + k : "";
         entries++;
-        if (strncmp(tag, TAG, sizeof TAG - 1) || !release_version_ok(v) || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "draft")) || listed(list, v)) continue;
+        if (!k || strncmp(tag, prefix, k) || !release_version_ok(v) || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "draft")) || listed(list, v)) continue;
         cJSON *o = cJSON_CreateObject();
         cJSON_AddStringToObject(o, "version", v);
         ag_add_text(o, "name", ag_json_str(r, "name"), 120);
@@ -107,11 +111,11 @@ int release_read(const char *json, size_t n, cJSON *list) {
     return entries;
 }
 
-bool release_possible(void) { return !strcmp(project(), PROJECT); }
+bool release_possible(void) { return REPO[0] && TAG[0] && ASSET[0]; }
 
 static bool refuse_other(esp_err_t *e, segap_why_t *why) {
     if (release_possible()) return false;
-    *e = segap_fail(why, ESP_ERR_NOT_SUPPORTED, "This board runs a firmware of its own: SegAP's releases aren't for it");
+    *e = segap_fail(why, ESP_ERR_NOT_SUPPORTED, "This board runs a firmware of its own without releases: SegAP's releases aren't for it");
     return true;
 }
 
@@ -123,9 +127,9 @@ cJSON *release_list(uint32_t left_ms, esp_err_t *e, segap_why_t *why) {
         int status;
         size_t n;
         segap_why_t w = { "" };
-        snprintf(url, sizeof url, "https://api.github.com/repos/" REPO "/releases?per_page=%d&page=%d", PER_PAGE, page);
+        snprintf(url, sizeof url, "https://api.github.com/repos/%s/releases?per_page=%d&page=%d", REPO, PER_PAGE, page);
         char *text = ag_get(url, "application/vnd.github+json", LIST_MAX, left_ms / (page == 1 ? 2 : 2 * (PAGES - 1)), &status, &n, &w);
-        entries = text ? release_read(text, n, list) : -1;
+        entries = text ? release_read(text, n, TAG, list) : -1;
         free(text);
         if (entries >= 0 || page > 1) continue;     // later pages are only more of the same
         cJSON_Delete(list);
@@ -174,13 +178,13 @@ void release_begin(void) {
 
 // What the server's page reads while an upgrade runs.
 static cJSON *fetch(const char *phase, const char *a, const char *b, const char *message) {
-    char file[64];
+    char file[96];
     cJSON *o = cJSON_CreateObject(), *f = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "phase", phase);
     cJSON_AddStringToObject(o, "version", b);
     cJSON_AddStringToObject(o, "from", a);
     cJSON_AddStringToObject(o, "edition", EDITION);
-    release_file(file, b, segap_board()->id, chip_revision());
+    release_file(file, ASSET, b, segap_board()->id, chip_revision());
     cJSON_AddStringToObject(f, "name", file);
     cJSON_AddStringToObject(f, "role", "main");
     cJSON_AddItemToArray(cJSON_AddArrayToObject(o, "files"), f);
@@ -191,29 +195,29 @@ static cJSON *fetch(const char *phase, const char *a, const char *b, const char 
 
 static cJSON *upgrade(const char *version, uint32_t left_ms, esp_err_t *e, segap_why_t *why) {
     const char *current = segap_ident()->version;
-    char base[120], url[200], file[64], sum[65];
+    char base[160], url[280], file[96], sum[65];
     int status;
     size_t n;
     segap_update_status_t u;
     segap_why_t w = { "" };
     if (refuse_other(e, why)) return NULL;
     if (!release_version_ok(version)) *e = segap_fail(why, ESP_ERR_INVALID_ARG, "version must look like 0.2.0-1");
-    else if (!strcmp(version, current)) *e = segap_fail(why, ESP_ERR_INVALID_ARG, "SegAP %s is installed already", version);
+    else if (!strcmp(version, current)) *e = segap_fail(why, ESP_ERR_INVALID_ARG, "%s %s is installed already", release_word(), version);
     if (*e != ESP_OK) return NULL;
     segap_update_status(&u);
     if (u.trial) *e = segap_fail(why, ESP_ERR_INVALID_STATE, "The running firmware is new and still on trial, try again in a few minutes");
     else if (u.state == SEGAP_UPDATE_LOADING || u.state == SEGAP_UPDATE_READY) *e = segap_fail(why, ESP_ERR_INVALID_STATE, "An update is under way already");
     if (*e != ESP_OK) return NULL;
-    snprintf(base, sizeof base, "https://github.com/" REPO "/releases/download/" TAG "%s", version);
+    snprintf(base, sizeof base, "https://github.com/%s/releases/download/%s%s", REPO, TAG, version);
     snprintf(url, sizeof url, "%s/SHA256SUMS", base);
     char *sums = ag_get(url, "*/*", SUMS_MAX, left_ms, &status, &n, &w);
     if (!sums) {
-        if (status == 404) *e = segap_fail(why, ESP_ERR_NOT_FOUND, "There is no release " TAG "%s", version);
+        if (status == 404) *e = segap_fail(why, ESP_ERR_NOT_FOUND, "There is no release %s%s", TAG, version);
         else if (status) *e = segap_fail(why, ESP_ERR_NOT_FOUND, "The release's server answered HTTP %d", status);
         else *e = segap_fail(why, ESP_ERR_NOT_FOUND, "Can't reach the release: %.150s", w.text);
         return NULL;
     }
-    release_file(file, version, segap_board()->id, chip_revision());
+    release_file(file, ASSET, version, segap_board()->id, chip_revision());
     bool there = release_sum(sums, file, sum);
     free(sums);
     if (!there) {
@@ -261,7 +265,7 @@ cJSON *release_install(const cJSON *args, esp_err_t *e, segap_why_t *why) {
     if (!ag_arg_text(args, "blobId", 64, &id, why) || !ag_arg_int(args, "size", 1, BLOB_SIZE_MAX, 0, &size, why) || !ag_arg_int(args, "holdMin", 0, 60, 0, &hold, why)) return NULL;
     if (!ag_hex_ok(sha256, 64)) { segap_fail(why, *e, "sha256 must be 64 lowercase hex digits"); return NULL; }
     if (!release_version_ok(version)) { segap_fail(why, *e, "version must look like 0.2.1-1"); return NULL; }
-    if (!strcmp(version, segap_ident()->version)) { segap_fail(why, *e, "SegAP %s is installed already", version); return NULL; }
+    if (!strcmp(version, segap_ident()->version)) { segap_fail(why, *e, "%s %s is installed already", release_word(), version); return NULL; }
     bool busy = u.state == SEGAP_UPDATE_LOADING || u.state == SEGAP_UPDATE_READY;       // its record stays
     if (u.trial || busy || pthread_mutex_trylock(&one)) {
         *e = segap_fail(why, ESP_ERR_INVALID_STATE, u.trial ? "The running firmware is new and still on trial: confirm it first" : "An update is under way already");
@@ -302,7 +306,7 @@ cJSON *release_upgrade(const char *version, uint32_t left_ms, esp_err_t *e, sega
 
 static void result(cJSON *o, bool ok, const char *a, const char *b, bool back, const char *format) {
     char t[160];
-    snprintf(t, sizeof t, format, b, a);
+    snprintf(t, sizeof t, format, release_word(), b, a);
     cJSON *r = cJSON_AddObjectToObject(o, "result");
     cJSON_AddBoolToObject(r, "ok", ok);
     cJSON_AddStringToObject(r, "from", a);
@@ -336,11 +340,11 @@ cJSON *release_status(void) {
     } else if (u.state == SEGAP_UPDATE_FAILED && mine) cJSON_AddItemToObject(o, "fetch", fetch("failed", a, b, u.message));
     else if (u.trial) {
         if (!strcmp(current, b)) cJSON_AddItemToObject(o, "fetch", fetch("started", a, b, ""));
-        if (u.hold_s) snprintf(line, sizeof line, "SegAP %s runs on trial: it goes back %u minutes after its start unless somebody keeps it", current, (unsigned)(u.hold_s / 60));
-        else snprintf(line, sizeof line, "SegAP %s runs on trial: it stays once it has proven itself", current);
-    } else if (*b && !strcmp(current, b)) result(o, true, a, b, false, "SegAP %s runs");
-    else if (*b && !strcmp(current, a) && back) result(o, false, a, b, true, "SegAP %s did not prove itself: %s runs again");
-    else if (*b && !strcmp(current, a)) result(o, false, a, b, false, "The upgrade to %s did not happen: %s still runs");
+        if (u.hold_s) snprintf(line, sizeof line, "%s %s runs on trial: it goes back %u minutes after its start unless somebody keeps it", release_word(), current, (unsigned)(u.hold_s / 60));
+        else snprintf(line, sizeof line, "%s %s runs on trial: it stays once it has proven itself", release_word(), current);
+    } else if (*b && !strcmp(current, b)) result(o, true, a, b, false, "%s %s runs");
+    else if (*b && !strcmp(current, a) && back) result(o, false, a, b, true, "%s %s did not prove itself: %s runs again");
+    else if (*b && !strcmp(current, a)) result(o, false, a, b, false, "%.0sThe upgrade to %s did not happen: %s still runs");
     if (line[0]) cJSON_AddItemToArray(cJSON_AddArrayToObject(o, "log"), cJSON_CreateString(line));
     return o;
 }

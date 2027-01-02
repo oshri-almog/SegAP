@@ -414,6 +414,9 @@ A SegAP device with an ESP32-P4 is a router (`platform: "openwrt"`) with the cap
 | `ts.routes` | `shareSubnet` and `usbLinks[].shareBoard` through the device's own Tailscale machine |
 | `uplink.use`, `usb.apply`, `gps`, `storage` | the requests below |
 | `rc32.login.ask` | [Logins of boards](#logins-of-boards) |
+| `mqtt` | an MQTT client with Home Assistant discovery: `esp32.mqtt` in its configuration; no requests of its own |
+| `rtl433` | the rtl433 app's receivers (four CC1101, rtl_433's decoders): `esp32.rtl433.mqtt` |
+| `segapd.upgrade` | its firmware has a release source: `segapd.releases` → `{ current, edition, releases: [{ version, prerelease, … }], newer? }`, `segapd.upgrade` `{ version }` (it fetches the release from GitHub and runs it on trial), `segapd.upgrade.status` → `{ running, current, edition, fetch?, result?: { ok, from, to, rolledBack, message }, log? }` (`running` also while on trial), as segapd's (API.md, "A router's SegAP software"). The server may do it by itself (`esp32.update.auto` `server`, API.md) |
 
 Without `net.carriers` (0.2) it has one network; the server never sends it `on`, `radios` or the new uplink names.
 
@@ -421,8 +424,8 @@ Without `net.carriers` (0.2) it has one network; the server never sends it `on`,
 `eth`, `usbeth`, `usbport`. Uplinks: `wifi`, `usb:<linkId>`, `usb` (every board that gives internet), `eth`, `usbeth`, `usbport`.
 In telemetry a board's uplink is `usb.<linkId>` with `link`.
 
-**Passwords it keeps.** `esp32.wifi[].password` and `usbLinks[].halow.password` never leave the device: it sends the mask `••••••` and
-takes it back as "the one I have". The server stores the mask, and sends a typed password once.
+**Passwords it keeps.** `esp32.wifi[].password`, `usbLinks[].halow.password` and `esp32.mqtt.password` never leave the device: it sends
+the mask `••••••` and takes it back as "the one I have". The server stores the mask, and sends a typed password once.
 
 **Telemetry.** All optional, beside a router's:
 

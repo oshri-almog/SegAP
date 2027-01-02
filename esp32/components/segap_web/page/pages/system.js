@@ -1,6 +1,7 @@
-// System: facts, radio, firmware, the page's password, remote access, backup, restart.
+// System: facts, updates (a file, GitHub, by itself), radio, the page's password, remote access, backup, restart.
 {
 let draws;
+const AUTO = { off: "nobody: installed by hand", github: "this device, from GitHub", server: "the management server" };
 // Quick check in the browser; the device checks the file itself as well
 async function wrongFile(file) {
   const b = new DataView(await file.slice(0, 36).arrayBuffer());
@@ -26,7 +27,7 @@ function upload(file, bar) {
 }
 function firmware() {
   const bar = el("progress", { max: 1, value: 0, hidden: true }), input = el("input", { type: "file", name: "file", accept: ".bin,application/octet-stream", required: true });
-  return fold("Update the firmware", form([el("label", {}, "Firmware file (.bin)", input), hint("SegAP checks that the file fits it, restarts, and tries the new firmware. If that one doesn't get online, or doesn't reach the management server of an enrolled device, the old one comes back by itself."), bar], "Upload and restart", async (f, msg) => {
+  return fold("Install from a file", form([el("label", {}, "Firmware file (.bin)", input), hint("SegAP checks that the file fits it, restarts, and tries the new firmware. If that one doesn't get online, or doesn't reach the management server of an enrolled device, the old one comes back by itself."), bar], "Upload and restart", async (f, msg) => {
     const file = input.files[0], wrong = await wrongFile(file);
     if (wrong) throw { message: wrong };
     bar.hidden = false;
@@ -37,6 +38,38 @@ function firmware() {
       restarting("The new firmware starts", "Version " + (r.version || "unknown") + " is stored. SegAP restarts and is back in about 30 seconds. Join its hotspot again if your device doesn't do that by itself.");
     } finally { bar.hidden = true; }
   }));
+}
+// The releases on GitHub: what runs, the newest there, installing it; who installs by itself (esp32.update)
+function updates(c, box) {
+  const f = fields("", c), w = f.get("esp32.update.window", null), source = !!live.update?.source;
+  const on = el("input", { type: "checkbox", checked: !!w }), from = el("input", { type: "time", name: "from", value: w?.from || "02:00" }), to = el("input", { type: "time", name: "to", value: w?.to || "05:00" });
+  const times = el("div", { className: "two", hidden: !w }, el("label", {}, "From", from), el("label", {}, "To", to));
+  on.addEventListener("change", () => { times.hidden = !on.checked; });
+  const window_ = f.own("esp32.update.window", el("fieldset", {}, el("legend", { textContent: "When it may install by itself" }), el("label", { className: "check" }, on,
+    el("span", {}, "Only between", el("small", { textContent: "The device's local time (by its position's longitude, else UTC). It may go over midnight." }))), times), () => on.checked ? { from: from.value, to: to.value } : null);
+  return [box, source && row(button("Check GitHub", async () => { await api("POST", "update/check"); said("SegAP looks at the releases on GitHub. It takes a few seconds."); await refresh(); })),
+    !source && hint("This firmware has no releases on GitHub: install an image from a file, or from the management server."),
+    fold("Who installs new releases", form([
+      f.pick("esp32.update.auto", "By itself", [["off", "Nobody: I install them by hand"], ["github", "This device, from GitHub", !source], ["server", "The management server"]], { def: "off",
+        hint: "Each new firmware is tried out, and goes back by itself if it doesn't reach the internet and the server. A version that went back is never installed by itself again." }),
+      f.num("esp32.update.checkH", "Look every ... hours (this device)", { def: 24, min: 1, max: 168 }), window_,
+      f.check("esp32.update.pre", "Pre-releases count too", { def: false })], "Save", () => save(x => f.store(x))))];
+}
+function drawUpdates(box, s) {
+  const u = s.update || {}, c = u.checked, l = u.last;
+  redraw(box, [s.version, u.trial, u.busy, u.state, c, l, u.auto, u.nextCheckS >> 6, u.refused], () => [pairs([["Running", list(s.product + " " + s.version, u.trial && "on trial")],
+    ["Releases", u.source ? "github.com/" + u.source.repo + ", " + u.source.tag + "<version>" : "none for this firmware"],
+    ["Now", u.busy === "checking" ? "Looking at GitHub" : u.busy === "installing" || word(u.state) === "loading" ? "Loading " + (u.version || "the new firmware") + (u.size ? ", " + Math.round(100 * u.done / u.size) + " %" : "") : ""],
+    ["Newest on GitHub", !c ? "" : c.error || (c.newest ? c.newest + (c.prerelease ? " (pre-release)" : "") + (c.newer ? ": newer than this one" : ": this one or older") : "none")],
+    ["By itself", (AUTO[u.auto] || u.auto || "") + (u.nextCheckS !== null && u.nextCheckS !== undefined ? ", the next look in " + duration(u.nextCheckS) : "") + (u.window ? ", only " + u.window.from + "-" + u.window.to : "") + (u.pending ? ", " + u.pending + " waits for that time" : "")],
+    ["Last update", l ? l.version + (l.auto ? " (by itself)" : "") + ": " + l.message : ""], ["Went back here", (u.refused || []).join(", ")]]),
+    c?.url && row(el("a", { className: "button", href: c.url, target: "_blank", rel: "noreferrer", textContent: "What is new in " + c.newest }),
+      c.newer && !u.busy && button("Install " + c.newest, async () => {
+        if (!confirm("Install " + c.newest + "? SegAP loads it, restarts and tries it; if it doesn't prove itself, the one running now comes back.")) return;
+        await api("POST", "update/install", { version: c.newest });
+        said("SegAP loads " + c.newest + " from GitHub and then restarts, in about two minutes.");
+        await refresh();
+      }, { kind: "main" }))]);
 }
 const pass = (name, text, more) => el("label", {}, text, secret(el("input", { type: "password", name, required: true, maxLength: 64, ...more })));
 function backup() {
@@ -56,14 +89,16 @@ function backup() {
 pages.add({
   id: "system", title: "System", group: "System", icon: "M2.5 2.5h5v5h-5zM4 2.5V1M6 2.5V1M4 9V7.5M6 9V7.5M2.5 4H1M2.5 6H1M9 4H7.5M9 6H7.5",
   async open(root) {
+    const c = (await cfg.get()).config, upd = el("div");
     const facts = el("div"), radio = el("div"), on = el("input", { type: "checkbox", name: "on", checked: !!live.remote }), open = el("input", { type: "checkbox", name: "open", checked: live.tailnetLogin !== false });
     draws = s => {
+      drawUpdates(upd, s);
       const m = s.memory || {}, r = s.radio;
       redraw(facts, [s.version, s.update, Math.floor((s.uptimeS || 0) / 60), m.internalFree >> 12, s.lastStart], () => pairs([["Firmware", list(s.product + " " + s.version, s.update?.trial && "on trial")], ["Model", s.model], ["Running for", duration(s.uptimeS)], ["Last start", s.lastStart],
         ["Clock", s.timeMs ? new Date(s.timeMs).toLocaleString() : "not set yet"], ["Free memory", m.internalFree && size(m.internalFree) + " (lowest " + size(m.internalMin) + ")"], ["Free extra memory", m.psramFree && size(m.psramFree)], ["Settings", s.config?.rev?.slice(0, 8)]]));
       redraw(radio, r, () => r ? pairs([["Chip", r.chip || "not read yet"], ["Bands", (r.bands || []).map(b => b === "5g" ? "5 GHz" : "2.4 GHz").join(" and ")], ["Networks at once", r.nets], ["Firmware", r.version], ["State", word(r.state) === "up" ? "works" : r.why || r.state]]) : hint("Nothing known."));
     };
-    add(root, card("SegAP", facts, firmware(), backup(),
+    add(root, card("SegAP", facts, backup(),
       fold(live.password === false ? "Choose a password for this page" : "Change this page's password", form([el("input", { type: "text", name: "user", value: "admin", autocomplete: "username", hidden: true }), live.password !== false && pass("old", "Current password", { autocomplete: "current-password" }), pass("password", "New password (at least 8 characters)", { autocomplete: "new-password", minLength: 8 }), pass("again", "The new password again", { autocomplete: "new-password" })], "Change password", async f => {
         twice(f);
         await api("POST", "password", { old: f.old?.value, password: f.password.value });
@@ -85,7 +120,7 @@ pages.add({
           if (f.word.value.trim().toLowerCase() !== "reset") throw { message: "Type RESET to confirm" };
           await api("POST", "reset", { confirm: "reset" });
           restarting("SegAP is reset", "It starts as a new device. Its hotspot has its first name again and a new password, printed on the USB console. Join it, then open http://192.168.4.1.");
-        }, "danger"))), card("Radio", radio, hint("Hotspot and Wi-Fi uplink share it. 5 GHz needs another radio chip (ESP32-C5) and is untested.")));
+        }, "danger"))), card("Updates", updates(c, upd), firmware()), card("Radio", radio, hint("Hotspot and Wi-Fi uplink share it. 5 GHz needs another radio chip (ESP32-C5) and is untested.")));
   },
   draw(s) { draws?.(s); },
 });

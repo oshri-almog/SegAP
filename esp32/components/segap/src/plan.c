@@ -198,6 +198,7 @@ const cfg_ability_t *core_plan_able(void) {
 #ifndef CONFIG_ML_SUBNET_ROUTER
     able.no_routes = true;
 #endif
+    able.no_releases = !segap_ident()->release_repo[0];
     able.pin = pin_problem;
     able.eth.sclk = b->eth_spi.sclk;
     able.eth.mosi = b->eth_spi.mosi;

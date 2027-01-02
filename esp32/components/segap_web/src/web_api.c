@@ -490,6 +490,26 @@ static esp_err_t post_remote(httpd_req_t *r) {
     return e == ESP_OK ? done(r) : web_error_from(r, e, "The setting could not be saved", NULL);
 }
 
+// Releases on GitHub: started here, followed in status.update
+static esp_err_t post_update_check(httpd_req_t *r) {
+    segap_why_t why = { 0 };
+    esp_err_t e = segap_release_check(&why);
+    return e == ESP_OK ? done(r) : why_error(r, e, &why);
+}
+
+static esp_err_t post_update_install(httpd_req_t *r) {
+    esp_err_t sent;
+    cJSON *j = body(r, &sent);
+    if (!j) return sent;
+    segap_why_t why = { 0 };
+    const char *v = field(j, "version");
+    esp_err_t e = segap_release_install(v, &why);
+    drop(j);
+    if (e != ESP_OK) return why_error(r, e, &why);
+    segap_log(ESP_LOG_INFO, SEGAP_LOG_WEB, "a release is installed from the setup page");
+    return done(r);
+}
+
 static esp_err_t post_firmware_keep(httpd_req_t *r) {
     esp_err_t e = segap_confirm_update();
     return e == ESP_OK ? done(r) : web_error_from(r, e, "The firmware could not be confirmed", NULL);
@@ -587,6 +607,8 @@ static const struct { httpd_method_t method; const char *path; esp_err_t (*handl
     { HTTP_GET, "log", get_log, false },
     { HTTP_POST, "firmware", web_job_upload, false },
     { HTTP_POST, "firmware/keep", post_firmware_keep, false },
+    { HTTP_POST, "update/check", post_update_check, false },
+    { HTTP_POST, "update/install", post_update_install, false },
     { HTTP_POST, "restart", post_restart, false },
     { HTTP_POST, "console", post_console, false },
     { HTTP_GET, "crash", get_crash, false },

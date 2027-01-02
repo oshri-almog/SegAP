@@ -25,7 +25,7 @@ bool guard_valid(const guard_rec_t *r) { return r->magic == MAGIC && r->crc == s
 static const char *driver_of(const char *task) {
     static const char *const map[][2] = { { "sg_eth", "eth" }, { "w5500_tsk", "eth" }, { "w6100_tsk", "eth" }, { "ch390_tsk", "eth" }, { "dm9051_tsk", "eth" },
         { "ksz8851snl_tsk", "eth" }, { "emac_rx", "eth" }, { "sg_port", "usbport" }, { "sg_gps", "gps" }, { "sg_store", "card" },
-        { "rtl433", "rtl433" }, { "rtl_433_Receive", "rtl433" }, { "rtl_433_Decoder", "rtl433" } };
+        { "sg_mqtt", "mqtt" }, { "mqtt_task", "mqtt" }, { "rtl433", "rtl433" }, { "rtl_433_Receive", "rtl433" }, { "rtl_433_Decoder", "rtl433" } };
     for (size_t i = 0; i < sizeof map / sizeof *map; i++) if (!strcmp(map[i][0], task)) return map[i][1];
     return "";
 }

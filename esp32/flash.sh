@@ -1,8 +1,10 @@
 #!/bin/bash
-# flash.sh <app> <port> <MAC> [erase]: writes apps/<app>/build to the board with that MAC, and to no other. A device whose main USB port
-# is a network adapter is asked to become the console first (touch.py), and may come back on another port
+# flash.sh <app or project folder> <port> <MAC> [erase]: writes apps/<app>/build (or <folder>/build of a project of your own: an existing
+# folder, or an argument with / in it, USING.md) to the board with that MAC, and to no other. A device whose main USB port is a network adapter
+# is asked to become the console first (touch.py), and may come back on another port
 set -e
-A=$(cd "$(dirname "$0")" && pwd)/apps/$1/build; MAC=$3
+if [ -d "$1" ] || [[ "$1" == */* ]] || [[ "$1" == *\\* ]]; then A=$(cd "$1" && pwd)/build; else A=$(cd "$(dirname "$0")" && pwd)/apps/$1/build; fi
+MAC=$3
 PY=/c/Espressif/tools/python/v5.5.5/venv/Scripts/python.exe
 export PYTHONIOENCODING=utf-8
 PORT=$("$PY" "$(dirname "$0")/components/segap_usbport/touch.py" "$2") || exit 1

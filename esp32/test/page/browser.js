@@ -7,7 +7,7 @@ const fs = require("fs"), os = require("os"), path = require("path"), { spawn } 
 const mock = require("../../components/segap_web/dev/mock.js"), { KEYS, ROWS, MORE } = require("./keys.js");
 const PATHS = [process.env.BROWSER, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"];
 const VISITS = process.env.VISITS === "0" ? [] : ["status", "map", "networks", "networks/g1", "networks/new", "hotspot", "hotspot/p1", "usb", "usb/u1", "usb/u2", "usb/u4", "usb/u2/manage", "ethernet", "uplinks", "fixed", "location", "tailscale", "server", "system", "card", "logs", "more"];
-const FIELDS = ["networks", "networks/g1", "networks/g2", "hotspot", "hotspot/p1", "hotspot/p2", "usb", "usb/u1", "usb/u2", "usb/u3", "usb/u4", "ethernet", "uplinks", "fixed", "fixed/0E%3A5E%3AA1%3A00%3A01%3A01", "location", "card"];
+const FIELDS = ["networks", "networks/g1", "networks/g2", "hotspot", "hotspot/p1", "hotspot/p2", "usb", "usb/u1", "usb/u2", "usb/u3", "usb/u4", "ethernet", "uplinks", "fixed", "fixed/0E%3A5E%3AA1%3A00%3A01%3A01", "location", "card", "mqtt", "system"];
 const pause = ms => new Promise(r => setTimeout(r, ms));
 
 async function main() {

@@ -77,6 +77,26 @@ describe("the device and its configuration", () => {
     expect((await api("GET", `/devices/${id}/config?secrets=1`)).json.config.esp32.wifi[1].password).toBe(SECRET_MASK);
   });
 
+  it("keeps the MQTT password to itself too, and refuses a broker without a name", async () => {
+    let r = await put((x) => { x.esp32.mqtt = { enabled: true, host: "192.168.1.20", username: "segap", password: "broker-pass-1", discovery: true }; });
+    expect(r.status).toBe(200);
+    expect(ops("config.put").at(-1)!["config"].esp32.mqtt.password).toBe("broker-pass-1");
+    expect(sim.secrets.get("mqtt")).toBe("broker-pass-1");
+    const [row] = await rows("SELECT config FROM device_configs WHERE device_id = $1 ORDER BY id DESC LIMIT 1", [id]);
+    expect(row!.config.esp32.mqtt).toMatchObject({ host: "192.168.1.20", password: SECRET_MASK });
+    expect((await config()).config.esp32.mqtt.password).toBe(SECRET_MASK);
+    expect((await api("GET", `/devices/${id}/config?secrets=1`)).json.config.esp32.mqtt.password).toBe(SECRET_MASK);
+    expect((await api("GET", `/devices/${id}/config`, undefined, "view")).json.config.esp32.mqtt.password).toBe(SECRET_MASK);
+    // the mask back: the device keeps the one it has
+    r = await put((x) => { x.esp32.mqtt.topic = "segap/workshop"; });
+    expect(r.status).toBe(200);
+    expect(ops("config.put").at(-1)!["config"].esp32.mqtt.password).toBe(SECRET_MASK);
+    expect(sim.secrets.get("mqtt")).toBe("broker-pass-1");
+    r = await put((x) => { x.esp32.mqtt.host = ""; });
+    expect([r.status, r.json.error.code]).toEqual([400, "invalid"]);
+    expect(r.json.error.details).toContain("MQTT: type the broker's name or address");
+  });
+
   it("answers what it refuses in its own words, and nothing changes", async () => {
     const before = (await config()).rev;
     const r = await put((c) => { c.groups[1].on = ["radio0"]; });

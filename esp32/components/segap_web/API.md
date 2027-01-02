@@ -66,7 +66,7 @@ that isn't 202 is the result; it is handed out once and thrown away after 60 s.
 | POST `password` | `{ password, old? }` | the first password (from the hotspot), or a new one (logged in, with `old`). Logs in and ends all other sessions |
 | POST `login` | `{ password }` | the cookie |
 | POST `logout` | | |
-| GET `status` | | `segap_status_json()`: see `segap.h`. Asks the boards every 5 s for the next 20 s |
+| GET `status` | | `segap_status_json()`: see `segap.h`. Asks the boards every 5 s for the next 20 s. `caps`: the project's capabilities (`rtl433`); `mqtt` and `update`: below |
 | GET `config` | | `{ rev, config }`: the whole document (`components/segap/CONFIG.md`), every password as six dots, which mean "as it is" in a `PUT` |
 | PUT `config` | `{ baseRev, config }` | **C**. 409 `conflict`: changed since `baseRev`, load it again. 400 with `problems`: nothing was changed |
 | POST `settings/keep` | | ends the trial. 409 `busy` while steps are open |
@@ -118,6 +118,8 @@ that isn't 202 is the result; it is handed out once and thrown away after 60 s.
 | GET `log?kind=&lines=` | kind `app`, `radio`, `usb`; lines 1 to 2000, else 300 | text/plain |
 | POST `firmware` | the .bin itself with Content-Length (at most 16 MB); optional `X-SHA256`: 64 hex digits | `{ version, restarting: true }`, then the restart. The new firmware is on trial. The answer comes after the whole file, also for a refusal |
 | POST `firmware/keep` | | ends the trial. Without it an enrolled board keeps the new firmware after a minute with its server, another one after a minute online |
+| POST `update/check` | | looks for the releases on GitHub; follow `status.update.busy` and `.checked`. 503 `unavailable`: this firmware has no release source; 409 `busy`: a look or an update is under way |
+| POST `update/install` | `{ version? }` | loads that release (absent: the newest, looked up first), checks it against `SHA256SUMS`, restarts into it on trial; follow `status.update`. 400 `invalid`, 409 `busy` also while the running firmware is on trial |
 | POST `restart` | | |
 | POST `console` | `{ line, dangerous? }` | `{ output }`. One command of the device's console, its output as text; *later*, up to 10 s. Only those that don't give out or take passwords, else 403; the ones that interrupt the device need `dangerous: true`. `help` lists all |
 | GET `crash` | | the last crash's dump as a file, 404 `unavailable` when there is none. What crashed stands in `status.crash`. It holds parts of the memory, perhaps with passwords |
@@ -126,6 +128,15 @@ that isn't 202 is the result; it is handed out once and thrown away after 60 s.
 | POST `reset` | `{ confirm: "reset" }` | a new board; the firmware stays |
 
 After `hotspot` and `wifi` the hotspot restarts or changes its channel, so the answer can get lost although the change was made.
+
+**`status.update`**, besides `state`, `version`, `done`, `size`, `message`, `trial` of the image being loaded: `source` `{ repo, tag, asset }` or null (no
+releases), `auto` (`esp32.update.auto`), `checkH`, `window` `{ from, to }` or null, `pre`, `busy` null, `"checking"` or `"installing"`, `checked` (the
+last look: `{ atMs, newest, newer, name, url, prerelease, error }`, null before), `last` (the last install that was started: `{ atMs, version, ok, auto,
+message }`, also across the restart it caused), `nextCheckS` (with `auto` `github`), `pending` (a newer release that waits for the window) and
+`refused`: the versions that went back on this device and are never installed by themselves again.
+
+**`status.mqtt`**: `{ enabled, state: OFF|WAITING|CONNECTING|CONNECTED, broker, tls, error, sinceS, published, dropped, connects, queued, topic, discovery }`
+([MQTT.md](../segap_mqtt/MQTT.md)). The broker's password is masked in `GET config` like the Wi-Fi passwords.
 
 ```sh
 curl -c jar -H 'X-Requested-With: segap' -d '{"password":"..."}' http://192.168.4.1/api/v1/login

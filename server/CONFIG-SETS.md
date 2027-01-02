@@ -46,6 +46,12 @@ Secrets (network passwords, `halow.config`'s secrets) are stored encrypted, show
 mask back keeps the stored value; `{ "generate": true }` as a network password makes a random one. Admins may read
 them with `?secrets=1` (audited), as on the device page.
 
+Not in a set: an ESP32 device's own settings (`esp32.*`, among them the MQTT broker). `defaults` are the
+hotspot's and the profiles' settings, merged with the device's own values kept aside (`managed.overridden`); `esp32.*` is neither.
+And the MQTT password is one the device keeps to itself: it reports only the mask, so a merge can't tell whether the device has the
+set's password. It would either push it at every round (the device's configuration always differs: drift without end) or never
+again after the first time. A set part for them needs its own record of which password went to which device first.
+
 ### 1.2 Which set a device or unit follows
 
 `devices.config_set_mode` / `nodes.config_set_mode`: `inherit` (default), `set` (`config_set_id`) or `none` (follows

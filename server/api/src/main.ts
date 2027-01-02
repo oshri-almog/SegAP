@@ -27,6 +27,7 @@ import { tidyMachines } from "./services/machines.js";
 import { setRound } from "./services/configsets.js";
 import { startLinuxUserSweeper } from "./services/linuxusers.js";
 import { ScheduleRunner } from "./services/schedules.js";
+import { AutoUpdater } from "./services/autoupdate.js";
 import { Confirmer } from "./services/confirmer.js";
 import { JobRunner } from "./services/jobs.js";
 import { RemotePoller } from "./services/poller.js";
@@ -145,12 +146,16 @@ async function main() {
   // the sets' schedules, checked every minute (CONFIG-SETS.md 3)
   const schedules = new ScheduleRunner(ctx);
   schedules.start();
+  // firmware of ESP32 devices that leave their updates to this server, every hour, one device at a time (services/autoupdate.ts)
+  const autoUpdates = new AutoUpdater(ctx);
+  autoUpdates.start();
 
   const stop = async (sig: string) => {
     app.log.info(`${sig}: shutting down`);
     clearInterval(tidyEvery);
     clearInterval(setEvery);
     schedules.stop();
+    autoUpdates.stop();
     ctx.poller?.stop();
     ctx.confirmer?.stop();
     ctx.jobs?.stop();

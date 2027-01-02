@@ -289,6 +289,8 @@ static void add_rest(cJSON *o) {
     cJSON_AddNumberToObject(x, "size", u.size);
     cJSON_AddStringToObject(x, "message", u.message);
     cJSON_AddBoolToObject(x, "trial", u.trial);
+    segap_release_status(x);
+    cJSON_AddItemToObject(o, "mqtt", segap_mqtt_status_json());
     x = cJSON_AddObjectToObject(o, "memory");
     // What DMA reaches: the drivers need exactly that, and it is what runs out. About 40 KB of slower memory lie apart.
     cJSON_AddNumberToObject(x, "internalFree", heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
@@ -323,6 +325,8 @@ cJSON *segap_status_json(void) {
     cJSON_AddStringToObject(o, "product", id->product);
     cJSON_AddStringToObject(o, "version", id->version);
     cJSON_AddStringToObject(o, "model", segap_board()->model);
+    cJSON *caps = cJSON_AddArrayToObject(o, "caps");        // the project's own (segap_announce): "rtl433"
+    for (int i = 0; segap_project_cap(i); i++) cJSON_AddItemToArray(caps, cJSON_CreateString(segap_project_cap(i)));
     cJSON_AddStringToObject(o, "name", a.device_name[0] ? a.device_name : id->hostname);
     cJSON_AddNumberToObject(o, "uptimeS", core_ms() / 1000);
     if (now > 0) cJSON_AddNumberToObject(o, "timeMs", now); else cJSON_AddNullToObject(o, "timeMs");
@@ -421,7 +425,8 @@ static void warn_safety(cJSON *list) {
     if (!r) return;
     core_guard_get(r);
     if (segap_safe_mode()) warn(list, "Safe mode %d after several crashes: only what is needed to reach the device runs. End it on the setup page or with \"safe off\"", segap_safe_mode());
-    const char *off = !strcmp(r->off, "eth") ? "Ethernet" : !strcmp(r->off, "usbport") ? "The main USB port" : !strcmp(r->off, "gps") ? "GPS" : !strcmp(r->off, "card") ? "The SD card" : r->off;
+    const char *off = !strcmp(r->off, "eth") ? "Ethernet" : !strcmp(r->off, "usbport") ? "The main USB port" : !strcmp(r->off, "gps") ? "GPS" : !strcmp(r->off, "card") ? "The SD card" :
+                      !strcmp(r->off, "mqtt") ? "MQTT" : r->off;
     if (*off) warn(list, "%s stays off: the device crashed three times with it. \"safe off\" on the console or an update tries it again", off);
     if (r->given_up[0] && strcmp(r->given_up, segap_ident()->version)) warn(list, "Firmware %s crashed again and again and was given up", r->given_up);
     if (segap_cfg_newer()) warn(list, "A newer firmware wrote the settings: this one leaves out what it can't do");

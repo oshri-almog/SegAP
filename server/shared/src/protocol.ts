@@ -524,6 +524,18 @@ export const CAP_LOGIN_ASK = "rc32.login.ask";
 export const CAP_USB_APPLY = "usb.apply";
 export const CAP_GPS = "gps";
 export const CAP_STORAGE = "storage";
+/* ESP32 devices with the MQTT client and the rtl433 app. */
+/** It has an MQTT client: `esp32.mqtt`, with Home Assistant discovery (esp32Config.ts). */
+export const CAP_MQTT = "mqtt";
+/** It runs the rtl433 app (four CC1101 receivers with rtl_433's decoders): `esp32.rtl433`. */
+export const CAP_RTL433 = "rtl433";
+/* Updates from releases. */
+/**
+ * It upgrades itself from a release it fetches from GitHub: `segapd.releases`, `segapd.upgrade`, `segapd.upgrade.status`
+ * (routers from segapd 0.6; ESP32 devices whose firmware has a release source). The server may then do it by itself
+ * (`esp32.update.auto` "server": services/autoupdate.ts).
+ */
+export const CAP_UPGRADE = "segapd.upgrade";
 
 /** Each ESP32 request: who may cause it ("server": only the server by itself) and the cap it needs. */
 export const ESP32_OP_INFO: Record<Esp32Op, { role: "operator" | "admin" | "server"; cap: string }> = {

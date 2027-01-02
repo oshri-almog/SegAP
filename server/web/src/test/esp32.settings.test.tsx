@@ -6,9 +6,9 @@
  */
 import { MantineProvider } from "@mantine/core";
 import { ModalsProvider } from "@mantine/modals";
-import { esp32Schema, linkHalowSchema, profileRadioSchema } from "@segap/shared";
+import { SECRET_MASK, esp32Schema, linkHalowSchema, profileRadioSchema } from "@segap/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { existsSync, readFileSync } from "node:fs";
 import { useState, type ComponentType } from "react";
 import { MemoryRouter } from "react-router";
@@ -115,7 +115,36 @@ const ESP32: [string, () => void, unknown][] = [
   ["storage.backups", () => flip(part("SD card"), "A copy of the settings after each change"), false],
   ["storage.track", () => flip(part("SD card"), "Track of the position"), true],
   ["storage.enabled", () => flip(part("SD card"), "Use the SD card"), false],
+  ["mqtt.host", () => type(part("MQTT / Home Assistant"), "Broker", "broker.lan"), "broker.lan"],
+  ["mqtt.port", () => type(part("MQTT / Home Assistant"), "Port", "8883"), 8883],
+  ["mqtt.tls", () => flip(part("MQTT / Home Assistant"), "TLS"), true],
+  ["mqtt.username", () => type(part("MQTT / Home Assistant"), "User name", "ha"), "ha"],
+  ["mqtt.password", () => type(part("MQTT / Home Assistant"), /^Password/, "broker-secret"), "broker-secret"],
+  ["mqtt.clientId", () => type(part("MQTT / Home Assistant"), "Client ID", "p4-bench"), "p4-bench"],
+  ["mqtt.topic", () => type(part("MQTT / Home Assistant"), "Base topic", "segap/bench"), "segap/bench"],
+  ["mqtt.discoveryPrefix", () => type(part("MQTT / Home Assistant"), "Discovery prefix", "ha"), "ha"],
+  ["mqtt.location", () => flip(part("MQTT / Home Assistant"), "Position for Home Assistant"), false],
+  ["mqtt.commands", () => {
+    expect(part("MQTT / Home Assistant").queryByText("Whoever can write to the broker can act on this device")).toBeNull();
+    flip(part("MQTT / Home Assistant"), "Take commands from the broker");
+    expect(part("MQTT / Home Assistant").getByText("Whoever can write to the broker can act on this device")).toBeTruthy();
+  }, true],
+  ["rtl433.mqtt.events", () => flip(part("MQTT / Home Assistant"), "Each decoded message"), false],
+  ["rtl433.mqtt.undecoded", () => flip(part("MQTT / Home Assistant"), "Also signals that didn't decode"), true],
+  ["rtl433.mqtt.discovery", () => flip(part("MQTT / Home Assistant"), "Home Assistant entities for sensors"), false],
+  ["rtl433.mqtt.minSeen", () => type(part("MQTT / Home Assistant"), "Heard before it shows", "3"), 3],
+  ["rtl433.mqtt.maxDevices", () => type(part("MQTT / Home Assistant"), "Sensors at most", "20"), 20],
+  ["mqtt.discovery", () => flip(part("MQTT / Home Assistant"), "Home Assistant discovery"), false],
+  ["mqtt.enabled", () => flip(part("MQTT / Home Assistant"), "Connect to a broker"), false],
 ];
+/* the section Updates (esp32.update) */
+ESP32.push(
+  ["update.window.from", () => type(part("Updates"), "From", "01:30"), "01:30"],
+  ["update.window.to", () => type(part("Updates"), "To", "04:30"), "04:30"],
+  ["update.pre", () => flip(part("Updates"), "Pre-releases too"), true],
+  ["update.auto", () => choose(part("Updates"), "Install new releases by itself", "Yes: the device checks GitHub"), "github"],
+  ["update.checkH", () => type(part("Updates"), "Check every (hours)", "12"), 12],
+);
 /** Set on another tab, or the same fields for each port. */
 const ELSEWHERE = ["halowRegion"];
 const PORT_ADDRESS = /^(usbeth|usbPort)\.address\.(prefix|gateway|dns1|dns2)$/;
@@ -301,6 +330,57 @@ describe("every setting of an ESP32 device has its field", () => {
     choose(part("Ethernet"), "Ethernet is", /^WAN/);
     expect(at("esp32/eth/module")).toBe("auto");
     expect(at("esp32/uplinks")).toEqual(["usb:u1", "eth", "wifi"]);
+  }, 300_000);
+
+  it("MQTT / Home Assistant: a hidden password stays with its broker, and what the device would refuse is said there", () => {
+    show(Esp32Editor, (c) => { c.esp32!.mqtt = { ...c.esp32!.mqtt, password: SECRET_MASK }; });
+    const mqtt = () => part("MQTT / Home Assistant");
+    expect(field(mqtt(), /^Password/).placeholder).toBe("•••••• (unchanged)");
+    expect(mqtt().getByText("Hidden: the current password is kept unless you type a new one.")).toBeTruthy();
+    // typing nothing keeps it; another broker asks for its own
+    type(mqtt(), "Base topic", "segap/bench");
+    expect(now.esp32!.mqtt!.password).toBe(SECRET_MASK);
+    type(mqtt(), "Broker", "other-broker.lan");
+    expect(now.esp32!.mqtt!.password).toBe("");
+    type(mqtt(), "Base topic", "/segap");
+    expect(mqtt().getByText("1-64 letters, digits, - _ or /, not / at its start or end")).toBeTruthy();
+    expect(within(mqtt().getByRole("alert", { name: "Problems" })).getByText("MQTT: the topic must be 1-64 letters, digits, - _ or /, and can't begin or end with /")).toBeTruthy();
+    type(mqtt(), "Broker", "broker..lan");
+    expect(within(mqtt().getByRole("alert", { name: "Problems" })).getByText("MQTT: 'broker..lan' is not a name or an address")).toBeTruthy();
+    type(mqtt(), "Broker", "");
+    expect(mqtt().getByText("Type the broker's name or address")).toBeTruthy();
+    // the position goes out only while it is shared
+    flip(part("Location (GPS)"), "Share my position");
+    expect(mqtt().getByText(/no position goes to the broker either/)).toBeTruthy();
+  }, 300_000);
+
+  it("Updates: a window or any time, and this server only for a device that fetches releases", () => {
+    show(Esp32Editor);
+    const updates = () => part("Updates");
+    expect(field(updates(), "From").value).toBe("02:00");
+    expect(updates().getByText(/UTC: this server doesn't know the device's time zone/)).toBeTruthy();
+    fireEvent.click(updates().getByLabelText("Any time"));
+    expect(now.esp32!.update).toEqual({ auto: "server", pre: false });
+    fireEvent.click(updates().getByLabelText("Only between"));
+    expect(now.esp32!.update!.window).toEqual({ from: "02:00", to: "05:00" });
+    type(updates(), "To", "");
+    expect(within(updates().getByRole("alert", { name: "Problems" })).getByText("Updates: the window needs from and to as times like 02:00")).toBeTruthy();
+    type(updates(), "To", "02:00");
+    expect(within(updates().getByRole("alert", { name: "Problems" })).getByText("Updates: the window's from and to can't be the same")).toBeTruthy();
+    cleanup();
+    show(Esp32Editor, (c) => { c.esp32!.update = { auto: "off" }; }, { ...esp, board: { ...esp.board, upgrade: false } });
+    fireEvent.click(field(updates(), "Install new releases by itself"));
+    expect(screen.queryByRole("option", { name: "Yes: this server installs them", hidden: true })).toBeNull();
+    expect(updates().getByText(/doesn't fetch releases yet/)).toBeTruthy();
+    expect(screen.queryByLabelText("Check every (hours)")).toBeNull();
+  }, 300_000);
+
+  it("MQTT / Home Assistant only on a device with the MQTT client, the rtl433 part only with its receivers", () => {
+    show(Esp32Editor, () => {}, { ...esp, board: { ...esp.board, rtl433: false } });
+    expect(part("MQTT / Home Assistant").queryByLabelText("Each decoded message")).toBeNull();
+    cleanup();
+    show(Esp32Editor, () => {}, { ...esp, board: { ...esp.board, mqtt: false } });
+    expect(screen.queryByRole("region", { name: "MQTT / Home Assistant" })).toBeNull();
   }, 300_000);
 
   it("a device from before 0.3 is offered only what it knows", () => {

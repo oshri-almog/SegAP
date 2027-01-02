@@ -8,7 +8,7 @@ idf_component_register(
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "src"
     REQUIRES json esp_http_server esp_netif log freertos
-    PRIV_REQUIRES segap_net segap_usb segap_eth segap_usbport segap_gps segap_store segap_ts segap_agent segap_web littlefs nvs_flash mbedtls app_update esp_http_client
+    PRIV_REQUIRES segap_net segap_usb segap_eth segap_usbport segap_gps segap_store segap_ts segap_agent segap_web segap_mqtt littlefs nvs_flash mbedtls app_update esp_http_client
                   esp_partition esp_timer esp_event esp_psram esp_app_format esp_driver_gpio esp_driver_usb_serial_jtag
                   esp_driver_uart bootloader_support espcoredump spi_flash hal soc esp_hw_support esp_rom esp_system riscv)
 

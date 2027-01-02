@@ -1,12 +1,16 @@
 /*
  * An ESP32 device's own parts (the tab "Hardware"), under the headings of its setup page: the internet sources, the
- * Wi-Fi networks to join, Ethernet, the USB adapter, the main USB-C port, its radio, its place and GPS, the SD card.
+ * Wi-Fi networks to join, Ethernet, the USB adapter, the main USB-C port, its radio, its place and GPS, the SD card, MQTT
+ * and Home Assistant (with the rtl433 receivers' part), and who installs new firmware.
  * A port is LAN when a network names it and WAN when the uplinks do: the pages show that as one choice. Absent keys stay
  * absent (the device's defaults), so nothing is stored that nobody chose. A device from before 0.3 has only the parts it knows.
  */
-import { ActionIcon, Anchor, Button, Collapse, Group, NumberInput, Paper, SegmentedControl, Select, Stack, Text, TextInput } from "@mantine/core";
+import { ActionIcon, Alert, Anchor, Button, Collapse, Group, NumberInput, Paper, SegmentedControl, Select, Stack, Text, TextInput } from "@mantine/core";
 import { IconArrowDown, IconArrowUp, IconPlus, IconTrash } from "@tabler/icons-react";
-import { ETH_MODULES, MAX_ESP32_UPLINKS, MAX_ESP32_WIFI, type Esp32Port, type Esp32Settings, type PortAddress, type PortLookResult, type PortRole } from "@segap/shared";
+import {
+  ESP32_TEXTS, ETH_MODULES, MAX_ESP32_UPLINKS, MAX_ESP32_WIFI, esp32MqttProblems, esp32UpdateProblems, type Esp32Port, type Esp32Settings, type PortAddress,
+  type PortLookResult, type PortRole, type UpdateAuto,
+} from "@segap/shared";
 import { type ReactNode, lazy, useState } from "react";
 import { Hint } from "../../../components/common";
 import { type EspContext, PORT_LABELS, networkOn, noEthernet, pinnedTo, readEsp32, roleOf, setEsp32, setPort, setUplinks, uplinkChoices, uplinkLabel } from "../../../lib/esp32";
@@ -418,10 +422,142 @@ function CardPart(p: Part) {
   );
 }
 
+/* ---------------------------------------------------------------- MQTT and Home Assistant, updates */
+
+/** The device's own refusals of a part, under it. */
+function PartProblems({ problems }: { problems: string[] }) {
+  if (!problems.length) return null;
+  return (
+    <Stack gap={2} role="alert" aria-label="Problems">
+      {problems.map((x) => <Text key={x} size="sm" c="red">{x}</Text>)}
+    </Stack>
+  );
+}
+
+function MqttPart(p: Part) {
+  const { config, e, set, readOnly, esp } = p;
+  const m = e.mqtt;
+  const r = e.rtl433.mqtt;
+  const problems = esp32MqttProblems(config);
+  const has = (t: string) => problems.includes(t);
+  const text = (path: string, label: string, value: string, max: number, o: { description?: string; placeholder?: string; error?: string | null } = {}) => (
+    <TextInput label={label} description={o.description} placeholder={o.placeholder} value={value} maxLength={max} readOnly={readOnly} maw={420} error={o.error ?? undefined}
+      onChange={(x) => set(path, x.currentTarget.value.trim())} />
+  );
+  return (
+    <Section title="MQTT / Home Assistant" hint="SegAP sends its state to an MQTT broker, and Home Assistant finds it there by itself (MQTT discovery). Nothing depends on the broker: SegAP works on without it.">
+      <Flag p={p} path="mqtt.enabled" label="Connect to a broker" value={m.enabled} />
+      {m.enabled && (
+        <>
+          {/* the hidden password belongs to the broker it was stored with: another one asks for its own */}
+          <TextInput label="Broker" description="Its name or address. A machine of this device's tailnet is found by its Tailscale name too." placeholder="192.168.1.20"
+            value={m.host} maxLength={64} readOnly={readOnly} maw={420}
+            error={has(ESP32_TEXTS.mqttHost()) ? "Type the broker's name or address" : has(ESP32_TEXTS.mqttHostBad(m.host)) ? "Letters, digits, - _ and . only" : undefined}
+            onChange={(x) => {
+              const next = setEsp32(config, "mqtt.host", x.currentTarget.value.trim());
+              p.onChange(isMasked(m.password) ? setEsp32(next, "mqtt.password", "") : next);
+            }} />
+          <Num p={p} path="mqtt.port" label="Port" value={m.port} min={0} max={65_535} w={150} description={`0: ${m.tls ? 8883 : 1883}`} />
+          <Flag p={p} path="mqtt.tls" label="TLS" value={m.tls} description="The broker's certificate must come from a known certificate authority." />
+          <Group gap="sm" align="flex-start">
+            <TextInput label="User name" value={m.username} maxLength={64} readOnly={readOnly} w={220} onChange={(x) => set("mqtt.username", x.currentTarget.value)} />
+            <div style={{ flex: 1, minWidth: 220, maxWidth: 320 }}>
+              <SecretInput label="Password" description="Empty: none. SegAP keeps it to itself." value={m.password} onChange={(v) => set("mqtt.password", v)} readOnly={readOnly} />
+            </div>
+          </Group>
+          {text("mqtt.clientId", "Client ID", m.clientId, 64, { description: "Empty: the device's name." })}
+          {text("mqtt.topic", "Base topic", m.topic, 64, {
+            description: `Its messages: ${m.topic || "segap"}/<device name>/status, /state${esp.board.rtl433 ? ", /rtl433/events" : ""} and so on.`,
+            error: has(ESP32_TEXTS.mqttTopic()) ? "1-64 letters, digits, - _ or /, not / at its start or end" : null,
+          })}
+          <Flag p={p} path="mqtt.discovery" label="Home Assistant discovery" value={m.discovery} description="Home Assistant shows this device and its sensors by itself." />
+          {text("mqtt.discoveryPrefix", "Discovery prefix", m.discoveryPrefix, 32, {
+            description: "As Home Assistant's MQTT integration has it; homeassistant unless it was changed there.",
+            error: has(ESP32_TEXTS.mqttPrefix()) ? "1-32 letters, digits, - _ or /, not / at its start or end" : null,
+          })}
+          <Flag p={p} path="mqtt.location" label="Position for Home Assistant" value={m.location}
+            description="A device tracker, as exact as under Location (GPS). Only while Share my position is on there." />
+          {m.location && !e.gps.share && <Hint>Share my position is off under Location (GPS): no position goes to the broker either.</Hint>}
+          <Flag p={p} path="mqtt.commands" label="Take commands from the broker" value={m.commands}
+            description={`SegAP listens to its command topics below ${m.topic || "segap"}/<device name>/.`} />
+          {m.commands && (
+            <Alert color="orange" variant="light" p="xs" title="Whoever can write to the broker can act on this device">
+              <Text size="sm">Every client of the broker that may publish to these topics can then control SegAP. Switch it on only with a broker that lets trusted clients write there, with logins and, over the internet, TLS.</Text>
+            </Alert>
+          )}
+          {esp.board.rtl433 && (
+            <Stack gap="sm">
+              <Text size="sm" fw={500}>rtl433 receivers</Text>
+              <Flag p={p} path="rtl433.mqtt.events" label="Each decoded message" value={r.events} description="To <base>/<device>/rtl433/events, with the channel, frequency and signal." />
+              <Flag p={p} path="rtl433.mqtt.undecoded" label="Also signals that didn't decode" value={r.undecoded} description="A summary without the pulses, to …/rtl433/signals." />
+              <Flag p={p} path="rtl433.mqtt.discovery" label="Home Assistant entities for sensors" value={r.discovery}
+                description="A device in Home Assistant for each sensor heard, with its temperature, humidity, battery… Buttons of remotes become events." />
+              {r.discovery && !m.discovery && <Hint>Home Assistant discovery is off above: no sensor gets entities.</Hint>}
+              <Group gap="sm" align="flex-end">
+                <Num p={p} path="rtl433.mqtt.minSeen" label="Heard before it shows" value={r.minSeen} min={1} max={10} w={300}
+                  description="Times within 30 minutes: keeps passing cars' tyre sensors out." />
+                <Num p={p} path="rtl433.mqtt.maxDevices" label="Sensors at most" value={r.maxDevices} min={1} max={200} w={300}
+                  description="The one heard longest ago gives way." />
+              </Group>
+            </Stack>
+          )}
+        </>
+      )}
+      <PartProblems problems={problems} />
+    </Section>
+  );
+}
+
+const AUTO_LABELS: Record<UpdateAuto, string> = {
+  off: "No: only when somebody installs one",
+  github: "Yes: the device checks GitHub",
+  server: "Yes: this server installs them",
+};
+
+function UpdatesPart(p: Part) {
+  const { config, e, set, readOnly, esp } = p;
+  const u = e.update;
+  const choices = (["off", "github", "server"] as const).filter((x) => x !== "server" || esp.board.upgrade || u.auto === "server");
+  const time = (key: "from" | "to", label: string) => (
+    <TextInput label={label} type="time" step={60} w={140} readOnly={readOnly} value={u.window?.[key] ?? ""}
+      onChange={(x) => set("update.window", { from: "02:00", to: "05:00", ...u.window, [key]: x.currentTarget.value })} />
+  );
+  return (
+    <Section title="Updates" hint="New firmware from the releases on GitHub. It runs on trial: if it doesn't prove itself, the device goes back to the one before by itself, and that release is never installed by itself again. By hand: the Software card on Overview, or a file under Diagnostics.">
+      <Select label="Install new releases by itself" maw={420} allowDeselect={false} readOnly={readOnly} value={u.auto}
+        data={choices.map((x) => ({ value: x, label: AUTO_LABELS[x] }))} onChange={(v) => set("update.auto", v ?? undefined)} />
+      {!esp.board.upgrade && <Hint>This device's firmware doesn't fetch releases yet, so this server can't install them by itself here.</Hint>}
+      {u.auto === "server" && (
+        <Hint>This server looks every hour and upgrades one device at a time, each only after the one before has kept its new firmware or gone back.</Hint>
+      )}
+      {u.auto === "github" && (
+        <Num p={p} path="update.checkH" label="Check every (hours)" value={u.checkH} min={1} max={168} w={200}
+          description="The first time about 10 minutes after the device starts." />
+      )}
+      {u.auto !== "off" && (
+        <>
+          <SegmentedControl w="fit-content" size="xs" aria-label="When an update may start" disabled={readOnly} value={u.window ? "window" : "any"}
+            data={[{ value: "any", label: "Any time" }, { value: "window", label: "Only between" }]}
+            onChange={(v) => set("update.window", v === "window" ? { from: "02:00", to: "05:00" } : undefined)} />
+          {u.window && (
+            <Group gap="sm" align="flex-end">
+              {time("from", "From")}
+              {time("to", "To")}
+              <Text size="sm" c="dimmed" pb={8}>UTC: this server doesn't know the device's time zone. Past midnight works too (22:00 to 04:00).</Text>
+            </Group>
+          )}
+          <Flag p={p} path="update.pre" label="Pre-releases too" value={u.pre} description="Also releases that are marked as tests on GitHub." />
+        </>
+      )}
+      <PartProblems problems={esp32UpdateProblems(config)} />
+    </Section>
+  );
+}
+
 export function Esp32Editor(props: EditorProps & { esp: EspContext }) {
   const { config, onChange, esp } = props;
   const p: Part = { ...props, e: readEsp32(config), set: (path, value) => onChange(setEsp32(config, path, value)) };
-  const { carriers, storage } = esp.board;
+  const { carriers, storage, mqtt, upgrade } = esp.board;
   return (
     <Stack gap="md">
       <Uplinks {...p} />
@@ -436,6 +572,8 @@ export function Esp32Editor(props: EditorProps & { esp: EspContext }) {
       <RadioPart {...p} />
       <LocationPart {...p} />
       {storage && <CardPart {...p} />}
+      {mqtt && <MqttPart {...p} />}
+      {(carriers || upgrade) && <UpdatesPart {...p} />}
       {!carriers && <Hint>Ethernet modules, USB adapters, the main USB port, GPS and the SD card are set here from SegAP 0.3 on: update this device on its Overview.</Hint>}
     </Stack>
   );

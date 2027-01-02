@@ -102,7 +102,7 @@ distance (`console`, `crash`, `install`, `trial`; [Remote access](#remote-access
 `loginRequests` (always `[]` for viewers and operators): [Logins of HaLow boards](#logins-of-halow-boards).
 `location` also has `source` (`fixed`: a typed place; `gps`, `board`: a receiver's; null on phones) and `from` (the serial of the
 board it is from). `board`: null, or what an ESP32 device can do: `{ kind: "esp32", carriers, multinet, routes, bands, chip, gps,
-storage, remote }` ([ESP32 devices](#esp32-devices)).
+storage, remote, mqtt, rtl433, upgrade }` ([ESP32 devices](#esp32-devices); `upgrade`: the cap `segapd.upgrade`).
 
 `configRev` (here, in `telemetry.phone` and in every revision below) is an opaque revision id, the same for the
 same configuration: an HMAC under the server's key, never the phone's own hash (a plain hash of a config with its
@@ -115,7 +115,7 @@ repeats when a configuration comes back, e.g. after a rollback).
 | GET `/devices` | V | query `siteId?`, `platform?` (`android` \| `openwrt`) → `{ devices: [deviceSummary] }`. `deviceSummary.pageUrl`: the device's own web page at its tailnet address (ESP32: SegAP's page, Linux board: its web GUI on port 8443, OpenWrt: LuCI), null for phones and unknown addresses |
 | GET `/devices/:id` | V | → `{ device: deviceSummary, telemetry: <latest tel, normalized: see below>, telemetryAt }` |
 | PATCH `/devices/:id` | O | `{ name?, siteId?, notes?, tsAutoLogin? }` → `{ device }`; a changed `siteId` needs A (a device's site approves it for units, see Nodes; the unchanged value may be sent); so does a changed `tsAutoLogin`, which only a router may have on (400 for a phone) |
-| DELETE `/devices/:id` | A | query `removeTailnet=1` → `{ logins: [{ nodeId, name, paired, givenAt }], networks: [name], halowLinks?: [name] }`: the HaLow units whose login the device still knows (given to it and not renewed since, or on its USB), and the Wi-Fi networks and USB links (HaLow) whose password is in its configuration. New passwords for the paired units: POST `/jobs/rotate`. With `removeTailnet=1` also `{ tailnet: { removed: [{ group, nodeId, name }], failed: [{ group, message }], skipped } }` (revokes the token, closes its socket, hides it; samples are kept until retention). Also revokes the device's enrollment key to the tailnet, if one is out. `removeTailnet=1` also removes its Tailscale machines through the Tailscale API: the router-level node and its networks' nodes as its last telemetry `ts[]` named them (by `nodeId`, else by `ip`); never this server's own machine, nor one shared in; `skipped` says why none was (no API access that can change machines, none reported). Audit `device.tailnet.remove` |
+| DELETE `/devices/:id` | A | query `removeTailnet=1` → `{ logins: [{ nodeId, name, paired, givenAt }], networks: [name], halowLinks?: [name], mqttBroker? }`: the HaLow units whose login the device still knows (given to it and not renewed since, or on its USB), and the Wi-Fi networks, USB links (HaLow) and MQTT broker (`esp32.mqtt.host`) whose password is in its configuration. New passwords for the paired units: POST `/jobs/rotate`. With `removeTailnet=1` also `{ tailnet: { removed: [{ group, nodeId, name }], failed: [{ group, message }], skipped } }` (revokes the token, closes its socket, hides it; samples are kept until retention). Also revokes the device's enrollment key to the tailnet, if one is out. `removeTailnet=1` also removes its Tailscale machines through the Tailscale API: the router-level node and its networks' nodes as its last telemetry `ts[]` named them (by `nodeId`, else by `ip`); never this server's own machine, nor one shared in; `skipped` says why none was (no API access that can change machines, none reported). Audit `device.tailnet.remove` |
 | GET `/devices/:id/config` | V | query `secrets=1` (A only, audited) → `{ id, rev, config, source, createdAt, user, comment }` (secrets masked as `"••••••"` unless asked) |
 | PUT `/devices/:id/config` | O | `{ config, baseRev, comment? }` → `{ rev, applied }`. `baseRev`: the `rev` the edit started from (the phone's own hash is also taken). Masked secrets in `config` mean "unchanged". 409 when `baseRev` is not the device's current rev (details `{ rev }`; the device's current config is then stored, so a reload shows it), unless the device's config has exactly the content of `baseRev` (the same content under another rev: sent once more on top of the device's rev), 400 `invalid` with the app's problems, 502 `device_error` with `details.agentCode: "unavailable"` when it changes a USB link and the phone has no root (nothing saved; the message is the app's). |
 | GET `/devices/:id/config/history` | V | → `{ revisions: [{ id, rev, source: "device"\|"server", createdAt, user, comment, summary }] }` (newest first). `summary`: what changed from the row before, by name and count only (`"networks +1 ~1; hotspot settings (ssid)"`, for units the changed sections, `"no change"`); a changed password counts as a change of its network or section |
@@ -213,8 +213,18 @@ for what only looks.
 | POST `/devices/:id/storage/format` | A | `{ confirm: "format" }` → `{}` |
 | GET `/devices/:id/track` | V | query `from?`, `to?` (default the last day, at most 31 days) → `{ points: [{ t, lat, lon, accM }] }`, at most about 2000. Every kind of device |
 
-Its configuration goes through the same routes as any device's. The passwords of Wi-Fi networks it joins and of its boards' HaLow
-it keeps to itself: also `secrets=1` shows the mask for them.
+Its configuration goes through the same routes as any device's. The passwords of Wi-Fi networks it joins, of its boards' HaLow
+and of its MQTT broker (`esp32.mqtt.password`) it keeps to itself: also `secrets=1` shows the mask for them.
+
+**MQTT and Home Assistant** (cap `mqtt`; the rtl433 receivers' part with the cap `rtl433`): settings only, `esp32.mqtt` (broker,
+TLS, login, client ID, base topic, Home Assistant discovery and its prefix, the position, `commands`: its command topics are subscribed) and `esp32.rtl433.mqtt` (decoded messages,
+undecoded signals, entities for sensors, `minSeen`, `maxDevices`); types, defaults and the device's refusals in `shared/src/esp32Config.ts`
+(`esp32MqttProblems`). The device publishes to the broker itself; this server never talks to it. The editor (Configuration → Hardware)
+shows *MQTT / Home Assistant* only with the cap `mqtt`, and its rtl433 part only with the cap `rtl433`.
+
+**Updates**: `esp32.update` (`auto`: `off`, `github` (the device checks GitHub every `checkH` hours), `server` (this server, see
+"Automatic updates by this server"); `window` `{ from, to }` or null, `pre`), `esp32UpdateProblems`. The editor's *Updates* offers
+`server` only with the cap `segapd.upgrade`.
 
 ### Per-network Tailscale nodes (routers)
 A router runs its own Tailscale node for each network with an exit node or a shared subnet (telemetry `ts`). Admins
@@ -232,15 +242,28 @@ details reduced to the problem strings or the device's `agentCode`.
 | POST `/devices/:id/ts/authkey` | A | `{ group, key }` \| `{ group, auto: true }` → `{ state, method: "key"\|"auto", tag }`. `key`: an auth key (`tskey-auth-…`, else 400 without echoing it); `auto`: the server creates a single-use, pre-approved key that expires after 1 h, with the node tag (TsNodeKeys; 409 `tailscale_no_credentials` with what is missing when it cannot, 502 `tailscale_api` when Tailscale refuses, e.g. a tag the OAuth client may not give). The key goes to the router once (`ts.authkey`, up to 60 s), is never stored, logged or audited, and a created one is revoked once the router answered (a node logged in with it stays), or 5 minutes later after a timeout (the router may still be using it). 409 `conflict` while another login or logout of that node runs, or another key for the device is out; 429 `rate_limited` past 6 keys an hour; the router's refusal as 502 `device_error` / 400 `invalid`, its timeout as 504 `device_timeout`. Clears the network from `tsLoginPaused` | 10 |
 | POST `/devices/:id/ts/logout` | A | `{ group, removeMachine? }` → `{ state, tailnet? }`: logs the node out (`ts.logout`) and adds the network to `tsLoginPaused`. `removeMachine`: then deletes its machine from the tailnet through the Tailscale API (by the node ID the router answered, else its last telemetry's; never this server's own machine nor one shared in); `tailnet` is `DeviceTailnetRemoval` (a failure there is reported, the logout stands). Audited with the outcome | 10 |
 
-**A router's SegAP software** (segapd 0.6+, cap `segapd.upgrade`): the router itself lists the releases (GitHub tags
-`openwrt-v<version>`) and upgrades from one (it fetches the release's files, checks each against its SHA256SUMS, and
-upgrades detached: the old version comes back when the new one doesn't install or start).
+**A router's SegAP software, an ESP32 device's firmware** (cap `segapd.upgrade`: segapd 0.6+; an ESP32 firmware with a release
+source, such as the rtl433 app's tags `rtl433-v<version>`): the device itself lists the releases (GitHub tags `openwrt-v<version>`
+for a router) and upgrades from one (it fetches the release's files and checks each against its SHA256SUMS; a router upgrades
+detached and the old version comes back when the new one doesn't install or start; an ESP32 device restarts onto the new firmware
+on trial and goes back by itself when it doesn't prove itself).
 
 | Route | Role | Request → response |
 |---|---|---|
-| GET `/devices/:id/software` | O | `{ supported, version, status?, releases?, releasesError? }`. Without the cap: `{ supported: false, version }`. `status`: `{ running, current, edition: full\|launcher\|lite, fetch?: { phase: fetching\|failed\|started, version, files, done, message }, result?, log? }`; `releases`: `{ current, edition, releases: [{ version, name, prerelease, published, url }], newer? }`, or null with `releasesError` when the router can't reach GitHub. Phones: 400 |
-| GET `/devices/:id/software/status` | O | `status` alone (polled while an upgrade runs; 423 while the router reconnects after SegAP's restart). 409 without the cap |
-| POST `/devices/:id/software/upgrade` | A | `{ version }` (`0.6.0-1`) → the router's plan `{ phase: "fetching", version, from, edition, files }` (op `segapd.upgrade`). 409 without the cap; the router's refusal as its error. Rate limit 5 a minute. Audited (`device.segapd.upgrade`), refusals too |
+| GET `/devices/:id/software` | O | `{ supported, version, status?, releases?, releasesError?, auto? }`. Without the cap: `{ supported: false, version, auto? }`. `status`: `{ running, current, edition: full\|launcher\|lite\|esp32, fetch?: { phase: fetching\|failed\|started, version, files, done, message }, result?: { ok, from, to, rolledBack, message }, log? }` (`running` is also true while an ESP32 firmware is on trial); `releases`: `{ current, edition, releases: [{ version, name, prerelease, published, url }], newer? }`, or null with `releasesError` when the device can't reach GitHub. `auto` (ESP32 devices, `SoftwareAuto`): `{ source: off\|github\|server, checkH, window, pre, timeZone: "UTC", checkedAt, note, lastTry: { at, version, from, outcome, message } \| null, rolledBack }`: its `esp32.update`, this server's last look at it and what it found, its last automatic upgrade (`outcome`: `started`, `ok`, `rolled-back`, `failed`, `refused`, `unknown`) and the versions that went back after one. Phones: 400 |
+| GET `/devices/:id/software/status` | O | `status` alone (polled while an upgrade runs; 423 while the device reconnects after its restart). 409 without the cap |
+| POST `/devices/:id/software/upgrade` | A | `{ version }` (`0.6.0-1`) → the device's plan `{ phase: "fetching", version, from, edition, files }` (op `segapd.upgrade`). 409 without the cap; the device's refusal as its error. Rate limit 5 a minute. Audited (`device.segapd.upgrade`), refusals too |
+
+**Automatic updates by this server** (`esp32.update.auto` `server`, services/autoupdate.ts): every hour (the first round 5 minutes
+after the server starts) each connected ESP32 device with the cap `segapd.upgrade` that wants them is asked for its update state and
+its releases, and gets `segapd.upgrade` with the newest release newer than the one it runs (pre-releases only with `pre`), when the
+time is inside `window` and no update or trial runs there (nor safe mode). The window counts in UTC: the server doesn't know a
+device's time zone. One device at a time: the round follows the upgrade it started (up to 20 minutes) until the device runs the new
+firmware or went back, and no other device's starts while one isn't over (after 2 hours without an answer it counts as `unknown`). A
+version that went back on a device after an automatic upgrade is never installed there by itself again (by hand it still can). How it
+ended is taken from `segapd.upgrade.status` (`result`), also when GET `/software` asks. Audit without a user, `details.auto: true`:
+`device.segapd.upgrade` (started, or refused with `error`) and `device.segapd.upgrade.result` (`outcome`). Images from this server
+(`software/image`) still need "Remote access for tests".
 
 **Automatic login** (`tsAutoLogin`: on for routers when they enroll, never on for phones; admins switch it with PATCH):
 when a connected router reports a node in `NeedsLogin`, the server logs it in by itself the same way as `auto: true`

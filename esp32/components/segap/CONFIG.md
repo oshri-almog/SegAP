@@ -36,6 +36,8 @@ the ESP32-P4, a "board" is a HaLow board (HaLowRouter). What the document comes 
      else try the wrong password. Once filled in it stays: schedules, moving and deleting never rename a network.
   9. A link that was there and is gone: `usb:<its id>` goes out of `esp32.uplinks` (the last one becomes `usb`), and `groups[].uplink` with
      that name becomes `auto`. Older servers don't know these names.
+  10. `esp32.mqtt.password` is taken out and masked like 3 (`esp32.mqtt.password of the broker` in the private part); the mask keeps the stored one
+     only while `esp32.mqtt.host` stays the same (another broker: `MQTT: type the password`), `""` means none.
 - Stored text: compact JSON, keys sorted in every object, UTF-8, no line end. Its SHA-256 (hex, lower case) is the revision.
   Order of keys is therefore no change, and a put with the same content writes nothing and answers the same revision.
 - On flash: two files, each with the text, the private part, a counter, flags and a CRC over all of it. The newest good one counts. Flags: bit 0
@@ -227,6 +229,21 @@ All texts of this section are **ESP**.
 | `storage.enabled`, `.track` | false | the SD card; a track of the positions on it | |
 | `storage.logs`, `.reports`, `.traffic`, `.backups` | true | | |
 | `storage.logDays` | 30 | 1-365 | `SD card: days must be 1-365` |
+| `mqtt.enabled` | false | connect to an MQTT broker ([segap_mqtt/MQTT.md](../segap_mqtt/MQTT.md)) | `MQTT: type the broker's name or address` (without `host`) |
+| `mqtt.host` | `""` | name or address, at most 64 of `A-Z a-z 0-9 . - _`; a machine of the tailnet by its name works too (looked up among the peers first) | `MQTT: the broker's name is longer than 64 characters`, `MQTT: '{x}' is not a name or an address` |
+| `mqtt.port`, `.tls` | 0, false | 0 = 1883, with TLS 8883; TLS checks the certificate against ESP-IDF's bundle | `MQTT: port must be 0-65535` |
+| `mqtt.username`, `.password`, `.clientId` | `""` | at most 64 characters each; the password is masked (section 1, 10); client id `""` = the device's name | `MQTT: the user name is longer than 64 characters`, `MQTT: the password is longer than 64 characters`, `MQTT: type the password`, `MQTT: the client id is longer than 64 characters` |
+| `mqtt.topic` | `"segap"` | base topic: 1-64 letters, digits, `- _ /`, not at the ends | `MQTT: the topic must be 1-64 letters, digits, - _ or /, and can't begin or end with /` |
+| `mqtt.discovery`, `.discoveryPrefix` | true, `"homeassistant"` | Home Assistant's discovery; the prefix 1-32, as the topic | `MQTT: the discovery prefix must be 1-32 letters, digits, - _ or /, and can't begin or end with /` |
+| `mqtt.location` | false | the position for a device tracker, only while `gps.share`, as coarse as `gps.precisionM` | a warning while `gps.share` is off |
+| `mqtt.commands` | false | the firmware's command topics below `<topic>/<device>/` are subscribed (`segap_mqtt_subscribe`); whoever may write to the broker can then act on the device | |
+| `rtl433.mqtt.events`, `.undecoded`, `.discovery` | true, false, true | the messages of the example project [rtl433_p4_4ch](https://github.com/oshri-almog/rtl433_p4_4ch), its undecoded signals, Home Assistant entities for its sensors. In the framework for it (USING.md, known limits); kept and checked also by a firmware without it | |
+| `rtl433.mqtt.minSeen` | 2 | 1-10: heard this often within 30 minutes before a sensor gets entities | `MQTT: minSeen must be 1-10` |
+| `rtl433.mqtt.maxDevices` | 50 | 1-200 sensors with entities; the one heard longest ago gives way | `MQTT: maxDevices must be 1-200` |
+| `update.auto` | `"off"` | who installs new releases by itself: `off`, `github` (this device), `server` (the management server) | `Updates: auto must be off, github or server`, (D) `Updates: this firmware has no releases to install by itself` (`github` on a firmware without a release source) |
+| `update.checkH` | 24 | 1-168: how often the device looks at GitHub | `Updates: checkH must be 1-168 hours` |
+| `update.window` | null | `{ "from": "HH:MM", "to": "HH:MM" }`: when an automatic install may start, the device's local time, over midnight too; `to` is outside. null = any time | `Updates: the window needs from and to as times like 02:00`, `Updates: the window's from and to can't be the same` |
+| `update.pre` | false | pre-releases count too | |
 
 ## 6. Kept, without effect
 
@@ -247,7 +264,7 @@ All texts of this section are **ESP**.
 - `config.put` with a `baseRev` that isn't the current one: conflict, with `details: {config, rev}`.
 
 **What a change touches** (`SEGAP_CFG_...`; only what is in force counts: a default written out, another order of `on`, a network or profile that is off is `OTHER`, disturbs nobody
-and goes on no trial):
+and goes on no trial; so is `update`, which changes nothing on the air or the wires):
 
 | Flag | Keys | Steps it opens |
 |---|---|---|
@@ -256,6 +273,7 @@ and goes on no trial):
 | `USB` | `usbLinks` with HaLow passwords, `radios` of the active profile, `halowRegion` | NET, BOARDS, TAILNET |
 | `PORTS` | `eth`, `usbeth`, `usbPort` | NET |
 | `GPS`, `STORAGE` | | none |
+| `MQTT` | `mqtt`, `rtl433.mqtt`, the broker's password | none |
 
 - A board's Wi-Fi follows its network, so a change of a network comes with `HOTSPOT` alone: `segap_usb` looks at the plan for both flags.
 - **Trial.** A change with any flag but `OTHER`: by the server 120 s, until `segap_cfg_confirm()`; by the page (`SEGAP_BY_PAGE_TRIAL`) 300 s, until `segap_cfg_keep()`. Then, by

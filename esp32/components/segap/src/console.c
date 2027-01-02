@@ -298,6 +298,62 @@ static void cmd_flash(int n, char **w) {
 
 static void cmd_restart(int n, char **w) { segap_restart("asked for on the console", 300); }
 
+static void cmd_mqtt(int n, char **w) {
+    segap_mqtt_status_t s;
+    segap_mqtt_names_t m;
+    segap_mqtt_status(&s);
+    bool on = segap_mqtt_names(&m);
+    static const char *const words[] = { "off", "waiting", "connecting", "connected" };
+    printf("MQTT:       %s%s%s for %lu s\n", s.state <= SEGAP_MQTT_CONNECTED ? words[s.state] : "?", s.broker[0] ? ", broker " : "", s.broker, (unsigned long)s.since_s);
+    if (s.broker[0]) printf("            %s\n", s.tls ? "with TLS, the certificate checked" : "without TLS");
+    if (s.error[0]) printf("            %s\n", s.error);
+    if (on) printf("Topics:     %s/%s/status, state, location, ...%s%s%s\n", m.base, m.device, m.prefix[0] ? "; Home Assistant discovery under " : "; no discovery",
+                   m.prefix, m.location ? "; the position too" : "");
+    printf("Messages:   %lu sent, %lu dropped, %u waiting; %lu connections since the start\n", (unsigned long)s.published, (unsigned long)s.dropped, (unsigned)s.queued, (unsigned long)s.connects);
+    if (!on && s.state == SEGAP_MQTT_OFF && !s.error[0]) printf("Switched on with esp32.mqtt.enabled: the setup page, MQTT / Home Assistant.\n");
+}
+
+static void print_update(void) {
+    cJSON *s = segap_status_json();
+    const cJSON *u = jget(s, "update"), *c = jget(u, "checked"), *l = jget(u, "last"), *src = jget(u, "source"), *x;
+    printf("Firmware:   %s %s%s\n", jstr(s, "product"), jstr(s, "version"), cJSON_IsTrue(jget(u, "trial")) ? ", on trial" : "");
+    if (!cJSON_IsObject(src)) printf("Releases:   none: this firmware has no source of releases; only images (setup page) can be installed\n");
+    else printf("Releases:   github.com/%s, tags %s<version>, files %s_<version>_<board>-rev<n>.bin\n", jstr(src, "repo"), jstr(src, "tag"), jstr(src, "asset"));
+    printf("By itself:  %s", jstr(u, "auto"));
+    if (jget(u, "nextCheckS") && cJSON_IsNumber(jget(u, "nextCheckS"))) printf(", the next look in %d min", jint(u, "nextCheckS") / 60);
+    if (cJSON_IsObject(jget(u, "window"))) printf(", installs only %s-%s", jstr(jget(u, "window"), "from"), jstr(jget(u, "window"), "to"));
+    printf("%s\n", cJSON_IsTrue(jget(u, "pre")) ? ", pre-releases count" : "");
+    if (*jstr(u, "busy")) printf("Now:        %s\n", jstr(u, "busy"));
+    if (strcmp(jstr(u, "state"), "NONE")) printf("Loading:    %s %s, %d of %d KB %s\n", jstr(u, "state"), jstr(u, "version"), jint(u, "done") / 1024, jint(u, "size") / 1024, jstr(u, "message"));
+    if (cJSON_IsObject(c)) {
+        if (*jstr(c, "error")) printf("GitHub:     %s\n", jstr(c, "error"));
+        else printf("GitHub:     the newest is %s%s %s\n", *jstr(c, "newest") ? jstr(c, "newest") : "none", cJSON_IsTrue(jget(c, "newer")) ? ", newer than this one:" : "", jstr(c, "url"));
+    }
+    if (cJSON_IsObject(l)) printf("Last:       %s%s: %s\n", jstr(l, "version"), cJSON_IsTrue(jget(l, "auto")) ? " (by itself)" : "", jstr(l, "message"));
+    if (cJSON_GetArraySize(jget(u, "refused"))) {
+        printf("Went back:  ");
+        cJSON_ArrayForEach(x, jget(u, "refused")) printf("%s ", x->valuestring);
+        printf("(never installed by itself again)\n");
+    }
+    cJSON_Delete(s);
+}
+
+static void cmd_update(int n, char **w) {
+    segap_why_t why = { "" };
+    if (n == 1 || (n == 2 && !strcmp(w[1], "status"))) { print_update(); return; }
+    if (n == 2 && !strcmp(w[1], "check")) {
+        if (segap_release_check(&why) != ESP_OK) { printf("%s\n", why.text); return; }
+        printf("SegAP looks for the releases on GitHub; \"update status\" shows what it found.\n");
+        return;
+    }
+    if ((n == 2 || n == 3) && !strcmp(w[1], "install")) {
+        if (segap_release_install(n == 3 ? w[2] : NULL, &why) != ESP_OK) { printf("%s\n", why.text); return; }
+        printf("%s %s is looked up and loaded; then the device restarts and tries it. \"update status\" follows it.\n", n == 3 ? "Version" : "The newest release", n == 3 ? w[2] : "");
+        return;
+    }
+    core_usage("update");
+}
+
 static void cmd_help(int n, char **w) {
     printf("Names with blanks need quotes: wifi \"My network\" \"my password\"\n");
     for (const command_t *c = commands; c->name; c++) printf("  %s\n", c->usage);
@@ -331,6 +387,8 @@ static const command_t commands[] = {
     { "flash", "flash                             one start with the main USB port as the console, for flashing by cable", cmd_flash },
     { "uplink", "uplink use <name>|auto, for tests: uplink fault <name> <none|link|gateway|internet> [seconds]", core_cmd_uplink },
     { "remote", "remote [on|off]                   remote access for tests", cmd_remote },
+    { "mqtt", "mqtt                              the MQTT broker, topics, messages sent and dropped", cmd_mqtt },
+    { "update", "update [status|check|install [version]]  releases on GitHub: look, install (restarts)", cmd_update },
     { "reset", "reset yes                         back to a new device", cmd_reset },
     { 0 } };
 

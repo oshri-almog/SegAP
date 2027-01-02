@@ -1,20 +1,22 @@
 /*
- * A router's SegAP software: the installed version and edition, the releases it can upgrade to (the router asks
- * GitHub), an upgrade to a newer one (admins), and the upgrade's progress. segapd fetches the release's files,
- * checks each against its SHA256SUMS and upgrades detached; the router's connection drops while SegAP restarts, so
- * the progress is asked every 3 s until the upgrade is over (errors in between are expected).
+ * A router's SegAP software, or an ESP32 device's firmware: the installed version (and a router's edition), the releases it
+ * can upgrade to (the device asks GitHub), an upgrade to a newer one (admins), and the upgrade's progress. The device fetches
+ * the release's files and checks each against its SHA256SUMS; a router upgrades detached, an ESP32 device restarts onto the
+ * new firmware on trial. Its connection drops while it restarts, so the progress is asked every 3 s until the upgrade is over
+ * (errors in between are expected). ESP32 devices also show who installs new releases by itself (`esp32.update.auto`, set in
+ * Configuration → Hardware → Updates) and this server's last automatic try.
  */
 import { Badge, Button, Code, Group, Stack, Table, Text } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconRefresh } from "@tabler/icons-react";
-import type { DeviceSummary } from "@segap/shared";
+import { newerVersion, windowText, type AutoUpgradeOutcome, type DeviceSummary, type SoftwareAuto } from "@segap/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { api, seg } from "../../api/client";
 import { notifyError, notifySuccess } from "../../api/errors";
 import { useRole } from "../../auth/roles";
-import { Hint, KeyValue, SectionCard } from "../../components/common";
-import { DASH } from "../../lib/format";
+import { Hint, KeyValue, RelativeTime, SectionCard } from "../../components/common";
+import { DASH, formatDateTime } from "../../lib/format";
 
 interface Fetch { phase?: string; version?: string; done?: number; files?: unknown[]; message?: string }
 interface Result { ok?: boolean; from?: string; to?: string; message?: string; rolledBack?: boolean }
@@ -26,20 +28,36 @@ interface Software {
   status?: UpgradeStatus;
   releases?: { current?: string; edition?: string; releases?: Release[]; newer?: string } | null;
   releasesError?: string | null;
+  /** ESP32 devices. */
+  auto?: SoftwareAuto;
 }
 
 const EDITION: Record<string, string> = { full: "full", launcher: "full, from storage", lite: "lite" };
 
-/** a newer than b: numbers compared part by part (0.6.0-1 > 0.5.0-12). */
-export function newerVersion(a: string, b: string): boolean {
-  const pa = a.split(/[.-]/).map(Number), pb = b.split(/[.-]/).map(Number);
-  for (let i = 0; i < Math.min(pa.length, pb.length); i++) if (pa[i] !== pb[i]) return (pa[i] ?? 0) > (pb[i] ?? 0);
-  return pa.length > pb.length;
+export { newerVersion };
+
+/** "from this server (02:00-05:00 UTC, pre-releases too)". */
+export function autoText(a: SoftwareAuto): string {
+  if (a.source === "off") return "off";
+  const when = a.window ? `${windowText(a.window)} ${a.timeZone}` : "any time";
+  const pre = a.pre ? ", pre-releases too" : "";
+  return a.source === "github" ? `from GitHub by the device (every ${a.checkH} h, ${when}${pre})` : `from this server (${when}${pre})`;
+}
+
+const OUTCOME: Record<AutoUpgradeOutcome, string> = {
+  started: "under way", ok: "runs", "rolled-back": "went back", failed: "failed", refused: "refused", unknown: "ended without saying how",
+};
+
+/** The server's last automatic try: "2027-01-02 03:00: 0.3.0-1 → 0.3.1-1 went back: …". */
+export function lastTryText(t: NonNullable<SoftwareAuto["lastTry"]>): string {
+  return `${formatDateTime(t.at)}: ${t.from ?? "?"} → ${t.version} ${OUTCOME[t.outcome]}${t.message ? `: ${t.message}` : ""}`;
 }
 
 export function RouterSoftwareCard({ device }: { device: DeviceSummary }) {
   const qc = useQueryClient();
   const { isAdmin } = useRole();
+  const esp = !!device.board;
+  const noun = esp ? "device" : "router";
   const key = ["devices", "software", device.id] as const;
   const sw = useQuery({
     queryKey: key,
@@ -65,19 +83,19 @@ export function RouterSoftwareCard({ device }: { device: DeviceSummary }) {
   const upgrade = useMutation({
     mutationFn: (version: string) => api.post(`/devices/${seg(device.id)}/software/upgrade`, { version }),
     onSuccess: (_r, version) => {
-      notifySuccess(`${device.name} is upgrading to ${version}: it fetches the release, then restarts SegAP.`);
+      notifySuccess(esp ? `${device.name} is upgrading to ${version}: it fetches the release, then restarts with it.` : `${device.name} is upgrading to ${version}: it fetches the release, then restarts SegAP.`);
       qc.setQueryData<Software>(key, (old) => (old ? { ...old, status: { ...(old.status ?? {}), running: true } } : old));
     },
     onError: (e) => notifyError(e, "The upgrade did not start"),
   });
   const ask = (to: string) =>
     modals.openConfirmModal({
-      title: `Upgrade SegAP on ${device.name}`,
+      title: esp ? `Upgrade the firmware of ${device.name}` : `Upgrade SegAP on ${device.name}`,
       children: (
         <Text size="sm">
-          Upgrade from {st?.current ?? sw.data?.version ?? "?"} to {to}? The router fetches the release, checks every file against its
-          SHA256SUMS and replaces SegAP: it restarts, and this server loses the router for about a minute. If the new version doesn't
-          install or start, the old one is put back. The router's settings stay.
+          {esp
+            ? `Upgrade from ${st?.current ?? sw.data?.version ?? "?"} to ${to}? The device downloads the release from GitHub, checks it against the release's SHA256SUMS and restarts with it, on trial: this server loses it for about a minute. If the new firmware doesn't prove itself, the device goes back to the one before by itself. Its settings stay.`
+            : `Upgrade from ${st?.current ?? sw.data?.version ?? "?"} to ${to}? The router fetches the release, checks every file against its SHA256SUMS and replaces SegAP: it restarts, and this server loses the router for about a minute. If the new version doesn't install or start, the old one is put back. The router's settings stay.`}
         </Text>
       ),
       labels: { confirm: `Upgrade to ${to}`, cancel: "Cancel" },
@@ -88,9 +106,11 @@ export function RouterSoftwareCard({ device }: { device: DeviceSummary }) {
   const current = st?.current ?? data?.version ?? device.appVersion ?? null;
   const rel = data?.releases?.releases ?? [];
   const f = st?.fetch, res = st?.result;
+  const auto = data?.auto;
+  const byServer = auto?.source === "server";
   return (
     <SectionCard
-      title="SegAP software"
+      title={esp ? "Firmware" : "SegAP software"}
       actions={
         data?.supported && !running && (
           <Button size="xs" variant="default" leftSection={<IconRefresh size={14} />} loading={sw.isFetching} onClick={() => void sw.refetch()}>
@@ -101,29 +121,43 @@ export function RouterSoftwareCard({ device }: { device: DeviceSummary }) {
     >
       <Stack gap="sm">
         <KeyValue
+          labelWidth={150}
           items={[
             ["Installed", current ?? DASH],
-            ["Edition", st?.edition ? (EDITION[st.edition] ?? st.edition) : DASH],
-            res?.to && !running ? ["Last upgrade", <Text key="r" size="sm" c={res.ok ? undefined : "red"}>{res.message ?? (res.ok ? "done" : "failed")}</Text>] : null,
+            esp ? null : ["Edition", st?.edition ? (EDITION[st.edition] ?? st.edition) : DASH],
+            auto ? ["Automatic updates", autoText(auto)] : null,
+            auto && byServer
+              ? ["Last automatic try", auto.lastTry
+                ? <Text key="t" size="sm" c={auto.lastTry.outcome === "ok" || auto.lastTry.outcome === "started" ? undefined : "red"}>{lastTryText(auto.lastTry)}</Text>
+                : "none yet"]
+              : null,
+            auto && byServer && auto.checkedAt
+              ? ["Last look", <Text key="c" size="sm"><RelativeTime value={auto.checkedAt} />{auto.note ? `: ${auto.note}` : ""}</Text>]
+              : null,
+            // the last automatic try says it already
+            res?.to && !running && !(byServer && auto?.lastTry?.version === res.to) ? ["Last upgrade", <Text key="r" size="sm" c={res.ok ? undefined : "red"}>{res.message ?? (res.ok ? "done" : "failed")}</Text>] : null,
             !res?.to && f?.phase === "failed" && !running ? ["Last upgrade", <Text key="f" size="sm" c="red">to {f.version}: {f.message}</Text>] : null,
           ]}
         />
-        {!device.online && <Hint>The router is offline: its software can be checked once it reconnects.</Hint>}
+        {auto && auto.rolledBack.length > 0 && (
+          <Hint>Went back here after an automatic upgrade, so this server doesn't install it by itself again: {auto.rolledBack.join(", ")}. It can still be installed by hand.</Hint>
+        )}
+        {!device.online && <Hint>The {noun} is offline: its software can be checked once it reconnects.</Hint>}
         {sw.error && <Text size="sm" c="red">{sw.error instanceof Error ? sw.error.message : String(sw.error)}</Text>}
         {data && !data.supported && (
-          <Hint>{device.board ? "SegAP can't fetch releases on this device: send it an image under Diagnostics, with \"Remote access for tests\" on at its own setup page." : "This router's SegAP can't upgrade itself from a release yet: install SegAP 0.6.0 or newer on it once with the installer."}</Hint>
+          <Hint>{esp ? "This device's firmware can't fetch releases: send it an image under Diagnostics, with \"Remote access for tests\" on at its own setup page." : "This router's SegAP can't upgrade itself from a release yet: install SegAP 0.6.0 or newer on it once with the installer."}</Hint>
         )}
         {running && (
           <Stack gap={4}>
             <Text size="sm">
               {f?.phase === "fetching"
                 ? `Fetching the release ${f.version}: ${f.done ?? 0} of ${(f.files ?? []).length} files…`
-                : "Installing… SegAP restarts; the router reconnects within about a minute."}
+                : esp ? "Installing… the device restarts and reconnects within about a minute; the new firmware is on trial until it has proven itself." : "Installing… SegAP restarts; the router reconnects within about a minute."}
             </Text>
             {(st?.log ?? []).length > 0 && <Code block style={{ maxHeight: 160, overflow: "auto", fontSize: 11 }}>{(st?.log ?? []).slice(-8).join("\n")}</Code>}
           </Stack>
         )}
-        {data?.releasesError && <Text size="sm" c="orange">The router couldn't list the releases: {data.releasesError}</Text>}
+        {data?.releasesError && <Text size="sm" c="orange">The {noun} couldn't list the releases: {data.releasesError}</Text>}
         {data?.supported && st?.edition === "lite" && <Hint>The lite edition is upgraded with the installer (sh install.sh).</Hint>}
         {data?.supported && st?.edition !== "lite" && rel.length > 0 && !running && (
           <Table striped withTableBorder fz="sm">
@@ -138,12 +172,13 @@ export function RouterSoftwareCard({ device }: { device: DeviceSummary }) {
                       <Text size="sm" fw={600}>{r.version}</Text>
                       {r.prerelease && <Badge size="xs" color="orange" variant="light">pre-release</Badge>}
                       {r.version === current && <Badge size="xs" color="teal" variant="light">installed</Badge>}
+                      {auto?.rolledBack.includes(r.version) && <Badge size="xs" color="red" variant="light">went back</Badge>}
                     </Group>
                   </Table.Td>
                   <Table.Td>{r.published ? r.published.slice(0, 10) : DASH}</Table.Td>
                   <Table.Td>
                     {isAdmin && current && newerVersion(r.version, current) && (
-                      <Button size="compact-xs" onClick={() => ask(r.version)} loading={upgrade.isPending}>Upgrade to {r.version}</Button>
+                      <Button size="compact-xs" onClick={() => ask(r.version)} loading={upgrade.isPending}>{esp ? "Install" : "Upgrade to"} {r.version}</Button>
                     )}
                   </Table.Td>
                 </Table.Tr>

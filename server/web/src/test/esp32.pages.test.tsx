@@ -65,6 +65,18 @@ describe("an ESP32 device", () => {
     expect(await screen.findByLabelText("Switch on: Ethernet", {}, WAIT)).toBeTruthy();
   }, 300_000);
 
+  it("shows its firmware: who installs new releases by itself, this server's last automatic try, and installs one by hand", async () => {
+    await renderAt(`/devices/${DEVICE_P4}`);
+    expect(await screen.findByText("from this server (02:00-05:00 UTC)", {}, WAIT)).toBeTruthy();
+    expect(screen.getByText(/: 0\.3\.0-1 → 0\.3\.1-1 went back: SegAP 0\.3\.1-1 did not prove itself: 0\.3\.0-1 runs again$/)).toBeTruthy();
+    expect(screen.getByText(/this server doesn't install it by itself again: 0\.3\.1-1\./)).toBeTruthy();
+    expect(screen.getByText("went back")).toBeTruthy();
+    fireEvent.click(screen.getByText("Install 0.3.2-1"));
+    fireEvent.click(await screen.findByText("Upgrade to 0.3.2-1", {}, WAIT));
+    await waitFor(() => expect(sent("POST", "/software/upgrade")[0]?.body).toEqual({ version: "0.3.2-1" }), WAIT);
+    expect(h.errors).toEqual([]);
+  }, 300_000);
+
   it("says that it crashed", async () => {
     Object.assign(demo.world.phones.find((p) => p.id === DEVICE_P4)!.esp32!, { safeMode: 2, crash: "LoadProhibited in sg_usb" });
     await renderAt(`/devices/${DEVICE_P4}`);

@@ -11,7 +11,7 @@ import { z } from "zod";
 import { SECRET_MASK } from "./api.js";
 import { validatePassword, validateSsid } from "./segapConfig.js";
 import { broadcastOf, inSubnet, isPublic, networkCidr, networkOf, normalizeMac, overlaps, parseIpv4 } from "./segapIpv4.js";
-import { CAP_CARRIERS, CAP_ESP32, CAP_GPS, CAP_INSTALL, CAP_MULTINET, CAP_RADIO_5G, CAP_STORAGE, CAP_TS_ROUTES } from "./protocol.js";
+import { CAP_CARRIERS, CAP_ESP32, CAP_GPS, CAP_INSTALL, CAP_MQTT, CAP_MULTINET, CAP_RADIO_5G, CAP_RTL433, CAP_STORAGE, CAP_TS_ROUTES, CAP_UPGRADE } from "./protocol.js";
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -144,6 +144,17 @@ export const GPS_PRECISIONS = [0, 100, 1000] as const;
 export const UPLINK_CHECKS = ["internet", "gateway"] as const;
 export const ESP32_SECURITIES = ["wpa2", "wpa2wpa3", "wpa3"] as const;
 export type Esp32Security = (typeof ESP32_SECURITIES)[number];
+/** Who installs new releases by itself: nobody, the device (it asks GitHub), the management server (services/autoupdate.ts). */
+export const UPDATE_AUTO = ["off", "github", "server"] as const;
+export type UpdateAuto = (typeof UPDATE_AUTO)[number];
+/** The local time in which an automatic install may start; `to` before `from`: past midnight. */
+export interface UpdateWindow { from: string; to: string }
+/** A time of day, "02:30". */
+export const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+/** An MQTT topic as the device takes it: letters, digits, - _ /, not "/" at its ends (so no # or + either). */
+export const MQTT_TOPIC_RE = /^[A-Za-z0-9_-]([A-Za-z0-9_/-]*[A-Za-z0-9_-])?$/;
+/** A broker's name or address as the device takes it: letters, digits, - _ ., not "." or "-" first, not "." last, no "..". */
+export const MQTT_HOST_RE = /^(?![.-])(?!.*\.\.)[A-Za-z0-9_.-]*[A-Za-z0-9_-]$/;
 
 /** A Wi-Fi network to join; `password`: 8-63 characters or 64 hex digits, "" = open. */
 export const esp32WifiSchema = z.looseObject({ ssid: z.string().max(32), password: z.string().max(64).optional() });
@@ -214,6 +225,55 @@ export const esp32Schema = z.looseObject({
     track: z.boolean().optional(),
     logDays: num(1, 365).optional(),
   }).nullable().optional(),
+  /** The MQTT client (cap `mqtt`): one broker, Home Assistant discovery. */
+  mqtt: z.looseObject({
+    enabled: z.boolean().optional(),
+    /** A name or address; a name that is a peer of the device's tailnet is also looked up among its Tailscale peers. */
+    host: z.string().max(64).optional(),
+    /** 0: 1883, or 8883 with `tls`. */
+    port: num(0, 65_535).optional(),
+    /** The broker's certificate is checked against ESP-IDF's certificate bundle. */
+    tls: z.boolean().optional(),
+    username: z.string().max(64).optional(),
+    /** Masked; the device keeps it to itself (like `wifi[].password`). */
+    password: z.string().max(64).optional(),
+    /** "": the device's name. */
+    clientId: z.string().max(64).optional(),
+    /** The base topic (MQTT_TOPIC_RE). */
+    topic: z.string().max(64).optional(),
+    /** Home Assistant MQTT discovery. */
+    discovery: z.boolean().optional(),
+    discoveryPrefix: z.string().max(32).optional(),
+    /** The position for a Home Assistant device_tracker: only while `gps.share` is on, rounded as `gps.precisionM` says. */
+    location: z.boolean().optional(),
+    /** The firmware's command topics below `<topic>/<device>/` are subscribed: whoever may write to the broker can then act on the device. */
+    commands: z.boolean().optional(),
+  }).nullable().optional(),
+  /** The rtl433 app's own settings (cap `rtl433`). */
+  rtl433: z.looseObject({
+    mqtt: z.looseObject({
+      /** Each decoded message. */
+      events: z.boolean().optional(),
+      /** Also a summary of signals that didn't decode. */
+      undecoded: z.boolean().optional(),
+      /** Home Assistant entities for decoded sensors (needs `mqtt.discovery`). */
+      discovery: z.boolean().optional(),
+      /** A sensor gets entities once it was heard this often within 30 minutes. */
+      minSeen: num(1, 10).optional(),
+      /** At most this many discovered sensors; the one heard longest ago gives way. */
+      maxDevices: num(1, 200).optional(),
+    }).nullable().optional(),
+  }).nullable().optional(),
+  /** Firmware updates. */
+  update: z.looseObject({
+    auto: z.enum(UPDATE_AUTO).optional(),
+    /** How often the device asks GitHub (auto "github"). */
+    checkH: num(1, 168).optional(),
+    /** null: any time. */
+    window: z.looseObject({ from: z.string().regex(HHMM_RE), to: z.string().regex(HHMM_RE) }).nullable().optional(),
+    /** Pre-releases count too. */
+    pre: z.boolean().optional(),
+  }).nullable().optional(),
 });
 export type Esp32Config = z.infer<typeof esp32Schema>;
 
@@ -237,6 +297,12 @@ export const ESP32_DEFAULTS = {
     precisionM: 0 as (typeof GPS_PRECISIONS)[number], prefer: "gps" as "gps" | "fixed",
   },
   storage: { enabled: false, logs: true, reports: true, traffic: true, backups: true, track: false, logDays: 30 },
+  mqtt: {
+    enabled: false, host: "", port: 0, tls: false, username: "", password: "", clientId: "", topic: "segap", discovery: true,
+    discoveryPrefix: "homeassistant", location: false, commands: false,
+  },
+  rtl433: { mqtt: { events: true, undecoded: false, discovery: true, minSeen: 2, maxDevices: 50 } },
+  update: { auto: "off" as UpdateAuto, checkH: 24, window: null as UpdateWindow | null, pre: false },
 };
 /** `esp32` with every default filled in, for showing (`eth.module` stays absent: the device's own Ethernet). */
 export type Esp32Settings = Omit<typeof ESP32_DEFAULTS, "eth"> & { eth: (typeof ESP32_DEFAULTS)["eth"] & { module?: EthModule } };
@@ -294,6 +360,12 @@ export interface Esp32Board {
   storage: boolean;
   /** "Remote access for tests" is on there: console, crash dump, images from the server. */
   remote: boolean;
+  /** It has the MQTT client (`esp32.mqtt`). */
+  mqtt: boolean;
+  /** It runs the rtl433 app (`esp32.rtl433`). */
+  rtl433: boolean;
+  /** It upgrades itself from a release (`segapd.upgrade`): the Software card, and `esp32.update.auto` "server". */
+  upgrade: boolean;
 }
 
 /** [chip]: of its own radio, as its telemetry names it. null: not an ESP32 device. */
@@ -302,7 +374,7 @@ export function esp32BoardOf(caps: readonly string[], chip: string | null = null
   return {
     kind: "esp32", carriers: caps.includes(CAP_CARRIERS), multinet: caps.includes(CAP_MULTINET), routes: caps.includes(CAP_TS_ROUTES),
     bands: caps.includes(CAP_RADIO_5G) ? ["2g", "5g"] : ["2g"], chip, gps: caps.includes(CAP_GPS), storage: caps.includes(CAP_STORAGE),
-    remote: caps.includes(CAP_INSTALL),
+    remote: caps.includes(CAP_INSTALL), mqtt: caps.includes(CAP_MQTT), rtl433: caps.includes(CAP_RTL433), upgrade: caps.includes(CAP_UPGRADE),
   };
 }
 
@@ -394,6 +466,21 @@ export const ESP32_TEXTS = {
   gpsPrecision: () => "GPS: precision must be 0, 100 or 1000 m",
   gpsPrefer: () => "GPS: prefer must be gps or fixed",
   logDays: () => "SD card: days must be 1-365",
+  mqttHost: () => "MQTT: type the broker's name or address",
+  mqttHostBad: (x: string) => `MQTT: '${cutBytes(x, 48)}' is not a name or an address`,
+  /** what: "the broker's name", "the user name", "the password", "the client id". */
+  mqttLong: (what: string, n: number) => `MQTT: ${what} is longer than ${n} characters`,
+  mqttPort: () => "MQTT: port must be 0-65535",
+  mqttTopic: () => "MQTT: the topic must be 1-64 letters, digits, - _ or /, and can't begin or end with /",
+  mqttPrefix: () => "MQTT: the discovery prefix must be 1-32 letters, digits, - _ or /, and can't begin or end with /",
+  rtl433MinSeen: () => "MQTT: minSeen must be 1-10",
+  rtl433MaxDevices: () => "MQTT: maxDevices must be 1-200",
+  /** A warning, not a refusal. */
+  mqttNoShare: () => "MQTT: the position isn't published while \"Share my position\" is off",
+  updateAuto: () => "Updates: auto must be off, github or server",
+  updateCheckH: () => "Updates: checkH must be 1-168 hours",
+  updateWindow: () => "Updates: the window needs from and to as times like 02:00",
+  updateWindowSame: () => "Updates: the window's from and to can't be the same",
 } as const;
 
 /** How a radio, port or uplink is called in a text ("Wi-Fi of RC32 A"). */
@@ -778,10 +865,65 @@ export function esp32Problems(config: Json, facts: Esp32Facts = ESP32_FACTS_UNKN
   if (!["gps", "fixed"].includes(str(gps["prefer"], "gps"))) out.push(T.gpsPrefer());
   const days = int(sub("storage")["logDays"], 30);
   if (days < 1 || days > 365) out.push(T.logDays());
+  out.push(...esp32MqttProblems(config), ...esp32UpdateProblems(config));
   return [...new Set(out)];
 }
 
-/** Not errors: networks that are on no radio or port, or named a board's link that is gone. */
+const utf8 = (s: string) => new TextEncoder().encode(s).length;
+
+/** Characters as the device counts them (code points). */
+const runes = (s: string) => [...s].length;
+
+/** What the device would refuse of `esp32.mqtt` and `esp32.rtl433.mqtt` (part of esp32Problems; the editor shows them in its section). */
+export function esp32MqttProblems(config: Json): string[] {
+  const T = ESP32_TEXTS;
+  const out: string[] = [];
+  const esp = isObj(config["esp32"]) ? config["esp32"] : {};
+  const m = isObj(esp["mqtt"]) ? esp["mqtt"] : {};
+  const d = ESP32_DEFAULTS.mqtt;
+  const host = str(m["host"]);
+  if (!host) {
+    if (m["enabled"] === true) out.push(T.mqttHost());
+  } else if (utf8(host) > 64) out.push(T.mqttLong("the broker's name", 64));
+  else if (!MQTT_HOST_RE.test(host)) out.push(T.mqttHostBad(host));
+  const port = int(m["port"], 0);
+  if (port < 0 || port > 65_535) out.push(T.mqttPort());
+  if (runes(str(m["username"])) > 64) out.push(T.mqttLong("the user name", 64));
+  // the one it keeps, or none: what only the device knows it says itself
+  const pw = str(m["password"]);
+  if (!hidden(pw) && runes(pw) > 64) out.push(T.mqttLong("the password", 64));
+  if (runes(str(m["clientId"])) > 64) out.push(T.mqttLong("the client id", 64));
+  const topic = str(m["topic"], d.topic);
+  if (utf8(topic) > 64 || !MQTT_TOPIC_RE.test(topic)) out.push(T.mqttTopic());
+  const prefix = str(m["discoveryPrefix"], d.discoveryPrefix);
+  if (utf8(prefix) > 32 || !MQTT_TOPIC_RE.test(prefix)) out.push(T.mqttPrefix());
+  const r = isObj(esp["rtl433"]) && isObj(esp["rtl433"]["mqtt"]) ? (esp["rtl433"]["mqtt"] as Json) : {};
+  const seen = int(r["minSeen"], 2);
+  if (seen < 1 || seen > 10) out.push(T.rtl433MinSeen());
+  const most = int(r["maxDevices"], 50);
+  if (most < 1 || most > 200) out.push(T.rtl433MaxDevices());
+  return out;
+}
+
+/** What the device would refuse of `esp32.update` (part of esp32Problems). */
+export function esp32UpdateProblems(config: Json): string[] {
+  const T = ESP32_TEXTS;
+  const out: string[] = [];
+  const esp = isObj(config["esp32"]) ? config["esp32"] : {};
+  const u = isObj(esp["update"]) ? esp["update"] : {};
+  if (!(UPDATE_AUTO as readonly string[]).includes(str(u["auto"], "off"))) out.push(T.updateAuto());
+  const h = int(u["checkH"], 24);
+  if (h < 1 || h > 168) out.push(T.updateCheckH());
+  const w = u["window"];
+  if (w === null || w === undefined) return out;
+  const clock = (v: unknown) => (typeof v === "string" && HHMM_RE.test(v) ? v : null);
+  const [from, to] = isObj(w) ? [clock(w["from"]), clock(w["to"])] : [null, null];
+  if (from === null || to === null) out.push(T.updateWindow());
+  else if (from === to) out.push(T.updateWindowSame());
+  return out;
+}
+
+/** Not errors: networks that are on no radio or port, or named a board's link that is gone; a position for MQTT that isn't shared. */
 export function esp32Warnings(config: Json): string[] {
   const out: string[] = [];
   const ids = new Set(objects(config["usbLinks"]).map((l) => l["id"]));
@@ -793,6 +935,9 @@ export function esp32Warnings(config: Json): string[] {
     }
     if (!carriersHere(config, g).length) out.push(`${nameOf(g)} is on no radio or port: choose one under "Radios and ports"`);
   }
+  const esp = isObj(config["esp32"]) ? config["esp32"] : {};
+  const m = isObj(esp["mqtt"]) ? esp["mqtt"] : {};
+  if (m["enabled"] === true && m["location"] === true && isObj(esp["gps"]) && esp["gps"]["share"] === false) out.push(ESP32_TEXTS.mqttNoShare());
   return out;
 }
 
@@ -817,12 +962,14 @@ export function esp32FactsOf(board: Pick<Esp32Board, "bands" | "chip" | "multine
 /* ---------------------------------------------------------------- secrets */
 
 /** Secrets beside `groups[].password`; "*": every element. Entries of `esp32.wifi` have no id: `ssid` names them. */
-export const ESP32_SECRET_PATHS: string[][] = [["esp32", "wifi", "*", "password"], ["usbLinks", "*", "halow", "password"]];
+export const ESP32_SECRET_PATHS: string[][] = [["esp32", "wifi", "*", "password"], ["usbLinks", "*", "halow", "password"], ["esp32", "mqtt", "password"]];
 
 /** Calls [fn] on each of these secrets in [config] and puts its answer there (in place); `key` names the entry it belongs to. */
 export function mapEsp32Secrets(config: Json, fn: (value: unknown, key: string) => unknown): void {
   const esp32 = config["esp32"];
   for (const w of isObj(esp32) ? objects(esp32["wifi"]) : []) if ("password" in w) w["password"] = fn(w["password"], `wifi:${String(w["ssid"])}`);
+  const mqtt = isObj(esp32) ? esp32["mqtt"] : undefined;
+  if (isObj(mqtt) && "password" in mqtt) mqtt["password"] = fn(mqtt["password"], "mqtt");
   for (const l of objects(config["usbLinks"])) {
     const h = l["halow"];
     if (isObj(h) && "password" in h) h["password"] = fn(h["password"], `halow:${String(l["id"])}`);
