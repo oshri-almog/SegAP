@@ -87,21 +87,20 @@ Details, notes per device and what other hardware needs: [Hardware](https://gith
 | Android app | [1.5](https://github.com/oshri-almog/SegAP/releases/tag/v1.5); beta: [1.6-beta1](https://github.com/oshri-almog/SegAP/releases/tag/v1.6-beta1) | [Install the Android app](https://github.com/oshri-almog/SegAP/wiki/Install-the-Android-app) |
 | OpenWrt routers | [0.9.4-1](https://github.com/oshri-almog/SegAP/releases/tag/openwrt-v0.9.4-1) (pre-release) | [Install SegAP on OpenWrt](https://github.com/oshri-almog/SegAP/wiki/Install-SegAP-on-OpenWrt) |
 | Raspberry Pi, Debian 13 boards | [test versions](https://github.com/oshri-almog/SegAP/releases?q=linux&expanded=true) (pre-release) | [Install SegAP on a Raspberry Pi](https://github.com/oshri-almog/SegAP/wiki/Install-SegAP-on-a-Raspberry-Pi) |
-| ESP32-P4 boards | [0.3.0-1](https://github.com/oshri-almog/SegAP/releases/tag/esp32-v0.3.0-1) (pre-release) | [SegAP on ESP32-P4](https://github.com/oshri-almog/SegAP/wiki/SegAP-on-ESP32-P4) |
+| ESP32-P4 boards | [0.4.0-1](https://github.com/oshri-almog/SegAP/releases/tag/esp32-v0.4.0-1) (pre-release) | [SegAP on ESP32-P4](https://github.com/oshri-almog/SegAP/wiki/SegAP-on-ESP32-P4) |
 | Management server | built from `master` | [Install the management server](https://github.com/oshri-almog/SegAP/wiki/Install-the-management-server) |
 | Management server without Docker | no release yet: build it from `master` | [Management server on a small board](https://github.com/oshri-almog/SegAP/wiki/Management-server-on-a-small-board) |
 | HaLowRouter firmware | [1.11.0](https://github.com/oshri-almog/HaLowRouter/releases/tag/v1.11.0) | [HaLowRouter](https://github.com/oshri-almog/HaLowRouter) |
 
 ## Future features
 
-Ideas for what comes next. None of this is in SegAP yet, and there are no dates.
+Ideas for what comes next. None of this is in SegAP yet, and there are no dates. (ESP-NOW was on this list: ESP32-P4 boards have it since 0.4.0.)
 
 | Feature | What it would add |
 |---|---|
 | **Reticulum** | Support for [Reticulum](https://reticulum.network/) networks |
-| **Zigbee** | SegAP as a Zigbee client or gateway |
+| **Zigbee** | SegAP as a Zigbee client or gateway. [Begun](https://github.com/oshri-almog/SegAP/tree/esp32-zigbee), not run on a board yet |
 | **Thread** | SegAP as a Thread client or gateway |
-| **ESP-NOW** | SegAP as an ESP-NOW client or gateway |
 | **Your idea** | New features that the community asks for: [open an issue](https://github.com/oshri-almog/SegAP/issues/new) and describe what you need |
 
 ### Funding
