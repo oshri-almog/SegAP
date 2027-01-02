@@ -19,6 +19,9 @@
 
 #define CHANNELS 3              // LANE_CH_CONTROL and the two behind it
 #define IN_MAX (LANE_FRAME_MAX - 1)     // without the channel
+#ifndef SEGAP_RADIO_BUILD
+#define SEGAP_RADIO_BUILD LANE_RADIO_BUILD      // another number for a trial: build.ps1 -Number
+#endif
 
 // ESP-Hosted's (esp_hosted_coprocessor.c)
 extern interface_context_t *if_context;
@@ -57,7 +60,7 @@ bool lane_cp_send(uint8_t channel, uint8_t kind, const void *body, size_t n) {
 }
 
 size_t segap_lane_cp_announce(uint8_t *at) {
-    lane_announce_t a = { { 'S', 'G' }, LANE_VERSION, LANE_CAN_ESPNOW, LANE_RADIO_BUILD,
+    lane_announce_t a = { { 'S', 'G' }, LANE_VERSION, LANE_CAN_ESPNOW | segap_rcp_cp_ability(), SEGAP_RADIO_BUILD,
         ESP_IDF_VERSION_MAJOR << 8 | ESP_IDF_VERSION_MINOR << 4 | ESP_IDF_VERSION_PATCH };
     at[0] = LANE_TAG;
     at[1] = sizeof a;
@@ -74,7 +77,7 @@ void segap_lane_cp_frame(const uint8_t *payload, size_t n) {
     in_seq[c] = seq + 1;
     in_known[c] = true;
     if (c == 0) {
-        if (!asked || (payload[0] != LANE_ECHO && payload[0] != LANE_STATUS) || !xMessageBufferSend(asked, payload, n, 0)) lost_in++;
+        if (!asked || payload[0] < LANE_ECHO || payload[0] > LANE_RCP || !xMessageBufferSend(asked, payload, n, 0)) lost_in++;
         return;
     }
     lane_cp_fn fn = listener[c];
@@ -83,9 +86,11 @@ void segap_lane_cp_frame(const uint8_t *payload, size_t n) {
 }
 
 static void tell_status(void) {
+    struct __attribute__((packed)) { lane_status_t s; lane_status_rcp_t rcp; } a;
+    segap_rcp_cp_status(&a.rcp);
     lane_status_t s = {
         .uptime_s = esp_timer_get_time() / 1000000, .heap_free = esp_get_free_heap_size(), .heap_lowest = esp_get_minimum_free_heap_size(),
-        .heap_block = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), .lost_in = lost_in, .lost_out = lost_out,
+        .heap_block = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), .lost_in = lost_in, .lost_out = lost_out, .rcp = a.rcp.state == LANE_RCP_RUNNING,
     };
     uint32_t size;
     if (esp_flash_get_size(NULL, &size) == ESP_OK) s.flash_size = size;
@@ -95,7 +100,8 @@ static void tell_status(void) {
     uint8_t ch;
     wifi_second_chan_t second;
     if (esp_wifi_get_channel(&ch, &second) == ESP_OK) s.wifi_channel = ch;      // an error before Wi-Fi was started
-    lane_cp_send(LANE_CH_CONTROL, LANE_STATUS | LANE_ANSWER, &s, sizeof s);
+    a.s = s;
+    lane_cp_send(LANE_CH_CONTROL, LANE_STATUS | LANE_ANSWER, &a, sizeof a);
 }
 
 static void lane_task(void *arg) {
@@ -104,7 +110,17 @@ static void lane_task(void *arg) {
         size_t n = xMessageBufferReceive(asked, m, sizeof m, portMAX_DELAY);
         if (n < 3) continue;
         if (m[0] == LANE_ECHO) lane_cp_send(LANE_CH_CONTROL, LANE_ECHO | LANE_ANSWER, m + 3, n - 3);
-        else tell_status();
+        else if (m[0] == LANE_STATUS) tell_status();
+        else {
+            lane_rcp_answer_t a;
+            if (n > 3) a = segap_rcp_cp_switch(m[3]);
+            else {
+                lane_status_rcp_t s;
+                segap_rcp_cp_status(&s);
+                a = (lane_rcp_answer_t){ s.state, LANE_RCP_BAD_ASK };
+            }
+            lane_cp_send(LANE_CH_CONTROL, LANE_RCP | LANE_ANSWER, &a, sizeof a);
+        }
     }
 }
 
@@ -116,4 +132,5 @@ void segap_lane_cp_start(void) {
     BaseType_t ok = xTaskCreate(lane_task, "segap_lane", 3072, NULL, CONFIG_ESP_HOSTED_DEFAULT_TASK_PRIORITY - 1, NULL);
     assert(ok == pdPASS);
     segap_now_cp_start();
+    segap_rcp_cp_start();
 }

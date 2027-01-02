@@ -19,3 +19,9 @@ void segap_lane_cp_frame(const uint8_t *payload, size_t n);     // a frame of th
 
 // segap_now_cp.c: ESP-NOW. Called once by segap_lane_cp_start()
 void segap_now_cp_start(void);
+
+// segap_rcp_cp.c: the 802.15.4 radio for Zigbee and Thread, whose stacks run on the ESP32-P4. OpenThread's RCP, its stream over the lane
+void segap_rcp_cp_start(void);                  // once, by segap_lane_cp_start(). Takes no memory: that comes with the first `true` below
+uint8_t segap_rcp_cp_ability(void);             // LANE_CAN_RCP or LANE_CAN_RCP_MULTI, for the announcement
+lane_rcp_answer_t segap_rcp_cp_switch(bool on); // waits until it is done, so not from ESP-Hosted's tasks. One task only
+void segap_rcp_cp_status(lane_status_rcp_t *s);

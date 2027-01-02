@@ -1,5 +1,5 @@
 diff --git a/slave/main/CMakeLists.txt b/slave/main/CMakeLists.txt
-index 830cc8e..78d6d02 100644
+index 830cc8e..ee4d362 100644
 --- a/slave/main/CMakeLists.txt
 +++ b/slave/main/CMakeLists.txt
 @@ -20,6 +20,10 @@ set(COMPONENT_SRCS
@@ -13,6 +13,23 @@ index 830cc8e..78d6d02 100644
  if(CONFIG_ESP_HOSTED_USE_MEMPOOL)
  	list(APPEND COMPONENT_SRCS
  		"${common_dir}/mempool/mempool_ll.c"
+@@ -107,6 +111,16 @@ target_include_directories(${COMPONENT_LIB} PRIVATE "${protocomm_dir}/src/common
+ # Add linker options to wrap esp_wifi_init function
+ target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_wifi_init")
+ 
++# SegAP: OpenThread's RCP over the lane (segap_rcp_cp.c), and another build number for a trial
++idf_component_get_property(openthread_dir openthread COMPONENT_DIR)
++target_include_directories(${COMPONENT_LIB} PRIVATE "${openthread_dir}/private_include" "${openthread_dir}/openthread/examples/platforms")
++foreach(f otPlatUartEnable otPlatUartSend esp_openthread_host_rcp_uart_init esp_openthread_uart_deinit)
++	target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${f}")
++endforeach()
++if(SEGAP_RADIO_BUILD)
++	target_compile_definitions(${COMPONENT_LIB} PRIVATE SEGAP_RADIO_BUILD=${SEGAP_RADIO_BUILD})
++endif()
++
+ if(DEFINED ENV{ESP_HOSTED_CI_PEDANTIC})
+ 	target_compile_options(${COMPONENT_LIB} PRIVATE
+ 		-Werror -Werror=deprecated-declarations -Werror=unused-variable
 diff --git a/slave/main/esp_hosted_coprocessor.c b/slave/main/esp_hosted_coprocessor.c
 index 850f7f9..9923bac 100644
 --- a/slave/main/esp_hosted_coprocessor.c

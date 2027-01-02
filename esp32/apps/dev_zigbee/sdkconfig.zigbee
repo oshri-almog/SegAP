@@ -1,0 +1,7 @@
+# Zigbee on top of ../../sdkconfig.p4. The library for coordinators and routers, the only one there is for the ESP32-P4; the radio is an RCP "on a UART"
+CONFIG_ZB_ENABLED=y
+CONFIG_ZB_ZCZR=y
+CONFIG_ZB_RADIO_SPINEL_UART=y
+# the lane, the console's UARTs, lwIP's sockets and Zigbee's eventfd each are one of these
+CONFIG_VFS_MAX_COUNT=12
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096

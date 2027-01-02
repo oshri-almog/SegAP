@@ -4,3 +4,27 @@ CONFIG_BT_ENABLED=n
 CONFIG_ESP_HOSTED_CP_BT=n
 # The same source gives the same image, without the folders and the time of the build
 CONFIG_APP_REPRODUCIBLE_BUILD=y
+# OpenThread's RCP for Zigbee and Thread (segap_rcp_cp.c). ESP-Hosted has an RCP of its own on a UART, which stays off (ESP_HOSTED_OT_RCP_ENABLED).
+# RCP_UART switches the HDLC coder on; the UART itself isn't linked
+CONFIG_OPENTHREAD_ENABLED=y
+CONFIG_OPENTHREAD_RADIO=y
+CONFIG_OPENTHREAD_RCP_UART=y
+CONFIG_OPENTHREAD_CONSOLE_ENABLE=n
+CONFIG_OPENTHREAD_CLI=n
+CONFIG_OPENTHREAD_DIAG=n
+CONFIG_OPENTHREAD_SRP_CLIENT=n
+CONFIG_OPENTHREAD_DNS_CLIENT=n
+CONFIG_OPENTHREAD_LOG_LEVEL_DYNAMIC=n
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+# Frames of up to 4 ms each that wait for OpenThread's task: 10 are 40 ms, the lane needed 17 at most under load
+CONFIG_IEEE802154_RX_BUFFER_SIZE=10
+CONFIG_OPENTHREAD_HEADER_CUSTOM=y
+CONFIG_OPENTHREAD_CUSTOM_HEADER_PATH="main"
+CONFIG_OPENTHREAD_CUSTOM_HEADER_FILE_NAME="segap_ot_config.h"
+# The RCP's fixed memory is there whether it runs or not, so what nobody misses goes from IRAM into flash:
+# acknowledgements are made by the 802.15.4 hardware, the rest has time
+CONFIG_IEEE802154_TIMING_OPTIMIZATION=n
+# the radio's flash isn't encrypted
+CONFIG_SPI_FLASH_ENABLE_ENCRYPTED_READ_WRITE=n
+# those for interrupts stay in IRAM
+CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y

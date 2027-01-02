@@ -3,7 +3,7 @@
 # hci_rx_handler() must stand in the file of segap_lane_start(): ESP-Hosted has a weak one that is always there, and a file that nothing else asks
 # for would not be linked.
 idf_component_register(SRC_DIRS "src" INCLUDE_DIRS "../../radio" PRIV_INCLUDE_DIRS "src" REQUIRES segap
-    PRIV_REQUIRES segap_radio esp_hosted esp_timer)
+    PRIV_REQUIRES segap_radio esp_hosted esp_timer vfs)
 
 # src/lane.c needs esp_hosted_tx() from ESP-Hosted's private headers, as segap_net's hosted_fix.c
 idf_component_get_property(hosted espressif__esp_hosted COMPONENT_LIB)

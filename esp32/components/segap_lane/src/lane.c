@@ -5,6 +5,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include "esp_heap_caps.h"
+#include "esp_idf_version.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
@@ -12,6 +13,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "lane_int.h"
 #include "lane_wire.h"
 #include "segap_int.h"
 #include "segap_radio.h"
@@ -25,6 +27,8 @@
 #define SILENT 3                // that many questions without an answer
 #define ECHO_MS 500             // after that an echo is lost
 #define ECHO_ALL_MS 30000
+#define RCP_MS 5000             // for switching the RCP
+#define OUR_IDF (ESP_IDF_VERSION_MAJOR << 8 | ESP_IDF_VERSION_MINOR << 4 | ESP_IDF_VERSION_PATCH)     // as lane_announce_t.idf
 
 typedef struct { uint8_t *data; uint16_t len; } frame_t;       // data NULL: the radio has announced itself, ask it at once
 
@@ -38,7 +42,8 @@ static uint16_t in_seq[CHANNELS];       // the next one expected
 static bool in_known[CHANNELS];
 
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
-static lane_status_t told;              // under mux
+static lane_status_t told;              // under mux, as the next one
+static lane_status_rcp_t rcp;           // state and reason: also from LANE_RCP's answer
 static int64_t told_at;                 // ms, 0 = never
 
 typedef struct {
@@ -49,6 +54,7 @@ typedef struct {
     StaticSemaphore_t filled_mem;
 } box_t;
 static _Atomic(box_t *) box[CHANNELS];
+static _Atomic(lane_sink_fn) sink[CHANNELS];
 
 static struct {
     StaticSemaphore_t lock_mem, got_mem;
@@ -58,6 +64,8 @@ static struct {
     size_t n;
     int64_t at;
 } echo;
+
+static struct { StaticSemaphore_t lock_mem, got_mem; SemaphoreHandle_t lock, got; } rcp_ask;
 
 static int64_t ms(void) { return esp_timer_get_time() / 1000; }
 static int place(uint8_t channel) { return channel >= LANE_CH_CONTROL && channel < LANE_CH_CONTROL + CHANNELS ? channel - LANE_CH_CONTROL : -1; }
@@ -79,8 +87,17 @@ static void control(uint8_t kind, const uint8_t *body, size_t n) {
         if (since) answered(since);
         taskENTER_CRITICAL(&mux);
         memcpy(&told, body, sizeof told);
+        if (n >= sizeof told + sizeof rcp) memcpy(&rcp, body + sizeof told, sizeof rcp);
         told_at = now ? now : 1;
         taskEXIT_CRITICAL(&mux);
+    } else if (kind == (LANE_RCP | LANE_ANSWER) && n >= sizeof(lane_rcp_answer_t)) {
+        lane_rcp_answer_t a;
+        memcpy(&a, body, sizeof a);
+        taskENTER_CRITICAL(&mux);
+        rcp.state = a.state;
+        rcp.reason = a.reason;
+        taskEXIT_CRITICAL(&mux);
+        xSemaphoreGive(rcp_ask.got);
     } else if (kind == (LANE_ECHO | LANE_ANSWER) && atomic_exchange(&echo.waiting, false)) {
         memcpy(echo.body, body, n);
         echo.n = n;
@@ -103,11 +120,18 @@ int hci_rx_handler(uint8_t *buf, size_t len) {
     in_seq[c] = h.seq + 1;
     in_known[c] = true;
     if (c == 0) { control(h.kind, buf + sizeof h, len - sizeof h); return ESP_OK; }
+    lane_sink_fn fn = sink[c];
+    if (fn) { fn(h.kind, buf + sizeof h, len - sizeof h); return ESP_OK; }
     box_t *b = box[c];
     if (!b) return ESP_OK;              // nobody has ever read from it
     if (xMessageBufferSend(b->frames, buf + 1, len - 1, 0)) xSemaphoreGive(b->filled);
     else lost_in++;
     return ESP_OK;
+}
+
+void lane_sink(uint8_t channel, lane_sink_fn fn) {
+    int c = place(channel);
+    if (c > 0) sink[c] = fn;
 }
 
 // ---------------------------------------------------------------- to the radio
@@ -164,6 +188,7 @@ static void announced(void) {
     memset(in_known, 0, sizeof in_known);
     taskENTER_CRITICAL(&mux);
     told_at = 0;
+    memset(&rcp, 0, sizeof rcp);
     taskEXIT_CRITICAL(&mux);
     asked_at = 0;
     unanswered = 0;
@@ -175,6 +200,8 @@ esp_err_t segap_lane_start(void) {
     segap_starting("lane");
     echo.lock = xSemaphoreCreateMutexStatic(&echo.lock_mem);
     echo.got = xSemaphoreCreateBinaryStatic(&echo.got_mem);
+    rcp_ask.lock = xSemaphoreCreateMutexStatic(&rcp_ask.lock_mem);
+    rcp_ask.got = xSemaphoreCreateBinaryStatic(&rcp_ask.got_mem);
     echo.body = heap_caps_malloc(LANE_BODY_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     queue = xQueueCreate(QUEUE, sizeof(frame_t));
     esp_err_t e = queue && echo.body ? ESP_OK : ESP_ERR_NO_MEM;
@@ -251,8 +278,11 @@ void segap_lane_status(segap_lane_status_t *out) {
     else out->state = k.life == SEGAP_RADIO_LIFE_ANSWERS ? SEGAP_LANE_OLD : SEGAP_LANE_WAITING;
     taskENTER_CRITICAL(&mux);
     lane_status_t t = told;
+    lane_status_rcp_t x = rcp;
     int64_t at = told_at;
     taskEXIT_CRITICAL(&mux);
+    out->rcp.state = x.state;
+    out->rcp.reason = x.reason;
     if (!at || ms() - at > KNOWN_MS) return;
     out->known = true;
     out->uptime_s = t.uptime_s;
@@ -264,7 +294,15 @@ void segap_lane_status(segap_lane_status_t *out) {
     out->radio_lost_out = t.lost_out;
     out->chip_revision = t.chip_revision;
     out->wifi_channel = t.wifi_channel;
+    out->rcp.starts = x.starts;
+    out->rcp.in = x.in;
+    out->rcp.out = x.out;
+    out->rcp.lost_in = x.lost_in;
+    out->rcp.lost_out = x.lost_out;
+    out->rcp.heap = x.heap;
 }
+
+void segap_lane_ask(void) { if (has_task) xQueueSend(queue, &(frame_t){ 0 }, 0); }
 
 bool segap_lane_can(uint8_t ability) {
     segap_radio_lane_t l;
@@ -337,6 +375,48 @@ esp_err_t segap_lane_echo(uint32_t bytes, uint32_t count, segap_lane_echo_t *out
     }
     free(body);
     xSemaphoreGive(echo.lock);
+    return e;
+}
+
+// ---------------------------------------------------------------- the 802.15.4 radio
+
+static const char *rcp_problem(uint8_t reason) {
+    switch (reason) {
+    case LANE_RCP_NO_MEMORY: return "The radio has too little memory for it now";
+    case LANE_RCP_NO_START: return "The radio can't start its 802.15.4 part";
+    default: return "The radio refused it";
+    }
+}
+
+static esp_err_t rcp_refused(bool on, segap_why_t *why) {
+    segap_lane_status_t s;
+    segap_lane_status(&s);
+    if (!has_task || (s.state != SEGAP_LANE_UP && s.state != SEGAP_LANE_SILENT)) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "%s", why_not(s.state));
+    if (!(s.abilities & LANE_CAN_RCP)) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "%s", why_not(SEGAP_LANE_OLD));
+    if (on && s.idf != OUR_IDF) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "The radio's firmware was made with ESP-IDF %d.%d.%d, this one with %d.%d.%d: load the radio firmware that belongs to this version",
+        s.idf >> 8, s.idf >> 4 & 15, s.idf & 15, OUR_IDF >> 8, OUR_IDF >> 4 & 15, OUR_IDF & 15);
+    return ESP_OK;
+}
+
+esp_err_t segap_lane_rcp(bool on, segap_why_t *why) {
+    esp_err_t e = rcp_refused(on, why);
+    if (e != ESP_OK) return e;
+    int64_t end = ms() + RCP_MS;
+    if (xSemaphoreTake(rcp_ask.lock, pdMS_TO_TICKS(RCP_MS)) != pdTRUE) return segap_fail(why, ESP_ERR_INVALID_STATE, "The 802.15.4 radio is being switched already");
+    xSemaphoreTake(rcp_ask.got, 0);
+    e = segap_lane_send(LANE_CH_CONTROL, LANE_RCP, &(lane_rcp_t){ on }, sizeof(lane_rcp_t));
+    if (e != ESP_OK) segap_fail(why, e, "The link to the radio is too busy");
+    for (bool done = false; e == ESP_OK && !done;) {
+        int64_t left = end - ms();
+        if (left <= 0 || xSemaphoreTake(rcp_ask.got, pdMS_TO_TICKS(left)) != pdTRUE) { e = segap_fail(why, ESP_ERR_TIMEOUT, "The radio didn't answer"); break; }
+        taskENTER_CRITICAL(&mux);
+        uint8_t state = rcp.state, reason = rcp.reason;
+        taskEXIT_CRITICAL(&mux);
+        if (state == LANE_RCP_FAILED) e = segap_fail(why, ESP_FAIL, "%s", rcp_problem(reason));
+        done = state == (on ? LANE_RCP_RUNNING : LANE_RCP_OFF);     // else the late answer to an earlier question
+    }
+    xSemaphoreGive(rcp_ask.lock);
+    segap_lane_ask();
     return e;
 }
 

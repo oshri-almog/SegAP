@@ -2,7 +2,7 @@
 t_lane() {
     local d=$OUT/lane h
     rm -rf "$d"; mkdir -p "$d"/{segap,freertos}
-    cp test/fake_lane/*.[ch] test/test_lane.c radio/lane_wire.h radio/main/segap_lane_cp.[ch] $C/segap_lane/src/lane.c $C/segap_radio/include/segap_radio.h "$d/" || return 1
+    cp test/fake_lane/*.[ch] test/test_lane.c radio/lane_wire.h radio/main/segap_lane_cp.[ch] $C/segap_lane/src/lane.c $C/segap_lane/src/lane_int.h $C/segap_radio/include/segap_radio.h "$d/" || return 1
     cp test/fake_lane/segap/core.h $C/segap/include/segap/lane.h "$d/segap/" || return 1
     for h in esp_chip_info esp_flash esp_heap_caps esp_idf_version esp_system esp_timer esp_wifi esp_hosted_interface interface transport_drv \
         freertos/FreeRTOS freertos/idf_additions freertos/message_buffer freertos/queue freertos/semphr freertos/task; do

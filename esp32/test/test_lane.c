@@ -49,6 +49,13 @@ static int wifi_channel;
 esp_err_t esp_wifi_get_channel(uint8_t *ch, wifi_second_chan_t *second) { if (!wifi_channel) return ESP_FAIL; *ch = wifi_channel; return ESP_OK; }
 static int now_starts;
 void segap_now_cp_start(void) { now_starts++; }
+// segap_rcp_cp.c: only what segap_lane_cp.c makes of it
+static uint8_t rcp_ability, rcp_on, rcp_asked;
+static int rcp_starts;
+void segap_rcp_cp_start(void) { rcp_starts++; }
+uint8_t segap_rcp_cp_ability(void) { return rcp_ability; }
+lane_rcp_answer_t segap_rcp_cp_switch(bool on) { rcp_asked++; rcp_on = on; return (lane_rcp_answer_t){ on ? LANE_RCP_RUNNING : LANE_RCP_OFF, 0 }; }
+void segap_rcp_cp_status(lane_status_rcp_t *s) { *s = (lane_status_rcp_t){ .state = rcp_on ? LANE_RCP_RUNNING : LANE_RCP_OFF, .starts = 7, .heap = 9000 }; }
 
 // ---------------------------------------------------------------- the bus
 int hci_rx_handler(uint8_t *buf, size_t len);
@@ -58,6 +65,7 @@ static int n_wire;
 static struct { int delay, lose, change; bool cut; } way[2] = { { .delay = 1 }, { .delay = 1 } };     // lose, change: every n-th
 static uint32_t carried[2];
 static bool tx_ready = true;
+static struct { uint8_t d[100]; size_t n; } last_control;    // what the radio sent last on the control channel
 static StaticSemaphore_t filled;
 
 static int64_t ms(void) { return esp_timer_get_time() / 1000; }
@@ -99,6 +107,7 @@ static int32_t radio_write(interface_handle_t *h, interface_buffer_handle_t *b) 
     CHECK(b->if_type == ESP_HCI_IF && !b->if_num && b->payload_len <= LANE_FRAME_MAX);
     if (full) return ESP_FAIL;
     put(TO_P4, b->payload, b->payload_len);
+    if (b->payload[0] == LANE_CH_CONTROL && b->payload_len <= sizeof last_control.d) memcpy(last_control.d, b->payload, last_control.n = b->payload_len);
     return b->payload_len;
 }
 static if_ops_t ops = { radio_write };
@@ -319,6 +328,34 @@ static void restarts(void) {
     CHECK(state() == SEGAP_LANE_UP && st.lost_out == out + 1);
 }
 
+// The radio's answers about its RCP, as they stand on the bus
+static void rcp(void) {
+    const uint8_t *d = last_control.d, on = 1, off = 0;
+    rcp_ability = LANE_CAN_RCP;
+    uint8_t m[20];
+    lane_announce_t a;
+    CHECK(segap_lane_cp_announce(m) == 10 && rcp_starts == 1);
+    memcpy(&a, m + 2, sizeof a);
+    CHECK(a.abilities == (LANE_CAN_ESPNOW | LANE_CAN_RCP));
+    rcp_ability = 0;
+    CHECK(segap_lane_send(LANE_CH_CONTROL, LANE_RCP, &on, 1) == ESP_OK);
+    vTaskDelay(5);
+    CHECK(rcp_asked == 1 && rcp_on && last_control.n == 6 && d[1] == (LANE_RCP | LANE_ANSWER) && d[4] == LANE_RCP_RUNNING && d[5] == LANE_RCP_NO_REASON);
+    vTaskDelay(21000);
+    lane_status_t s;
+    lane_status_rcp_t r;
+    CHECK(last_control.n == 4 + 32 + 24 && d[1] == (LANE_STATUS | LANE_ANSWER));
+    memcpy(&s, d + 4, sizeof s);
+    memcpy(&r, d + 4 + sizeof s, sizeof r);
+    CHECK(s.rcp == 1 && s.heap_free == 66000 && r.state == LANE_RCP_RUNNING && r.starts == 7 && r.heap == 9000 && state() == SEGAP_LANE_UP && st.known);
+    CHECK(segap_lane_send(LANE_CH_CONTROL, LANE_RCP, NULL, 0) == ESP_OK);      // no body
+    vTaskDelay(5);
+    CHECK(rcp_asked == 1 && d[4] == LANE_RCP_RUNNING && d[5] == LANE_RCP_BAD_ASK);
+    CHECK(segap_lane_send(LANE_CH_CONTROL, LANE_RCP, &off, 1) == ESP_OK);
+    vTaskDelay(5);
+    CHECK(rcp_asked == 2 && !rcp_on && d[4] == LANE_RCP_OFF);
+}
+
 static void hostile(void) {
     srand(1);
     for (int i = 0; i < 100000; i++) {
@@ -380,6 +417,7 @@ int main(void) {
     silence();
     channels();
     restarts();
+    rcp();
     hostile();
     firmware();
     printf("lane: %d checks\n", n_checks);

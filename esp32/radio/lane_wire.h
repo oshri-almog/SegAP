@@ -12,7 +12,11 @@
 // An entry of our own in ESP-Hosted's start message (tag, length, value), sent at every start of the radio. Without it nothing may be sent
 // on the lane: a radio with other firmware has Bluetooth on and would take our bytes for its own.
 #define LANE_TAG            0x5A
-enum { LANE_CAN_ESPNOW = 1, LANE_CAN_RCP = 2 };
+enum {
+    LANE_CAN_ESPNOW = 1,
+    LANE_CAN_RCP = 2,           // an RCP for one network: Zigbee or Thread, one after the other
+    LANE_CAN_RCP_MULTI = 4,     // instead of it: one for both at once, which only ESP-IDF's "multipan" stack on the ESP32-P4 understands
+};
 typedef struct __attribute__((packed)) {
     char mark[2];               // 'S', 'G'
     uint8_t version;            // LANE_VERSION
@@ -32,13 +36,13 @@ typedef struct __attribute__((packed)) {
 #define LANE_BODY_MAX       1500
 #define LANE_FRAME_MAX      (sizeof(lane_head_t) + LANE_BODY_MAX)
 #define LANE_ANSWER         0x80
-enum { LANE_CH_CONTROL = 0xE0, LANE_CH_ESPNOW = 0xE1, LANE_CH_SPINEL = 0xE2 };  // SPINEL: kept free for Zigbee and Thread, not used yet
+enum { LANE_CH_CONTROL = 0xE0, LANE_CH_ESPNOW = 0xE1, LANE_CH_SPINEL = 0xE2 };
 
 // ---------------------------------------------------------------- control
 enum {
     LANE_ECHO = 0x01,           // anything; the same bytes come back as LANE_ECHO | LANE_ANSWER
     LANE_STATUS = 0x02,         // no body; answer: lane_status_t
-    LANE_RCP_START = 0x03,      // kept free
+    LANE_RCP = 0x03,            // lane_rcp_t; answer: lane_rcp_answer_t. Only for a radio that has announced LANE_CAN_RCP: others drop and count it
 };
 typedef struct __attribute__((packed)) {
     uint32_t uptime_s;
@@ -50,6 +54,32 @@ typedef struct __attribute__((packed)) {
     uint8_t wifi_channel;       // 0 = unknown
     uint8_t rcp;                // 1 = an 802.15.4 radio runs for Zigbee or Thread; always 0 in build 1
 } lane_status_t;
+// Stands behind lane_status_t in the answer of a radio that can LANE_CAN_RCP: the answer then has sizeof(lane_status_t) + sizeof(lane_status_rcp_t) bytes.
+// lane_status_t itself stays at 32, so each side understands the other's shorter or longer answer.
+typedef struct __attribute__((packed)) {
+    uint8_t state, reason;      // as in lane_rcp_answer_t
+    uint16_t starts;            // how often it went from off to running since the radio's start
+    uint32_t in, out;           // bytes of the stream from and to the ESP32-P4
+    uint32_t lost_in, lost_out; // bytes that found no room, or came while it was off
+    uint32_t heap;              // bytes of heap that its first start took; 0 = never started
+} lane_status_rcp_t;
+
+// The 802.15.4 radio for Zigbee or Thread: OpenThread's RCP. Its stream (spinel frames in HDLC, as on a UART) goes over LANE_CH_SPINEL. The RCP and
+// the stack on the ESP32-P4 must come from the same ESP-IDF: compare lane_announce_t.idf before switching it on.
+// Off frees no memory and only puts it to sleep: OpenThread can't end an RCP. A stack that starts again needs no off and on, it resets the RCP itself.
+enum { LANE_RCP_OFF, LANE_RCP_RUNNING, LANE_RCP_FAILED };
+enum {                          // why LANE_RCP_FAILED
+    LANE_RCP_NO_REASON,
+    LANE_RCP_NO_MEMORY,
+    LANE_RCP_NO_START,          // OpenThread or the 802.15.4 driver refused
+    LANE_RCP_BAD_ASK,           // not understood: no body. The state is the one that goes on
+};
+typedef struct __attribute__((packed)) { uint8_t on; } lane_rcp_t;             // 1 or 0. Asking for what is already so changes nothing and is answered
+typedef struct __attribute__((packed)) { uint8_t state, reason; } lane_rcp_answer_t;   // comes when it is done: a start takes up to a second
+
+// ---------------------------------------------------------------- spinel
+enum { LANE_SPINEL_DATA = 0x01 };   // both directions: a piece of the raw HDLC byte stream, 1 to LANE_SPINEL_MAX bytes, cut anywhere
+#define LANE_SPINEL_MAX     1024
 
 // ---------------------------------------------------------------- ESP-NOW
 // The radio only sends and receives. Formats, keys and names are the ESP32-P4's. Band, channel and the long range protocol are set by
@@ -108,7 +138,7 @@ typedef struct __attribute__((packed)) {
 #define LANE_NOW_BATCH      1400    // bytes: a message goes out when it has that many, or LANE_NOW_BATCH_MS after its first frame
 #define LANE_NOW_BATCH_MS   10
 
-_Static_assert(sizeof(lane_announce_t) == 8 && sizeof(lane_head_t) == 4 && sizeof(lane_status_t) == 32, "the lane's layout");
+_Static_assert(sizeof(lane_announce_t) == 8 && sizeof(lane_head_t) == 4 && sizeof(lane_status_t) == 32 && sizeof(lane_status_rcp_t) == 24, "the lane's layout");
 _Static_assert(sizeof(lane_now_state_t) == 4 && sizeof(lane_now_state_answer_t) == 14 && sizeof(lane_now_send_t) == 8 && sizeof(lane_now_sent_t) == 7, "the lane's layout");
 _Static_assert(sizeof(lane_now_frames_t) == 6 && sizeof(lane_now_frame_t) == 12, "the lane's layout");
 _Static_assert(sizeof(lane_now_frames_t) + sizeof(lane_now_frame_t) + LANE_NOW_DATA_MAX <= LANE_BODY_MAX, "the largest frame fits");

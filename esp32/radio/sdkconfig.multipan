@@ -1,0 +1,5 @@
+# build.ps1 -Extra sdkconfig.multipan, on top of sdkconfig.segap: an RCP for Zigbee and Thread at the same time, on one channel. Only for an ESP32-P4 image with
+# CONFIG_OPENTHREAD_MULTIPAN_HOST_ENABLE; announced as LANE_CAN_RCP_MULTI instead of LANE_CAN_RCP
+CONFIG_IEEE802154_MULTI_PAN_ENABLE=y
+CONFIG_OPENTHREAD_MULTIPAN_RCP_ENABLE=y
+CONFIG_OPENTHREAD_MULTIPLE_INTERFACES_COUNT=2
