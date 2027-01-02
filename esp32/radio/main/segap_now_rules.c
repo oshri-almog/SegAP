@@ -110,6 +110,7 @@ bool now_peer_add(now_peers_t *p, const uint8_t mac[6], uint8_t out[6]) {
         memcpy(out, p->mac[i], 6);
     } else p->n++;
     memcpy(p->mac[i], mac, 6);
+    p->far[i] = false;
     p->used[i] = ++p->clock;
     return full;
 }
@@ -120,4 +121,10 @@ void now_peer_drop(now_peers_t *p, const uint8_t mac[6]) {
     p->n--;
     memmove(p->mac[i], p->mac[p->n], i == p->n ? 0 : 6);
     p->used[i] = p->used[p->n];
+    p->far[i] = p->far[p->n];
+}
+
+bool *now_peer_far(now_peers_t *p, const uint8_t mac[6]) {
+    int i = find(p, mac);
+    return i < 0 ? NULL : &p->far[i];
 }

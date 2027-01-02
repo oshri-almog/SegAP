@@ -41,6 +41,16 @@ static void test_text(void) {
     const char *no[] = { "", "1", "1.2.3", "1.2.3-", "1.2.3-4 ", "1.2.3-4567", "v1.2.3-4", "1..3-4", "1.2-3.4", "f117b1c-dirty" };
     for (int i = 0; i < 10; i++) assert(!sg_version_ok(no[i]));
     assert(!sg_version_ok(NULL));
+
+    // where the releases are: all three or none, and only what fits into an address and a file's name
+#define C10 "abcdefghij"
+    assert(sg_release_ok(NULL, NULL, NULL) && sg_release_ok("oshri-almog/SegAP", "esp32-v", "segap") && sg_release_ok("a/b_4.ch", "v", "A"));
+    assert(sg_release_ok(C10 C10 C10 C10 "/abcdef", C10 "abcde", C10 C10 "abc"));       // as long as it may be
+    assert(!sg_release_ok(C10 C10 C10 C10 "/abcdefg", "v", "a") && !sg_release_ok("a/b", C10 "abcdef", "a") && !sg_release_ok("a/b", "v", C10 C10 "abcd"));
+    assert(!sg_release_ok("a/b", NULL, NULL) && !sg_release_ok(NULL, "v", "a") && !sg_release_ok("a/b", "v", NULL) && !sg_release_ok("a/b", "", "a") && !sg_release_ok("", "", ""));
+    static const char *const no_repo[] = { "ab", "/ab", "ab/", "a/b/c", "a//b", "https://x", "a/b c", "a/b?c", "a/b%20", "a/b#", "a/\xc3\xa4", "a\n/b" };
+    for (size_t i = 0; i < sizeof no_repo / sizeof *no_repo; i++) assert(!sg_release_ok(no_repo[i], "v", "a"));
+    assert(!sg_release_ok("a/b", "x/v", "a") && !sg_release_ok("a/b", "v", "a/b") && !sg_release_ok("a/b", "v ", "a") && !sg_release_ok("a/b", "v", "a%s"));
     // noise: always ends, never leaves the buffer, never keeps a key
     for (int it = 0; it < 200000; it++) {
         const char *bits[] = { "tskey-", "Bearer ", "enroll?", "&c=", " ", "abc", "-", "\xE2\x82\xAC", "\"", "\n", "\x1b[", "*" };

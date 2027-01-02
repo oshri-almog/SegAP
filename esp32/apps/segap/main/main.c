@@ -12,6 +12,9 @@ void app_main(void) {
     segap_config_t c = SEGAP_CONFIG_DEFAULT();
     c.product = "segap-p4";
     c.version = esp_app_get_description()->version;     // PROJECT_VER in ../CMakeLists.txt
+    c.release_repo = "oshri-almog/SegAP";               // releases esp32-v<version>, in them segap_<version>_<board>-rev<n>.bin (tools/release.sh)
+    c.release_tag = "esp32-v";
+    c.release_asset = "segap";
     segap_on_event(on_event, NULL);
     ESP_ERROR_CHECK(segap_start(&c));
 }

@@ -28,7 +28,8 @@ uint32_t now_ring_due(const now_ring_t *r, uint32_t ms);    // in how many ms a 
 size_t now_ring_pack(now_ring_t *r, uint32_t ms, uint8_t channel, uint8_t *out);
 
 // Sending needs the receiver as a "peer"; the one that wasn't used for longest makes room.
-typedef struct { uint8_t mac[NOW_PEERS][6]; uint32_t used[NOW_PEERS], clock; int n; } now_peers_t;
+typedef struct { uint8_t mac[NOW_PEERS][6]; bool far[NOW_PEERS]; uint32_t used[NOW_PEERS], clock; int n; } now_peers_t;
 bool now_peer_known(now_peers_t *p, const uint8_t mac[6]);                  // and notes that it is used
 bool now_peer_add(now_peers_t *p, const uint8_t mac[6], uint8_t out[6]);    // true: `out` has to go first
 void now_peer_drop(now_peers_t *p, const uint8_t mac[6]);
+bool *now_peer_far(now_peers_t *p, const uint8_t mac[6]);                   // whether it is sent to with long range (false in a new one); NULL: unknown

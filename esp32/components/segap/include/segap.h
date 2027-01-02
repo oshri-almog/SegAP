@@ -26,12 +26,17 @@ typedef struct {
     const char *hotspot_name;   // name of a new board's hotspot; NULL = "SegAP-" and the last 4 hex digits of its MAC
     const char *board;          // id of the board's profile (segap/board.h); NULL = the one chosen in menuconfig
     uint32_t flags;             // SEGAP_FLAG_...
+    // Where this firmware's releases are (DESIGN.md 10): GitHub "owner/name", the tags' beginning ("esp32-v" + version) and the images'
+    // ("segap" + "_<version>_<board>-rev1.bin"). At most 47, 15 and 23 characters a-z A-Z 0-9 . _ - and the one / of the repository. All three
+    // or none. NULL = none: nothing is offered from GitHub but the radio's file; files and the management server work all the same.
+    const char *release_repo, *release_tag, *release_asset;
 } segap_config_t;
 
-#define SEGAP_CONFIG_DEFAULT() { .product = "segap", .version = "0.1.0-1", .hotspot_name = NULL, .board = NULL, .flags = 0 }
+#define SEGAP_CONFIG_DEFAULT() { .product = "segap", .version = "0.1.0-1", .hotspot_name = NULL, .board = NULL, .flags = 0, \
+                                 .release_repo = NULL, .release_tag = NULL, .release_asset = NULL }
 
 // Starts everything and returns at once. The strings are copied. Call it once, from app_main.
-// ESP_ERR_INVALID_ARG: product or version doesn't have the form above, or the board is unknown.
+// ESP_ERR_INVALID_ARG: product or version doesn't have the form above, the board is unknown, or the release source is wrong or incomplete.
 // ESP_ERR_INVALID_STATE: already started. ESP_ERR_NO_MEM.
 esp_err_t segap_start(const segap_config_t *config);
 

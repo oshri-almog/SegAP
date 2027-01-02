@@ -22,3 +22,5 @@ int sg_split(char *line, char **words, int max);
 
 // "1.2.3-4": three numbers, a dash, a number, each with 1 to 3 digits.
 bool sg_version_ok(const char *s);
+// segap_config_t's release_repo, release_tag and release_asset: all three in the form that segap.h tells, or all three NULL.
+bool sg_release_ok(const char *repo, const char *tag, const char *asset);

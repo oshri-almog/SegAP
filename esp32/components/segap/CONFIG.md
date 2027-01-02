@@ -230,12 +230,12 @@ All texts of this section are **ESP**.
 | `espnow.mode` | `"off"` | `off`; `gateway`: sensors and switches around this device that speak ESP-NOW; `client`: this device sends its own values to another gateway. Not with a hotspot on 5 GHz: the radio has one band at a time. Firmware of the radio that is too old is no reason to refuse, the state says it | `ESP-NOW: mode must be off, gateway or client`, (D) `ESP-NOW: this device has no radio of its own`, with a network that is on, on `radio0`, at 5 GHz: `ESP-NOW needs 2.4 GHz: choose 2.4 GHz for the hotspot, or switch ESP-NOW off` |
 | `espnow.accept` | `"listed"` | gateway: `listed` = only devices of the list, and others while joining is open; `all` | `ESP-NOW: accept must be listed or all` |
 | `espnow.channel` | 0 | 1-13; counts only while the radio has neither a hotspot nor an uplink, whose channel it takes else. 0 = 1. 12 and 13 as for `channel` in section 2 | `ESP-NOW: channel must be 1-13, or 0 for automatic` |
-| `espnow.longRange` | false | true: also devices that send with Espressif's long range | |
+| `espnow.longRange` | false | true: also devices that send with Espressif's long range; those that don't work as before | |
 | `espnow.to` | `""` | client: the gateway's MAC; `""` = everybody | `ESP-NOW: '{x}' is not a MAC address` |
 | `espnow.format` | `"segap"` | client: `segap` (encrypted, with a key) or `json` | `ESP-NOW: format must be segap or json` |
 | `espnow.everyS` | 60 | client: 5-3600 | `ESP-NOW: the time between two messages must be 5-3600 seconds` |
 | `espnow.fields` | `[]` | client: what it sends, at most 16 of `online`, `uplink`, `uptimeS`, `memoryKB`, `clients`, `rssi`, `lat`, `lon`, `project.<name>` (1-23 of `A-Z a-z 0-9 _ -`); `[]` = `online`, `uplink`, `uptimeS`, `clients` | `ESP-NOW: '{x}' is not a value this device can send`, `ESP-NOW: at most 16 values` |
-| `update.auto` | `"off"` | where new firmware comes from by itself, once a day: `off`, `github`, `server`. `server` also needs the switch "Firmware from the management server" on the device's own page | `Updates: auto must be off, github or server` |
+| `update.auto` | `"off"` | where new firmware comes from by itself, once a day: `off`, `github`, `server`. `github`: the releases that the firmware names (`segap_config_t.release_repo`); one that names none gets only its radio's file this way. `server` also needs the switch "Firmware from the management server" on the device's own page | `Updates: auto must be off, github or server` |
 | `update.hour` | 4 | 0-23, the hour of the day for it | `Updates: hour must be 0-23` |
 | `update.test` | false | true: test versions, too | |
 

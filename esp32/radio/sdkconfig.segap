@@ -2,5 +2,10 @@
 # SegAP doesn't use Bluetooth: 25 KB of fixed memory and the controller's heap. And its frames' type is the lane's (segap_lane_cp.h)
 CONFIG_BT_ENABLED=n
 CONFIG_ESP_HOSTED_CP_BT=n
+# Wi-Fi's fast path runs from flash, which frees 21 KB. Measured on a C5 with hotspot, uplink and ESP-NOW at full load: never less than 29 KB
+# free instead of 10, and no slower (about 1.5 MB/s through hotspot and uplink on one channel, with and without)
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+CONFIG_ESP_WIFI_SLP_IRAM_OPT=n
 # The same source gives the same image, without the folders and the time of the build
 CONFIG_APP_REPRODUCIBLE_BUILD=y

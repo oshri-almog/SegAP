@@ -23,7 +23,7 @@ function settings() {
     f.own(NOW + "fields", el("fieldset", {}, el("legend", { textContent: "What it sends" }), ticks.map(([, i, text]) => el("label", { className: "check" }, i, text)), el("label", {}, "Values of the project (names with commas)", own)), () => [...ticks.filter(t => t[1].checked).map(t => t[0]), ...own.value.split(",").map(x => x.trim()).filter(Boolean).map(x => "project." + x)]));
   show();
   // The channel counts for both, and stands once
-  return form([mode, warn, gate, send, channel(), f.check(NOW + "longRange", "Long range", { hint: "Slower; the other side must use it too" })], "Save", () => save(x => f.store(x)));
+  return form([mode, warn, gate, send, channel(), f.check(NOW + "longRange", "Long range", { hint: "Also for devices that use Espressif's long range" })], "Save", () => save(x => f.store(x)));
 }
 // A key is shown before it is saved, and never again
 function keyForm(id, about, more = {}) {

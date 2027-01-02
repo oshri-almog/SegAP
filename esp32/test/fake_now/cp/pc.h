@@ -27,7 +27,7 @@ esp_err_t esp_event_handler_register(esp_event_base_t base, int32_t id, esp_even
 enum { WIFI_EVENT_STA_START = 2, WIFI_EVENT_STA_STOP, WIFI_EVENT_STA_CONNECTED };
 typedef enum { WIFI_IF_STA, WIFI_IF_AP } wifi_interface_t;
 typedef int wifi_second_chan_t;
-enum { WIFI_PHY_MODE_LR = 7, WIFI_PHY_RATE_LORA_250K = 0x29 };
+enum { WIFI_PHY_MODE_LR = 7, WIFI_PHY_MODE_11B = 1, WIFI_PHY_RATE_LORA_250K = 0x29, WIFI_PHY_RATE_1M_L = 0 };
 esp_err_t esp_wifi_get_channel(uint8_t *c, wifi_second_chan_t *second);
 esp_err_t esp_wifi_get_mac(wifi_interface_t i, uint8_t mac[6]);
 

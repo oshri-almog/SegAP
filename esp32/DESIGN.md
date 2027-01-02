@@ -245,7 +245,10 @@ firmware is good).
   online count. After 15 minutes without that it goes back, so a server that is away for 15 minutes undoes a good update too.
 - The server can hold a trial (`segapd.install` with `holdMin`): then only `segapd.confirm` ends it.
 - In any case a timer ends a trial by a restart 2 minutes after the later of 20 minutes and `holdMin`, when the task that should judge it hangs.
-- Releases on GitHub: tag `esp32-v<version>` with `SHA256SUMS` and `segap_<version>_<board>-rev1.bin` (chips before v3.0) or `-rev3.bin`.
+- Releases on GitHub: the firmware names their repository, the tags' beginning and the images' (`segap_config_t.release_repo`, `release_tag`, `release_asset`;
+  `apps/segap`: `oshri-almog/SegAP`, `esp32-v`, `segap`). A release is the tag `<release_tag><version>` with `SHA256SUMS` and
+  `<release_asset>_<version>_<board>-rev1.bin` (chips before v3.0) or `-rev3.bin`. Tags with anything but a version `1.2.3-4` behind the beginning are passed
+  over, and so are releases without an image for this board. Without these names nothing is offered from GitHub but the radio's file.
   `<board>` is the profile's id: the profile and the radio's pins are compiled in. From 0.2.1 on the image says so itself: 48 bytes at offset
   288, behind the application description, `SEGAP-BOARD:<id>-rev<n>` filled up with 0. A board refuses one for another board before it erases
   anything; images without these bytes are older and pass.
@@ -254,7 +257,7 @@ firmware is good).
   would stop the board if it isn't the one it was built for, so `segap_radio` enters a C5, C61 or ESP32 as that one (wrap of
   `process_priv_communication`). A chip that can't be a radio on SDIO is a dead radio with a text, no restart.
 - From 0.4 on the file for the radio has a build number of ours beside ESP-Hosted's version, and comes over the page, a release or the server like the
-  device's own. It is written head last and given to the radio with the next start; there is no trial. The version text stays ESP-Hosted's: 0.3 compares it.
+  device's own. From GitHub it is taken from the running version's own release, else from SegAP's releases, also in a project's firmware. It is written head last and given to the radio with the next start; there is no trial. The version text stays ESP-Hosted's: 0.3 compares it.
 - **By itself** (`esp32.update`): off, from GitHub, or from the management server, once a day. Never a version that came back, never during a trial or
   in safe mode. First the device's firmware, then the radio's.
 - **Who may bring firmware:** somebody at the device's page, and releases on GitHub with their `SHA256SUMS`. An image that only the management server vouches

@@ -75,11 +75,11 @@ typedef enum { SEGAP_FROM_FILE, SEGAP_FROM_GITHUB, SEGAP_FROM_SERVER } segap_fro
 esp_err_t segap_updates_start(void);
 
 // Looks now what GITHUB or SERVER has. Returns at once; "now" and the source's part of segap_updates_json() tell the rest. At most once in 10 s
-// for each source: ESP_ERR_INVALID_STATE. ESP_ERR_NOT_SUPPORTED: a server that can't. A project's own firmware finds only the radio's file. [any]
+// for each source: ESP_ERR_INVALID_STATE. ESP_ERR_NOT_SUPPORTED: a server that can't, or a firmware without releases (segap_config_t.release_repo). [any]
 esp_err_t segap_updates_check(segap_from_t from, segap_why_t *why);
 
 // Loads and starts it, then the device restarts. Returns at once. version: DEVICE only, "" = the newest that `test` allows; an older one than the
-// running one is allowed, it was asked for. by_server: the management server wants it, not somebody at the device; then SERVER needs
+// running one is allowed, it was asked for. From GITHUB a firmware without releases gets only the RADIO's file, from SegAP's: else ESP_ERR_NOT_SUPPORTED. by_server: the management server wants it, not somebody at the device; then SERVER needs
 // segap_updates_server_allowed(): ESP_ERR_NOT_ALLOWED. ESP_ERR_INVALID_STATE: a firmware is on trial, or something is under way. [any]
 typedef struct { segap_from_t from; segap_fw_t what; char version[21]; bool by_server; } segap_updates_pick_t;
 esp_err_t segap_updates_install(const segap_updates_pick_t *p, segap_why_t *why);

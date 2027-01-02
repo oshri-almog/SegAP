@@ -191,7 +191,9 @@ GET `radio`: `radio` of GET `status` (`state`, `chip`, `version`, `fw`, ...) and
 
 - `radio` is null without one. `now.state`: `NONE`, `CHECKING`, `LOADING`, `READY` (it restarts), `FAILED` with `message`; an upload shows here with `source` `file`. Times in ms since 1970, or null.
 - `auto` comes from `esp32.update`. `zone`: which clock `hour` means: the `server`'s zone, the `position`'s, or `utc`. `blocked`: why nothing comes by itself, for the user.
-- `github.possible` false: a project's own firmware, GitHub has only the file for its radio. `givenUp`: tried and came back; never again by itself.
+- `github` are the releases that the firmware names (`segap_config_t.release_repo`). `possible` false: it names none; then `updates/check` is refused, and from `github` only
+  `what` `radio` can be installed. That file comes from the running version's own release, else from SegAP's releases, for every firmware. `newer` is never a release without an image
+  for this board. `givenUp`: tried and came back; never again by itself.
 - `server.allowed`: the switch of `updates/server`, or the one of `remote`. Installing at this page doesn't need it.
 
 ## The network map
