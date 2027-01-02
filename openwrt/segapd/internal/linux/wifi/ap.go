@@ -86,6 +86,8 @@ type ap struct {
 	try      trial
 	trying   atomic.Bool // it is on trial
 	marks    []mark      // what hostapd said since the last tick, for the trial
+	parted   parting     // the last goodbye with a reason (lost.go)
+	knew     regulars    // who was connected in the starts that went badly (shut.go)
 	duds     int         // starts in a row that went badly
 	dudAt    time.Time   // the last of them
 	un       *usbInterface
@@ -406,7 +408,7 @@ func (m *Manager) connect(a *ap) (*ctrl, error) {
 	}
 	// Answers aren't commands: when they are slow, a command in between is the sign of life for the watchdog.
 	c.slow = func() { _, _ = m.Sys.Query("systemctl", "is-active", a.unit()) }
-	if err := c.do("ATTACH", m.Limits.Command); err != nil {
+	if err := m.attach(a, c); err != nil {
 		c.close()
 		return nil, err
 	}
@@ -441,7 +443,7 @@ func (m *Manager) event(a *ap, text string) {
 	now := m.now()
 	switch name {
 	case "AP-STA-CONNECTED":
-		a.set(func() { a.ears.joined(now); a.noted(mac, now, true) })
+		a.set(func() { a.ears.joined(now); a.noted(mac, now, markJoined) })
 		if a.trying.Load() {
 			a.lookNow.Store(true)
 		}
@@ -451,11 +453,13 @@ func (m *Manager) event(a *ap, text string) {
 		a.set(func() { a.ears.joined(now) })
 		m.joinedSoon(a, mac, now)
 	case "AP-STA-POSSIBLE-PSK-MISMATCH":
-		a.set(func() { a.ears.joined(now) })
+		a.set(func() { a.ears.joined(now); a.noted(mac, now, markWrong) })
+	case "deauthentication:", "disassociation:", "disassocation:": // (the last one is hostapd's spelling)
+		a.goodbye(rest, now)
 	case "AP-STA-POLL-OK":
 		a.set(func() { a.ears.pollWorks = true; a.ears.joined(now) })
 	case "AP-STA-DISCONNECTED":
-		a.set(func() { a.ears.left(mac, now); a.noted(mac, now, false) })
+		a.set(func() { a.ears.left(mac, now); a.noted(mac, now, markLeft) })
 	case "CTRL-EVENT-TERMINATING", "AP-DISABLED", "INTERFACE-DISABLED":
 		a.lookNow.Store(true)
 	}

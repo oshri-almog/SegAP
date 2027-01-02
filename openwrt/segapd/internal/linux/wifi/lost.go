@@ -3,7 +3,11 @@ package wifi
 import (
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
+
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 )
 
 // A start can also go half well: a device joins and gets data, a second or two later the access point can't be heard any more, the
@@ -13,7 +17,10 @@ import (
 // What tells it is how the visits end. A device of its own free will answers until it says goodbye, and one that switches its radio off
 // stays away for a while. So a visit counts as lost when it was a short one and
 //
-//   - the device had left SegAP's last question without an answer, said goodbye, and came back within seconds, or
+//   - the device said in its goodbye that it doesn't hear the access point any more (reason 4: its kernel has missed the beacons), and came
+//     back within half a minute. So it is with the real RTL8192CU: data gets through until the end, and each question is answered
+//     (PI-DESIGN.md 17.10). Somebody who leaves gives another reason. This counts only with a driver known to start badly;
+//   - it had left SegAP's last question without an answer, said goodbye, and came back within seconds, or
 //   - hostapd didn't notice its leaving, and it joins again although it was heard only seconds before.
 //
 // Several lost visits of one device within a short time are a bad start, with a driver known for it. With any other they are more likely
@@ -23,31 +30,86 @@ import (
 // while another device stays connected, or has just answered, the access point holds its devices: then nothing is said or done. (An answer
 // says so only of a device whose last visit ended well: in a half-bad start every device answers at first.)
 //
-// What can't be told apart: a device that switches its radio off without a goodbye for less than Limits.TryLost, again and again.
+// What can't be told apart: a device that switches its radio off without a goodbye for less than Limits.TryLost, again and again; and with a
+// driver known for it one that hears the access point badly by its own fault, although it is heard well itself.
 
-// mark is hostapd's event of a device that joined or left.
+// mark is hostapd's event of a device.
 type mark struct {
+	mac  string
+	at   time.Time
+	what markKind
+}
+
+type markKind int
+
+const (
+	markJoined markKind = iota
+	markLeft
+	markMissed // it left, and said that it doesn't hear the access point any more
+	markWrong  // its password is another one (shut.go)
+)
+
+// beaconsMissed is the reason in the goodbye of a device that gave up the access point because it heard nothing of it any more.
+const beaconsMissed = 4
+
+// parting is the last goodbye that hostapd told the reason of, just before it said that the device is gone.
+type parting struct {
 	mac    string
 	at     time.Time
-	joined bool
+	reason int
+}
+
+// attach asks hostapd for its events. With an adapter that is known to start badly also for the reasons of goodbyes, which are among what
+// it says for the search for faults; each ATTACH sets that back.
+func (m *Manager) attach(a *ap, c *ctrl) error {
+	if err := c.do("ATTACH", m.Limits.Command); err != nil {
+		return err
+	}
+	if u, usb := m.usbOf(a.phy); usb && platform.StartsBadly(u.Driver) {
+		_ = c.do("LEVEL 2", m.Limits.Command)
+	}
+	return nil
+}
+
+// goodbye notes the reason in "STA=<MAC> reason_code=<number>".
+func (a *ap) goodbye(text string, at time.Time) {
+	var p parting
+	for _, f := range strings.Fields(text) {
+		switch k, v, _ := strings.Cut(f, "="); k {
+		case "STA":
+			p.mac = strings.ToLower(v)
+		case "reason_code":
+			p.reason, _ = strconv.Atoi(v)
+		}
+	}
+	p.at = at
+	a.set(func() { a.parted = p })
 }
 
 const marksMax = 1000 // between two ticks
 
 // noted keeps such an event for the trial. a.mu is held.
-func (a *ap) noted(mac string, at time.Time, joined bool) {
+func (a *ap) noted(mac string, at time.Time, what markKind) {
+	if p := a.parted; what == markLeft && p.mac == mac && p.reason == beaconsMissed && at.Sub(p.at) <= sameVisit {
+		what = markMissed
+	}
 	if a.trying.Load() && len(a.marks) < marksMax {
-		a.marks = append(a.marks, mark{mac, at, joined})
+		a.marks = append(a.marks, mark{mac, at, what})
 	}
 }
 
 // visits takes the events since the last tick, after the frames since then.
 func (t *trial) visits(l *Limits, marks []mark) {
 	for _, e := range marks {
-		if w := t.witness(e.mac); e.joined {
+		if e.what == markWrong {
+			t.wrong(e.mac)
+			continue
+		}
+		if w := t.witness(e.mac); e.what == markJoined {
 			w.begins(l, e.at, true)
 		} else if w.came.Before(e.at) {
 			w.went, w.dumb, w.asked = e.at, w.asked > 0 && e.at.Sub(w.firstAsk) >= l.TryReply, 0
+			w.missed = t.weak && e.what == markMissed
 		}
 	}
 }
@@ -78,7 +140,7 @@ func (w *witness) begins(l *Limits, at time.Time, exact bool) {
 		}
 		lost := at.Sub(last) <= l.TryLost
 		if at.Sub(w.went) >= l.TryAnew && w.went.After(w.came) { // (Else hostapd noticed only now that it was gone.)
-			end, lost, bye = w.went, w.dumb && at.Sub(w.went) <= l.TryBack, !w.dumb
+			end, lost, bye = w.went, w.dumb && at.Sub(w.went) <= l.TryBack || w.missed && at.Sub(w.went) <= l.TryAway, !w.dumb && !w.missed
 		}
 		w.torn = !bye && end.Sub(w.came) < l.TryWell
 		if end.Sub(w.came) >= l.TryWell {
@@ -88,7 +150,7 @@ func (w *witness) begins(l *Limits, at time.Time, exact bool) {
 		}
 		w.again = at
 	}
-	w.came, w.exact, w.went, w.dumb, w.asked = at, exact, time.Time{}, false, 0
+	w.came, w.exact, w.went, w.dumb, w.missed, w.asked = at, exact, time.Time{}, false, false, 0
 }
 
 // loser is the device that loses the access point again and again, and how often it did lately ("": none). roamed: this one has changed

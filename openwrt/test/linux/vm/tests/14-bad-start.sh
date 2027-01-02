@@ -1,13 +1,14 @@
 #!/bin/bash
 # An access point that is up but moves no data (PI-DESIGN 6.1): SegAP notices by its devices and starts it again, and only then.
 # The fault is made at the device: its own firewall drops everything but the handshake, so the frames go over the air.
-# limit: 1080
+# limit: 1700
 . /lab/guest/lib.sh
 
 until_ 20 online || fail "the Pi has no connection"
 C=$(config '{}' "$(network 1 first-password)" "$(network 2 second-password)")
 ap() { systemctl show -P MainPID segap-hostapd@2g.service; } # another one, once the access point was started again
 again() { [ "$(ap)" != 0 ] && [ "$(ap)" != "$was" ]; }
+stopped() { [ "$(ap)" != "$was" ]; }
 watching() { ss -0 -p | grep -q segapd; }
 # deaf <device> <in|out|both>: nothing gets through that way. well <device>: everything does.
 deaf() {
@@ -30,32 +31,61 @@ faulty() {
 	modprobe usbcore # this machine has no USB, so nothing has loaded it
 	mount --bind $d /sys/bus/usb/devices
 }
-# half_bad <device> <bye|lost>: 2 s after each joining it hears nothing more, leaves and joins again, until half_well.
-#   bye: nothing gets through for 1.5 s, then it says goodbye. lost: its radio hears no beacon any more and isn't heard either, so its
-#   kernel gives up the access point (reason 4), and hostapd doesn't know.
+# half_bad <device> <reason|lost>: 2 s after each joining it leaves and joins again, until half_well.
+#   a number: as with the real RTL8192CU (PI-DESIGN 17.10). Data gets through and is answered until the device itself says goodbye with that
+#     reason, 4: it hears no beacons any more, 3: it wants to leave. Then it is away for 3.5 to 33 s. (The reason comes from frames.py;
+#     "iw dev wlan0 disconnect" is refused while wpa_supplicant owns the connection, and wpa_supplicant's own says 3.)
+#   lost: its radio hears no beacon any more and isn't heard either, so its kernel gives up the access point, and hostapd doesn't know.
 half_bad() {
-	local d=$1 g
+	local d=$1 g n=0 mac gaps=(2 8 2 15 2 8 2 31 2 2 21 2)
 	g=/sys/kernel/debug/ieee80211/$(in_ "$d" iw dev | sed -n 's/^phy#/phy/p' | head -n 1)/hwsim/group # radios hear each other within a group
 	[ -w "$g" ] || { fail "$g isn't there"; return; }
+	mac=$(mac_of "$d"); monitor "$d"
 	while :; do
 		until connected "$d"; do sleep 0.1; done
-		echo joined
-		sleep 2
-		if [ "$2" = bye ]; then
-			deaf "$d" both; sleep 1.5
-			# (Not "iw dev wlan0 disconnect": the kernel refuses that while wpa_supplicant owns the connection.)
-			wpa "$d" disconnect > /dev/null; until_ 2 eval '! connected "$d"' || echo stayed; well "$d"
-		else
+		echo "joined $(date +%s.%N)"
+		if [ "$2" = lost ]; then
+			sleep 2
 			echo 2 > "$g"
 			while connected "$d"; do sleep 0.1; done
 			echo 1 > "$g"
+			sleep 0.3
+			continue
 		fi
-		sleep 0.3
-		[ "$2" != bye ] || wpa "$d" reconnect > /dev/null
+		sleep 1
+		in_ "$d" ping -c 1 -W 1 10.99.1.1 > /dev/null && echo data
+		sleep 0.9
+		in_ "$d" python3 -I /lab/guest/frames.py mon0 "$mac" "$AP_MAC" goodbye "$2"
+		sleep 0.1
+		echo 2 > "$g" # (so that wpa_supplicant's goodbye isn't heard as well)
+		wpa "$d" disconnect > /dev/null; until_ 2 eval '! connected "$d"' || echo stayed
+		echo 1 > "$g"
+		sleep "${gaps[n++ % ${#gaps[@]}]}" # and a second or two until it has found the network again
+		wpa "$d" reconnect > /dev/null
 	done > $T/half 2>&1 &
 	half=$! group=$g
 }
-half_well() { kill "$half"; wait "$half" 2> /dev/null; echo 1 > "$group"; in_ "$1" nft delete table netdev bad 2> /dev/null; [ "$2" != bye ] || wpa "$1" reconnect > /dev/null; note "$1 had joined $(grep -c joined $T/half) times"; is "and it left each time" "$(grep -c stayed $T/half)" 0; }
+half_well() { # <device> <as before>. After a reason the device stays away until "wpa <device> reconnect".
+	kill "$half"; wait "$half" 2> /dev/null; echo 1 > "$group"
+	[ "$2" = lost ] || wpa "$1" disconnect > /dev/null
+	note "$1 had joined $(grep -c joined $T/half) times, $(awk '/joined/ { if (t) printf "%.1f ", $2 - t; t = $2 }' $T/half)s from one to the next"
+	is "and it left each time" "$(grep -c stayed $T/half)" 0
+	[ "$2" = lost ] || yes_ "with data each time" [ "$(grep -c data $T/half)" -ge "$(($(grep -c joined $T/half) - 1))" ]
+}
+mac_of() { in_ "$1" ip -j link show dev wlan0 | jq -r '.[0].address'; }
+monitor() { in_ "$1" ip link show dev mon0 > /dev/null 2>&1 || { in_ "$1" iw dev wlan0 interface add mon0 type monitor; in_ "$1" ip link set dev mon0 up; }; }
+# begins <device>: it joins every 11 s and is silent in the password exchange, until it is killed.
+begins() {
+	local d=$1 mac; mac=$(mac_of "$d"); monitor "$d"
+	while sleep 1; do
+		ap_up 2g || continue
+		in_ "$d" iw dev mon0 set freq "$(iw dev segap-2g info | sed -n 's/.*channel [0-9]* (\([0-9]*\) MHz.*/\1/p')"
+		in_ "$d" python3 -I /lab/guest/frames.py mon0 "$mac" "$AP_MAC" begin "$SSID" && echo "begun $(date +%s)"
+		sleep 1
+		hostapd_cli -p /run/segap/hostapd -i segap-2g sta "$mac" | grep -E '^(flags|hostapdWPAPTKState|signal)=' | tr '\n' ' '
+		sleep 10
+	done > $T/begins 2>&1
+}
 # asking <device>: it asks for an address until it has one.
 asking() { until_ 120 dhcp "$1" & }
 
@@ -103,18 +133,51 @@ note "after $(($(date +%s) - at)) s"
 well c1
 yes_ "the device goes on" until_ 40 sh -c 'ip netns exec c1 ping -c 1 -W 1 10.99.1.1'
 
-echo "== half bad: a device gets data, loses the access point 2 s later and joins again, over and over"
+echo "== half bad, as with the real adapter: data for 2 s, then the device says that it hears nothing any more, and comes back later"
 leave c1
 yes_ "a good start" anew; was=$(ap)
+AP_MAC=$(cat /sys/class/net/segap-2g/address)
 yes_ "c1 joins" join c1 first-password
-half_bad c1 bye
+half_bad c1 4
 at=$(date +%s)
-yes_ "SegAP starts it again" until_ 150 again
+yes_ "SegAP starts it again" until_ 180 stopped
+wpa c1 disconnect > /dev/null # before the new one is there
 note "after $(($(date +%s) - at)) s"
-half_well c1 bye
-yes_ "the device goes on" until_ 40 sh -c 'ip netns exec c1 ping -c 1 -W 1 10.99.1.1'
+half_well c1 4
 note "$(journalctl -u segap --no-pager -o cat | grep 'started badly' | tail -n 1)"
 yes_ "the log says why" sh -c 'journalctl -u segap --no-pager -o cat | grep -q "lost it again within seconds"'
+
+echo "== after that start nobody gets in any more: the password exchange doesn't come to its end"
+yes_ "the access point is back" until_ 20 ap_up 2g
+no_ "c1 isn't in it" connected c1
+was=$(ap)
+begins c1 &
+begun=$!
+at=$(date +%s)
+yes_ "SegAP starts it again" until_ 120 again
+note "after $(($(date +%s) - at)) s: $(tr '\n' ' ' < $T/begins)"
+kill $begun; wait $begun 2> /dev/null
+note "$(journalctl -u segap --no-pager -o cat | grep 'started badly' | tail -n 1)"
+yes_ "the log says why" sh -c "journalctl -u segap --no-pager -o cat | grep -q \"couldn't connect any more\""
+in_ c1 iw dev mon0 del
+wpa c1 reconnect > /dev/null
+yes_ "the device gets in" until_ 40 sh -c 'ip netns exec c1 ping -c 1 -W 1 10.99.1.1'
+was=$(ap)
+yes_ "and nothing is said about it any more" until_ 60 sh -c '! segapd ctl status | grep -q "started badly"'
+
+echo "== a device that leaves and comes back as often, because it wants to"
+leave c1
+yes_ "a good start" anew; was=$(ap)
+AP_MAC=$(cat /sys/class/net/segap-2g/address)
+yes_ "c1 joins" join c1 first-password
+half_bad c1 3
+sleep 130
+is "the access point is left alone" "$(ap)" "$was"
+is "and nothing is said" "$(state '.warnings | map(select(contains("badly") or contains("again and again"))) | length')" 0
+half_well c1 3
+wpa c1 reconnect > /dev/null
+yes_ "the device stays now" until_ 40 sh -c 'ip netns exec c1 ping -c 1 -W 1 10.99.1.1'
+in_ c1 iw dev mon0 del
 faulty off
 
 echo "== the same with another adapter, and hostapd doesn't notice that the device is gone"
@@ -162,7 +225,7 @@ note "$(state '.warnings | join(" | ")')"
 was=$(ap)
 sleep 45
 is "then it waits" "$(ap)" "$was"
-is "it was started three times for that, and three times before" "$(journalctl -u segap --no-pager -o cat | grep -c 'had started badly')" 6
+is "it was started three times for that, and four times before" "$(journalctl -u segap --no-pager -o cat | grep -c 'had started badly')" 7
 well c2
 yes_ "it works by itself: the device gets an address" until_ 60 sh -c 'ip netns exec c2 ping -c 1 -W 1 10.99.2.1'
 yes_ "and the warning goes" until_ 60 sh -c '! segapd ctl status | grep -q "no data"'

@@ -79,6 +79,7 @@ type witness struct {
 	exact             bool        // it is from an event
 	went              time.Time   // the end of that visit, if hostapd noticed it
 	dumb              bool        // SegAP's last question before that had no answer
+	missed            bool        // its goodbye said that it didn't hear the access point any more
 	again             time.Time   // it joined then, and not for the first time
 	sign              time.Time   // the last time something is known to have come from it
 	before            time.Time   // the same, without what came since the last tick
@@ -93,6 +94,7 @@ type witness struct {
 
 type trial struct {
 	on    bool
+	weak  bool // the adapter's driver is known to start badly
 	begun time.Time
 	tap   tap
 	sides map[string]side
@@ -102,6 +104,8 @@ type trial struct {
 	bad   string // openTap's last error
 	told  string // the device that the status says something about, and what (lost.go)
 	note  string
+	doors map[string]*door // who waits for the end of the password exchange (shut.go)
+	shut  time.Time        // it was looked at
 }
 
 // tryNew puts an access point that has just come up on trial.
@@ -130,6 +134,8 @@ func (m *Manager) tryStep(a *ap, now time.Time) bool {
 	if !t.on {
 		return false
 	}
+	u, usb := m.usbOf(a.phy)
+	t.weak = usb && platform.StartsBadly(u.Driver)
 	if t.tap == nil {
 		var err error
 		if t.tap, t.sides, err = m.tap(a.ports); err != nil {
@@ -162,7 +168,7 @@ func (m *Manager) tryStep(a *ap, now time.Time) bool {
 	if t.proven(&m.Limits, now) {
 		if a.duds > 0 {
 			m.Logf("%s: its devices get their data now", a.ifname)
-			a.duds, a.dudAt = 0, time.Time{}
+			a.duds, a.dudAt, a.knew = 0, time.Time{}, regulars{}
 			a.set(func() { a.note = "" })
 			m.save(a)
 		}
@@ -170,13 +176,15 @@ func (m *Manager) tryStep(a *ap, now time.Time) bool {
 		return false
 	}
 	t.ask(&m.Limits, now)
-	u, usb := m.usbOf(a.phy)
-	weak := usb && platform.StartsBadly(u.Driver)
-	why := t.verdict(&m.Limits, now, weak)
+	how, why := noData, t.verdict(&m.Limits, now, t.weak)
 	mac, times := t.loser(&m.Limits, now, func(mac string) bool { return m.roamed(mac, now.Add(-m.Limits.TryLostIn)) })
-	lost := why == "" && weak && mac != ""
-	if lost {
-		why = fmt.Sprintf("%s lost it %d times, each time seconds after it had joined, and came back at once", mac, times)
+	if why == "" && t.weak && mac != "" {
+		how, why = losesIt, fmt.Sprintf("%s lost it %d times, each time seconds after it had joined, and came back soon", mac, times)
+	}
+	if why == "" {
+		if why = m.shutOut(a, now); why != "" {
+			how = getsNotIn
+		}
 	}
 	if why == "" && t.said && !now.Before(a.dudAt.Add(m.dudPause(a.duds))) {
 		t.said = false // the devices left
@@ -191,20 +199,24 @@ func (m *Manager) tryStep(a *ap, now time.Time) bool {
 		}
 		return false
 	}
-	return m.tryAgain(a, now, why, lost, u, usb)
+	return m.tryAgain(a, now, why, how, u, usb)
 }
 
-// tryAgain starts an access point again that started badly, if it doesn't have to wait. lost: its devices get data, but lose it again
-// (lost.go).
-func (m *Manager) tryAgain(a *ap, now time.Time, why string, lost bool, u usbInterface, usb bool) bool {
-	present, past := "but get no data", "but got no data"
-	if lost {
-		present, past = "but lose it again within seconds", "but lost it again within seconds"
-	}
+// badly is how a start went badly, as the status says it: while that goes on (%s is the band), and afterwards.
+type badly struct{ present, past string }
+
+var (
+	noData    = badly{"Devices connect to SegAP's %sWi-Fi, but get no data", "devices connected, but got no data"}
+	losesIt   = badly{"Devices connect to SegAP's %sWi-Fi, but lose it again within seconds", "devices connected, but lost it again within seconds"}        // lost.go
+	getsNotIn = badly{"Devices that were connected to SegAP's %sWi-Fi can't connect any more", "devices that had been connected couldn't connect any more"} // shut.go
+)
+
+// tryAgain starts an access point again that started badly, if it doesn't have to wait.
+func (m *Manager) tryAgain(a *ap, now time.Time, why string, bad badly, u usbInterface, usb bool) bool {
 	if next := a.dudAt.Add(m.dudPause(a.duds)); a.duds > 0 && now.Before(next) {
 		if !a.try.said {
 			a.try.said = true
-			note := fmt.Sprintf("Devices connect to SegAP's %sWi-Fi, %s. Starting it again (%d times) didn't help. SegAP tries it again at %s", band(a), present, a.duds, next.Format("15:04"))
+			note := fmt.Sprintf(bad.present+". Starting it again (%d times) didn't help. SegAP tries it again at %s", band(a), a.duds, next.Format("15:04"))
 			if usb {
 				note += ". Another USB Wi-Fi adapter may be better"
 			}
@@ -214,6 +226,7 @@ func (m *Manager) tryAgain(a *ap, now time.Time, why string, lost bool, u usbInt
 		return false
 	}
 	a.duds, a.dudAt = a.duds+1, now
+	a.regular()
 	a.restarts = append(a.restarts, now) // the cure of a deaf radio waits after these, too
 	// The driver is loaded again with every third one: it isn't known to help a bad start, but some faults of a radio end
 	// only then.
@@ -222,7 +235,7 @@ func (m *Manager) tryAgain(a *ap, now time.Time, why string, lost bool, u usbInt
 	if driver {
 		how = "its adapter's driver was loaded again"
 	}
-	note := fmt.Sprintf("SegAP's %sWi-Fi had started badly: devices connected, %s. At %s %s", band(a), past, now.Format("15:04"), how)
+	note := fmt.Sprintf("SegAP's %sWi-Fi had started badly: %s. At %s %s", band(a), bad.past, now.Format("15:04"), how)
 	a.set(func() { a.note = note })
 	m.Logf("%s: %s (%s)", a.ifname, note, why)
 	m.save(a)

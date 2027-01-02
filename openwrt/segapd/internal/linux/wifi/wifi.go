@@ -120,7 +120,7 @@ func (m *Manager) Start(r render.OsRadio) error {
 	a.set(func() { a.r, a.gap, a.keep, a.rec, a.useless, a.note = r, 0, false, recovery{}, false, "" })
 	a.enter(phOff, "it is starting", m.now())
 	m.loadState(a)
-	a.duds, a.dudAt = 0, time.Time{} // somebody asked for this start
+	a.duds, a.dudAt, a.knew = 0, time.Time{}, regulars{} // somebody asked for this start
 	err := m.bindBack(a)
 	if err == nil {
 		err = m.begin(a, false)

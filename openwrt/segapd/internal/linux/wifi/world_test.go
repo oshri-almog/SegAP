@@ -551,7 +551,8 @@ type fakeSta struct {
 	joined    time.Time
 	away      bool // out of reach, or asleep and not answering
 	extra     string
-	listFails int // STA-NEXT after it fails so often
+	listFails int  // STA-NEXT after it fails so often
+	waits     bool // for the end of the password exchange
 	rx        int64
 	signal    int // -52, if 0
 }
@@ -567,10 +568,11 @@ type fakeHostapd struct {
 	denied  []string // the blocked devices it knows
 	refuses string   // a command that fails
 	attach  []*net.UnixAddr
-	noise   int           // events before each answer
-	delay   time.Duration // before each answer
-	silent  bool          // it hangs
-	seen    time.Duration // age of the newest tracked device; <0: none
+	debug   map[string]bool // who of them asked for more than the events
+	noise   int             // events before each answer
+	delay   time.Duration   // before each answer
+	silent  bool            // it hangs
+	seen    time.Duration   // age of the newest tracked device; <0: none
 	dead    bool
 	cmds    []string
 	claims  bool // its driver calls everything acknowledged that it sent
@@ -647,6 +649,9 @@ func (h *fakeHostapd) serve() {
 func (h *fakeHostapd) event(text string) {
 	h.mu.Lock()
 	to := slices.Clone(h.attach)
+	if strings.HasPrefix(text, "<2>") {
+		to = slices.DeleteFunc(to, func(a *net.UnixAddr) bool { return !h.debug[a.Name] })
+	}
 	h.mu.Unlock()
 	for _, a := range to {
 		_ = h.conn.SetWriteDeadline(time.Now().Add(time.Second))
@@ -667,6 +672,9 @@ func (h *fakeHostapd) describe(i int, now time.Time) string {
 	flags := "[AUTH][ASSOC][AUTHORIZED][WMM]"
 	if !s.auth {
 		flags = "[WMM]"
+	}
+	if s.waits {
+		flags = "[AUTH][ASSOC][WMM]"
 	}
 	inactive, signal := now.Sub(s.heard), s.signal
 	if h.claims {
@@ -711,6 +719,15 @@ func (h *fakeHostapd) answer(cmd string, from *net.UnixAddr, now time.Time) stri
 		h.denied = nil
 	case "ATTACH":
 		h.attach = append(h.attach, from)
+		delete(h.debug, from.Name) // as hostapd: each begins with the events alone
+	case "LEVEL":
+		if !slices.ContainsFunc(h.attach, func(a *net.UnixAddr) bool { return a.Name == from.Name }) {
+			return "FAIL\n"
+		}
+		if h.debug == nil {
+			h.debug = map[string]bool{}
+		}
+		h.debug[from.Name] = arg == "2"
 	case "DETACH":
 		i := slices.IndexFunc(h.attach, func(a *net.UnixAddr) bool { return a.Name == from.Name })
 		if i < 0 {
@@ -784,12 +801,16 @@ func (h *fakeHostapd) join(mac string, vlan int, pw string) *fakeSta {
 	return s
 }
 
-func (h *fakeHostapd) leave(mac string) {
+// leave: the device says goodbye, with the reason of somebody who wants to leave.
+func (h *fakeHostapd) leave(mac string) { h.leaveFor(mac, 3) }
+
+func (h *fakeHostapd) leaveFor(mac string, reason int) {
 	h.mu.Lock()
 	if i := h.index(mac); i >= 0 {
 		h.stas = slices.Delete(h.stas, i, i+1)
 	}
 	h.mu.Unlock()
+	h.event("<2>deauthentication: STA=" + mac + " reason_code=" + strconv.Itoa(reason))
 	h.event("<3>AP-STA-DISCONNECTED " + mac)
 }
 

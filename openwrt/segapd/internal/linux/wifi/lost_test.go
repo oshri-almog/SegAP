@@ -30,12 +30,18 @@ func (x *air) comesAndGoes(d *airDev) {
 		}
 		return
 	}
-	age := int(x.w.now().Sub(d.joined).Seconds())
-	if d.leaves > 0 && age >= d.leaves && !d.left {
-		d.left = true
-		x.told(!d.loner, func() { x.h.leave(d.mac) })
+	age, leaves, every := int(x.w.now().Sub(d.joined).Seconds()), d.leaves, d.every
+	if len(d.stays) > 0 {
+		leaves = d.stays[d.visits%len(d.stays)]
 	}
-	if d.every > 0 && age >= d.every {
+	if len(d.gaps) > 0 {
+		every = leaves + d.gaps[d.visits%len(d.gaps)]
+	}
+	if leaves > 0 && age >= leaves && !d.left {
+		d.left = true
+		x.told(!d.loner, func() { x.h.leaveFor(d.mac, pick(d.reason > 0, d.reason, 3)) })
+	}
+	if every > 0 && age >= every {
 		if !d.left { // hostapd doesn't know
 			x.h.with(func() { x.h.stas = slices.DeleteFunc(x.h.stas, func(s *fakeSta) bool { return s.mac == d.mac }) })
 		}
@@ -53,26 +59,35 @@ func halfBad(goodbye bool) *airDev {
 	return d
 }
 
+// real is a device in a half-bad start of a real RTL8192CU (PI-DESIGN.md 17.10): data gets through and every question is answered, until the
+// device says after 2 seconds that it hears nothing of the access point any more. It is back after 3.5 to 33 seconds: 20 to 24 times in 240.
+func real() *airDev {
+	return &airDev{mac: devA, vlan: 1, renews: true, awake: 1000, leaves: 2, reason: beaconsMissed, gaps: []int{4, 10, 4, 17, 4, 10, 4, 33, 4, 4, 23, 4}}
+}
+
 const loses = "loses SegAP's 5 GHz Wi-Fi again and again"
 
 func TestAHalfBadStart(t *testing.T) {
-	for _, goodbye := range []bool{true, false} {
+	for _, goodbye := range []string{"real", "true", "false"} {
 		x := newAir(t).weak()
-		d := halfBad(goodbye)
+		d := halfBad(goodbye == "true")
+		if goodbye == "real" {
+			d = real()
+		}
 		d.bad = func(n int) bool { return n == 1 }
 		x.start(d)
 		x.run(30)
 		if x.w.starts() != 1 || x.note() != "" {
-			t.Fatalf("goodbye %v: too early: %d starts, note %q", goodbye, x.w.starts(), x.note())
+			t.Fatalf("goodbye %s: too early: %d starts, note %q", goodbye, x.w.starts(), x.note())
 		}
 		n := 30
 		for ; x.w.starts() == 1 && n < 300; n++ {
 			x.run(1)
 		}
-		if n > 75 {
-			t.Fatalf("goodbye %v: started again after %d seconds", goodbye, n)
+		if n > pick(goodbye == "real", 100, 75) {
+			t.Fatalf("goodbye %s: started again after %d seconds", goodbye, n)
 		}
-		t.Logf("goodbye %v: started again after %d seconds", goodbye, n)
+		t.Logf("goodbye %s: started again after %d seconds", goodbye, n)
 		if x.w.unbinds() != 0 || !strings.Contains(x.note(), "had started badly: devices connected, but lost it again within seconds") {
 			t.Errorf("%d unbinds, note %q", x.w.unbinds(), x.note())
 		}
@@ -81,8 +96,97 @@ func TestAHalfBadStart(t *testing.T) {
 		}
 		x.run(60)
 		if x.w.starts() != 2 || x.note() != "" || x.open != 0 {
-			t.Errorf("goodbye %v: %d starts, note %q, %d open", goodbye, x.w.starts(), x.note(), x.open)
+			t.Errorf("goodbye %s: %d starts, note %q, %d open", goodbye, x.w.starts(), x.note(), x.open)
 		}
+	}
+}
+
+// The real one's returns in any order, and from any moment on: it is always noticed in time.
+func TestTheRealHalfBadStart(t *testing.T) {
+	all := real().gaps
+	worst := 0
+	for first := range all {
+		x := newAir(t).weak()
+		d := real()
+		d.gaps = append(slices.Clone(all[first:]), all[:first]...)
+		x.start(d)
+		n := 0
+		for ; x.w.starts() == 1 && n < 240; n++ {
+			x.run(1)
+		}
+		if n == 240 {
+			t.Errorf("%v: not noticed", d.gaps)
+		}
+		worst = max(worst, n)
+	}
+	t.Logf("noticed after %d seconds at most", worst)
+}
+
+// The same visits, but one thing is otherwise: then it says nothing. With that taken away again it is a bad start, which is noticed.
+func TestVisitsLikeTheRealOnes(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(x *air, d *airDev)
+	}{
+		{"somebody switches the phone's Wi-Fi off and on", func(_ *air, d *airDev) { d.reason = 3 }},
+		{"it goes to another network and comes back", func(_ *air, d *airDev) { d.reason = 8 }},
+		{"at the edge of reach", func(_ *air, d *airDev) { d.signal = -78 }},
+		{"at the edge, sometimes better", func(x *air, d *airDev) {
+			x.joins = func(d *airDev) { d.signal = pick(d.visits%3 == 0, -78, -66) }
+		}},
+		{"it stays longer", func(_ *air, d *airDev) { d.leaves = 22 }},
+		{"each third time it stays longer", func(_ *air, d *airDev) { d.stays = []int{2, 2, 19}; d.gaps = []int{20} }},
+		{"it is away for longer", func(_ *air, d *airDev) { d.gaps = []int{45} }},
+		{"once a minute", func(_ *air, d *airDev) { d.gaps = []int{58, 30} }},
+		{"beside one that stays", func(x *air, _ *airDev) { x.devs = append(x.devs, &airDev{mac: devB, vlan: 2, renews: true}) }},
+		{"beside one that stays, but can't be asked", func(x *air, _ *airDev) { x.devs = append(x.devs, &airDev{mac: devB, vlan: 2, ip: "10.99.2.7"}) }},
+		{"the wrong password", func(x *air, d *airDev) {
+			d.loner = true
+			x.joins = func(d *airDev) { x.h.event("<3>AP-STA-POSSIBLE-PSK-MISMATCH " + d.mac) }
+		}},
+		{"between both bands", func(x *air, _ *airDev) {
+			x.joins = func(d *airDev) {
+				at := x.w.now()
+				eventually(t, "its joining is noted", func() bool { return x.w.m.visitOf(d.mac) && !x.w.m.joinedElsewhere(d.mac, "segap-5g") })
+				x.w.m.visited(d.mac, "segap-2g", "br-sg-g1", at, true)
+				x.w.m.visited(d.mac, "segap-5g", "br-sg-g1", at, true)
+			}
+		}},
+		{"with another adapter", func(x *air, _ *airDev) {
+			x.w.mu.Lock()
+			defer x.w.mu.Unlock()
+			x.w.drv = "rtw88_8812au"
+			x.w.f.Links["/sys/bus/usb/devices/"+usbIf+"/driver"] = "../../../../bus/usb/drivers/" + x.w.drv
+		}},
+	} {
+		for _, fault := range []bool{false, true} {
+			x, d := newAir(t).weak(), real()
+			x.devs = []*airDev{d}
+			if !fault {
+				c.change(x, d)
+			}
+			x.start(x.devs...)
+			for i := 0; i < 300 && x.w.starts() == 1; i++ {
+				x.run(1)
+			}
+			if (x.w.starts() > 1) != fault || !fault && x.note() != "" {
+				t.Errorf("%s (taken away: %v): %d starts, note %q", c.name, fault, x.w.starts(), x.note())
+			}
+		}
+	}
+}
+
+// Both devices lose it, each in its own time.
+func TestTwoRealLosers(t *testing.T) {
+	a, b := real(), real()
+	b.mac, b.vlan, b.gaps = devB, 2, []int{10, 4, 4, 23, 4}
+	x := newAir(t).weak().start(a, b)
+	n := 0
+	for ; x.w.starts() == 1 && n < 240; n++ {
+		x.run(1)
+	}
+	if n > 120 {
+		t.Errorf("after %d seconds %d starts, note %q", n, x.w.starts(), x.note())
 	}
 }
 
@@ -128,8 +232,8 @@ func TestALoserThatGivesUp(t *testing.T) {
 
 // It never gets better: the limits of bad starts hold.
 func TestHalfBadStartsThatNeverHelp(t *testing.T) {
-	x := newAir(t).weak().start(halfBad(true))
-	x.run(330)
+	x := newAir(t).weak().start(real())
+	x.run(420)
 	if x.w.starts() != 4 || x.w.unbinds() != 1 {
 		t.Fatalf("%d starts, %d unbinds", x.w.starts(), x.w.unbinds())
 	}
@@ -264,7 +368,7 @@ func TestALoserThatIsBlocked(t *testing.T) {
 			if weak {
 				x.weak()
 			}
-			d := halfBad(true)
+			d := pick(weak, real(), halfBad(true))
 			x.start(d)
 			x.run(30)
 			if x.w.starts() != 1 || x.note() != "" {
@@ -278,7 +382,7 @@ func TestALoserThatIsBlocked(t *testing.T) {
 				x.h.leave(devA)
 				x.devs = nil // (hostapd says nothing of a device that it refuses.)
 			}
-			x.run(60)
+			x.run(80)
 			noticed := x.w.starts() != 1 || x.note() != ""
 			if noticed == blocked {
 				t.Errorf("weak %v, blocked %v: %d starts, note %q", weak, blocked, x.w.starts(), x.note())
@@ -321,14 +425,36 @@ func TestAGoodbyeJustAfterAQuestion(t *testing.T) {
 		w := tr.witness(devA)
 		at := time.Date(2027, 1, 2, 3, 0, 0, 0, time.UTC)
 		for i := 0; i < 4; i++ {
-			tr.visits(&l, []mark{{devA, at, true}})
+			tr.visits(&l, []mark{{devA, at, markJoined}})
 			at = at.Add(3 * time.Second)
 			w.asked, w.firstAsk = 1, at.Add(-c.since)
-			tr.visits(&l, []mark{{devA, at, false}})
+			tr.visits(&l, []mark{{devA, at, markLeft}})
 			at = at.Add(3 * time.Second)
 		}
 		if len(w.lost) != c.lost || w.torn != (c.lost > 0) {
 			t.Errorf("%v: %d visits lost, torn %v", c.since, len(w.lost), w.torn)
+		}
+	}
+}
+
+// "I don't hear you any more", and back within 35 seconds: that is a loss, with a driver known for it. The last question was answered.
+func TestHowLongALoserIsAway(t *testing.T) {
+	l := DefaultLimits()
+	for _, c := range []struct {
+		weak   bool
+		reason markKind
+		away   time.Duration
+		lost   bool
+	}{{true, markMissed, 3500 * time.Millisecond, true}, {true, markMissed, 33 * time.Second, true}, {true, markMissed, 36 * time.Second, false},
+		{true, markLeft, 3500 * time.Millisecond, false}, {false, markMissed, 3500 * time.Millisecond, false}} {
+		tr := &trial{on: true, weak: c.weak, who: map[string]*witness{}}
+		at := time.Date(2027, 1, 2, 3, 0, 0, 0, time.UTC)
+		tr.visits(&l, []mark{{devA, at, markJoined}})
+		at = at.Add(2 * time.Second)
+		tr.visits(&l, []mark{{devA, at, c.reason}})
+		tr.visits(&l, []mark{{devA, at.Add(c.away), markJoined}})
+		if w := tr.witness(devA); (len(w.lost) == 1) != c.lost {
+			t.Errorf("%+v: %d visits lost", c, len(w.lost))
 		}
 	}
 }
