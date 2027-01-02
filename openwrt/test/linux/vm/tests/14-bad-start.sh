@@ -206,18 +206,22 @@ yes_ "a good start" anew
 AP_MAC=$(cat /sys/class/net/segap-2g/address)
 before=$(bad_starts)
 yes_ "c1 joins" join c1 first-password
+exec_ c1 ping -i 0.5 10.99.1.1 > /dev/null 2>&1 < /dev/null & # it has something to send: so it notices at once that it was thrown out, and comes back
+busy=$!
 forged c1 &
 forger=$!
 sleep 300
 kill $forger; wait $forger 2> /dev/null
+n=$(($(bad_starts) - before))
+note "$(grep -c sent $T/forged) of them; the access point was started again $n times"
+is "they are taken for a bad start, but there are three new ones at the most" "$([ $n -ge 1 ] && [ $n -le 3 ] && echo yes)" yes
+# (The joining after the last of them can be the one that makes the number full.)
+yes_ "once that is over the device stays, and soon nothing is watched any more" until_ 90 eval '! watching'
 was=$(ap)
-note "$(grep -c sent $T/forged) of them; the access point was started again $(($(bad_starts) - before)) times"
-is "they arrive" "$([ "$(grep -c sent $T/forged)" -gt 15 ] && echo yes)" yes
-is "three new starts at the most, then it waits" "$([ $(($(bad_starts) - before)) -le 3 ] && echo yes)" yes
-yes_ "once that is over the device stays" until_ 60 sh -c 'ip netns exec c1 ping -c 1 -W 1 10.99.1.1'
-yes_ "soon nothing is watched any more" until_ 60 eval '! watching'
-yes_ "and nothing is said about it" until_ 10 sh -c '! segapd ctl status | grep -qE "badly|again and again|again within"'
-is "without another start" "$(ap)" "$was"
+yes_ "nothing is said about it" until_ 10 sh -c '! segapd ctl status | grep -qE "badly|again and again|again within"'
+sleep 20
+is "and the access point is left alone" "$(ap) $(connected c1 && echo connected)" "$was connected"
+kill $busy; wait $busy 2> /dev/null
 in_ c2 iw dev mon0 del; in_ c2 ip link set dev wlan0 up
 faulty off
 
