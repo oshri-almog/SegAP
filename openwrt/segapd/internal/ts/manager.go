@@ -180,7 +180,7 @@ type node struct {
 	probeErr string
 	// resumed: an earlier segapd started it, its exit node is in use (resumeLocked), and it isn't taken over yet.
 	resumed bool
-	// oldSocket: nobody answered at spec.Socket, which may be an earlier tailscaled's (takeSocket).
+	// oldSocket: the last question at spec.Socket had no answer. It may be an earlier tailscaled's (takeSocket).
 	oldSocket bool
 
 	op     string // a CLI operation running: set, logout
@@ -221,6 +221,9 @@ type Manager struct {
 	Local LocalAPI
 	Arch  func() string
 	sleep func(time.Duration)
+
+	// taking: one takeSocket at a time. (With two, one could look at what the other then moves.)
+	taking sync.Mutex
 
 	mu         sync.Mutex
 	active     bool
@@ -1059,8 +1062,11 @@ func (m *Manager) probe(n *node, spec render.TsNode, now time.Time) {
 		var pr *Prefs
 		var data []byte
 		err := m.takeSocket(spec, anew)
-		if err == nil {
-			data, err = m.Local.Get(sock, path)
+		if err == nil || anew && system.Exists(m.Sys, sock) { // (The one it has is still the node's.)
+			var gerr error
+			if data, gerr = m.Local.Get(sock, path); gerr == nil || err == nil {
+				err = gerr
+			}
 		}
 		silent := err != nil
 		if err == nil {
@@ -1093,12 +1099,22 @@ func (m *Manager) probe(n *node, spec render.TsNode, now time.Time) {
 }
 
 // takeSocket makes spec.Socket from the socket that tailscaled made in its own folder (TsNode.OwnSocket). A second name leads to the
-// socket itself, whatever happens in that folder later; and that it is a socket is looked at where tailscaled can't change it. anew: also when there is one.
+// socket itself, whatever happens in that folder later; and that it is a socket is looked at where tailscaled can't change it.
+//
+// anew: also when there is one. Who didn't answer there may be an earlier tailscaled that has ended, and then another socket is in the
+// folder. Or it is the same one and was busy: then both names are one file already, and there is nothing to do. (mv refuses to move a
+// name over another one of the same file.)
 func (m *Manager) takeSocket(spec render.TsNode, anew bool) error {
-	if spec.OwnSocket == "" || !anew && system.Exists(m.Sys, spec.Socket) {
+	if spec.OwnSocket == "" {
 		return nil
 	}
-	name := spec.RunDir + "/socket"
+	m.taking.Lock()
+	defer m.taking.Unlock()
+	have := system.Exists(m.Sys, spec.Socket)
+	if have && !anew {
+		return nil
+	}
+	name := spec.RunDir + "/socket" // (One that a killed segapd left is written over.)
 	if err := m.Sys.Exec("ln", "-P", "-f", "-T", spec.OwnSocket, name); err != nil {
 		return err
 	}
@@ -1106,7 +1122,17 @@ func (m *Manager) takeSocket(spec render.TsNode, anew bool) error {
 		_ = m.Sys.Remove(name)
 		return fmt.Errorf("%s isn't a socket but a %s", spec.OwnSocket, strings.TrimSpace(kind))
 	}
+	if have && m.sameFile(name, spec.Socket) {
+		return m.Sys.Remove(name)
+	}
 	return m.Sys.Exec("mv", "-f", "-T", name, spec.Socket)
+}
+
+// sameFile: both are names of one file.
+func (m *Manager) sameFile(a, b string) bool {
+	out, err := m.Sys.Query("stat", "-c", "%d:%i", a, b)
+	f := strings.Fields(out)
+	return err == nil && len(f) == 2 && f[0] == f[1]
 }
 
 // hasState: the node has a saved login.

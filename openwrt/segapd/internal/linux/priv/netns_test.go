@@ -22,6 +22,7 @@ import (
 // kernel gives the fake device processes: what is started in the background lives until it is killed.
 func kernel(p *System, f shut) {
 	pids := 4000
+	inode, inodes := map[string]int{}, 0 // of what has a second name
 	stat := func(pid int, line string) {
 		f.Files[fmt.Sprintf("/proc/%d/cmdline", pid)] = []byte(line)
 		f.Files[fmt.Sprintf("/proc/%d/stat", pid)] = []byte(fmt.Sprintf("%d (a b) c) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 %d 20 21\n", pid, 100000+pid))
@@ -45,14 +46,29 @@ func kernel(p *System, f shut) {
 			if f.Files[from] == nil {
 				return fmt.Errorf("%s: %s: No such file or directory", argv[0], from)
 			}
-			f.Files[to] = f.Files[from]
+			if inode[from] == 0 {
+				inodes++
+				inode[from] = inodes
+			}
+			if argv[0] == "mv" && f.Files[to] != nil && inode[from] == inode[to] {
+				return fmt.Errorf("mv: '%s' and '%s' are the same file", from, to) // as Debian's
+			}
+			f.Files[to], inode[to] = f.Files[from], inode[from]
 			if argv[0] == "mv" {
 				delete(f.Files, from)
+				delete(inode, from)
 			}
 		}
 		return nil
 	}
 	f.OnQuery = func(argv []string) (string, bool) {
+		if argv[0] == "stat" && argv[2] == "%d:%i" {
+			out := ""
+			for _, name := range argv[3:] {
+				out += fmt.Sprintf("1:%d\n", inode[name])
+			}
+			return out, true
+		}
 		if argv[0] == "stat" && f.Files[argv[len(argv)-1]] != nil {
 			return string(f.Files[argv[len(argv)-1]]) + "\n", true // the made-up files say what they are
 		}
@@ -186,6 +202,7 @@ type answers struct {
 	mu    sync.Mutex
 	asked []string
 	state string
+	quiet bool // it is busy and answers nothing
 }
 
 func (a *answers) Get(sock, path string) ([]byte, error) {
@@ -194,12 +211,21 @@ func (a *answers) Get(sock, path string) ([]byte, error) {
 	if !slices.Contains(a.asked, sock) {
 		a.asked = append(a.asked, sock)
 	}
+	if a.quiet {
+		return nil, errors.New("i/o timeout")
+	}
 	if strings.HasSuffix(path, "/prefs") {
 		return []byte(`{"Hostname":"segap-Home","ExitNodeIP":"100.101.102.103"}`), nil
 	}
 	return []byte(`{"BackendState":"` + a.state + `","Self":{"ID":"n1","HostName":"segap-Home","TailscaleIPs":["100.90.1.1"]},
 		"Peer":{"x":{"ID":"nX","Online":true,"ExitNode":true,"ExitNodeOption":true,"TailscaleIPs":["100.101.102.103"]}},
 		"ExitNodeStatus":{"ID":"nX","Online":true,"TailscaleIPs":["100.101.102.103/32"]}}`), nil
+}
+
+func (a *answers) hush(quiet bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.quiet = quiet
 }
 
 func (a *answers) sockets() []string {
@@ -277,6 +303,31 @@ func TestTheNodesManagerWithoutRoot(t *testing.T) {
 	pass(m, 12)
 	if st := m.Nodes(c)["g1"]; !slices.Equal(a.sockets(), []string{sock}) || string(f.Files[sock]) != "socket" || !st.Exit.Active {
 		t.Errorf("%q %+v %+v", a.sockets(), st, st.Exit)
+	}
+	// It doesn't answer for a while, short or long, and goes on. It is the same Tailscale with the same socket: after one answer all is as
+	// before. A link that it puts there meanwhile changes nothing.
+	for _, q := range []struct {
+		quiet int
+		stays bool
+		link  string
+	}{{6, true, ""}, {12, true, "symbolic link"}, {40, false, ""}} {
+		a.hush(true)
+		if q.link != "" {
+			f.Files[own] = []byte(q.link)
+		}
+		pass(m, q.quiet)
+		if st := m.Nodes(c)["g1"]; st.Exit.Active != q.stays {
+			t.Errorf("silent for %d s: %+v %+v", q.quiet, st, st.Exit)
+		}
+		a.hush(false)
+		pass(m, 7)
+		if st := m.Nodes(c)["g1"]; st.State != "Running" || !st.Exit.Active || string(f.Files[sock]) != "socket" || f.Files["/run/segap/ts/g1/socket"] != nil {
+			t.Errorf("after %d s of silence it isn't back: %+v %+v", q.quiet, st, st.Exit)
+		}
+		f.Files[own] = []byte("socket")
+	}
+	if h, n := starts(); h != 1 || n != 1 {
+		t.Errorf("it was started again: %d %d", h, n)
 	}
 	// segapd was started again. The first plan, and each one while it takes the node over, has the exit node in use: the network never
 	// goes out by the normal internet for that.

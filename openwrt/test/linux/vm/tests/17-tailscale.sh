@@ -2,7 +2,7 @@
 # The real Tailscale that SegAP downloads, in the version it is made for, without the internet and without a login: it starts for a
 # network, in its own view and with two rights, and takes settings. And the Pi's own node, which is the way to a management server: with
 # the real one that far, and with the stand-in (guest/tailscale.py) up to a server behind Tailscale.
-# limit: 500
+# limit: 620
 . /lab/guest/lib.sh
 REAL=/var/lib/segap/tailscale
 V=1.106.6
@@ -26,6 +26,11 @@ is "it sees neither SegAP's settings nor its sockets" "$(ls "/proc/$P/root/etc/s
 is "it has its interface" "$(nsenter --net="/proc/$P/ns/net" ip -o link show tailscale0 | wc -l)" 1
 is "the Pi has none of it" "$(ls /sys/class/net | grep -c tailscale)" 0
 yes_ "it takes settings" setpriv --reuid=segapduser --regid=segapduser --init-groups $REAL/tailscale --socket=$S set --hostname=lab --advertise-routes=10.99.1.0/24
+for s in 12 40; do
+	kill -STOP "$P"; sleep $s; kill -CONT "$P"
+	sleep 12
+	is "silent for $s seconds: then it is there as before" "$(ts_ g1 '"\(.state) \(.error)"') $(node_pid g1)" "NeedsLogin null $P"
+done
 yes_ "after kill -9 it comes back" sh -c "kill -9 $P; for i in \$(seq 40); do sleep 1; p=\$(cat /run/segap/ts/g1/pid 2>/dev/null) && [ \"\$p\" != $P ] && [ -S $S ] && exit 0; done; exit 1"
 note "$(grep -ciE 'operation not permitted' /run/segap/ts/g1/tailscaled.log) lines 'not permitted': $(grep -iE 'operation not permitted' /run/segap/ts/g1/tailscaled.log | sed 's/^[0-9/]* [0-9:]* //' | sort | uniq -c | head -n 4 | tr '\n' '|')"
 until_ 30 sh -c "segapd ctl status | jq -e '.groups[0].ts.memMB'"

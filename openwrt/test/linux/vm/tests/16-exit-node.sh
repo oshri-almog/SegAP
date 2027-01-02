@@ -3,7 +3,7 @@
 # can't be used, the network has the normal internet, as on a router, and the status says so. Its Tailscale runs without any right on
 # the Pi and sees nothing of SegAP's; it outlives segapd, and comes back when it, or its namespace, is killed.
 # On a device that forbids user namespaces it can't run at all: then the network has no internet, and the status says why.
-# limit: 900
+# limit: 1100
 . /lab/guest/lib.sh
 
 until_ 20 online || fail "the Pi has no connection"
@@ -47,10 +47,33 @@ no_ "can't mount" inside g2 "mount -t tmpfs x /tmp || umount /usr"
 no_ "can't be root in another user namespace" inside g2 "unshare --user --map-root-user true"
 is "nothing of root's is asked for" "$(journalctl -o cat --no-pager -u segap-root | grep -ciE 'tailscale|sgts')" 0
 
+echo "== its Tailscale is silent for a while and goes on"
+# silent <seconds>: it is paused, as on a board that has too much to do. What c2 reaches the internet by meanwhile goes to $T/ways.
+silent() {
+	exec_ c2 sh -c 'while :; do echo "$(date +%s.%N) $(curl -s -m 1 http://198.51.100.10/)"; sleep 0.1; done' > $T/ways 2>&1 < /dev/null &
+	local tries=$! on
+	kill -STOP "$PID"
+	sleep "$1"
+	note "meanwhile: $(ts_ g2 '"\(.state), in use: \(.exit.active), \(.error)"')"
+	kill -CONT "$PID"; on=$(date +%s.%N)
+	sleep 12
+	kill -- -$tries
+	note "$1 s: $(awk '{ print $2, $3 }' $T/ways | sort | uniq -c | tr '\n' ',') through it again $(awk -v on="$on" -v ip="$(ts_ g2 .ip)" '$1 > on && $3 == ip { printf "%.1f", $1 - on; exit }' $T/ways) s after it went on"
+}
+for s in 12 40; do
+	silent $s
+	is "$s seconds: it is in use again, with nothing to complain about" "$(ts_ g2 '"\(.state) \(.exit.active) \(.error)"')" "Running true null"
+	yes_ "the internet goes through it" until_ 10 through
+	[ $s = 12 ] || is "meanwhile the network had the normal internet" "$([ "$(grep -c 203.0.113.2 $T/ways)" -gt 20 ] && echo yes)" yes
+done
+is "it is the same one, and its socket has two names" "$(node_pid g2) $(stat -c %h /run/segap/ts/g2.sock) $(ls /run/segap/ts/g2/socket 2>&1 | grep -c 'No such')" "$PID 2 1"
+
 # A link in the place of its socket, to another program's. segapd has the socket under a name out of its reach.
 inside g2 "cd /run/segap/ts/g2/own && mv tailscaled.sock mine && ln -s /run/segap/segapd.sock tailscaled.sock" > /dev/null
 sleep 20 # after 15 without an answer the exit node would not be used any more
 is "a link in place of its socket misleads nobody" "$(ts_ g2 '"\(.state) \(.exit.active)"') $(stat -c %F /run/segap/ts/g2.sock)" "Running true socket"
+silent 12
+is "nor after a silence" "$(ts_ g2 '"\(.state) \(.exit.active)"') $(stat -c %F /run/segap/ts/g2.sock)" "Running true socket"
 
 echo "== what is killed comes back"
 # What c2 reaches the internet by, while segapd is away and starts again: one line for each try.
