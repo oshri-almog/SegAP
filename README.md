@@ -92,6 +92,37 @@ Details, notes per device and what other hardware needs: [Hardware](https://gith
 | Management server without Docker | no release yet: build it from `master` | [Management server on a small board](https://github.com/oshri-almog/SegAP/wiki/Management-server-on-a-small-board) |
 | HaLowRouter firmware | [1.11.0](https://github.com/oshri-almog/HaLowRouter/releases/tag/v1.11.0) | [HaLowRouter](https://github.com/oshri-almog/HaLowRouter) |
 
+## Future features
+
+Ideas for what comes next. None of this is in SegAP yet, and there are no dates.
+
+| Feature | What it would add |
+|---|---|
+| **Reticulum** | Support for [Reticulum](https://reticulum.network/) networks |
+| **Zigbee** | SegAP as a Zigbee client or gateway |
+| **Thread** | SegAP as a Thread client or gateway |
+| **ESP-NOW** | SegAP as an ESP-NOW client or gateway |
+| **Your idea** | New features that the community asks for: [open an issue](https://github.com/oshri-almog/SegAP/issues/new) and describe what you need |
+
+### Funding
+
+SegAP is a personal project, and **I need funding to add new support to it**. The money goes to:
+
+- **AI credit**, for developing the new features
+- **Hardware**, for developing and testing them on real devices
+
+**Donate with Bitcoin** (Bitcoin network only):
+
+```
+bc1q4k3rq77p53gj8c92789mrc4t92hp73zqrldvfe
+```
+
+**Gift a Claude subscription:** buy one at [claude.ai/gift](https://claude.ai/gift) and have it emailed to
+[Sponsorships.GitHub@almog.me](mailto:Sponsorships.GitHub@almog.me). Please don't post gift links in public issues.
+
+If you want to fund a feature or give hardware for it, [open an issue](https://github.com/oshri-almog/SegAP/issues/new) and
+say which one. Issues are public, so leave out payment details and private addresses.
+
 ## Documentation
 
 The **[wiki](https://github.com/oshri-almog/SegAP/wiki)** is the manual: installing, using and configuring the app, the

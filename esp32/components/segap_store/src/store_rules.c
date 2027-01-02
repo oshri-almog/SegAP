@@ -15,6 +15,8 @@ const store_limits_t store_kinds[STORE_KINDS] = {
     [STORE_CONFIG]  = { "config", 0, 0, 50, false, NULL },
     [STORE_CRASH]   = { "crash", 0, 0, 20, false, NULL },
     [STORE_IMAGES]  = { "images", 0, 0, 0, false, NULL },
+    [STORE_SIGNALS] = { "signals", 90, 2000, 0, true, NULL },
+    [STORE_DECODED] = { "decoded", 366, 500, 0, true, NULL },
 };
 
 int store_kind(const char *dir) {
@@ -49,7 +51,7 @@ void store_day_path(char out[STORE_PATH_MAX], store_kind_t kind, int64_t now_ms,
     store_stamp(day, now_ms, start);
     if (now_ms >= CLOCK_MS) day[kind == STORE_TRAFFIC ? 7 : 10] = 0;
     if (part > 1) snprintf(number, sizeof number, "_%02u", part);
-    snprintf(out, STORE_PATH_MAX, "%s/%s%s.%s", store_kinds[kind].dir, day, number, kind == STORE_LOGS ? "log" : "csv");
+    snprintf(out, STORE_PATH_MAX, "%s/%s%s.%s", store_kinds[kind].dir, day, number, kind == STORE_LOGS ? "log" : kind == STORE_SIGNALS || kind == STORE_DECODED ? "jsonl" : "csv");
 }
 
 unsigned store_start_of(const char *name) { return strncmp(name, "start-", 6) ? 0 : strtoul(name + 6, NULL, 10); }

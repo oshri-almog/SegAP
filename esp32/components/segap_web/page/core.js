@@ -234,6 +234,7 @@ function addressFields(f, key) {
 
 // ---- pages
 const GROUPS = ["Status", "Network", "System"];
+const LINK_ICON = "M4 1.5h4.5v4.5M8.5 1.5l-5 5M1.5 3v5.5H7";
 const pages = {
   list: [],
   // needs(status): a text = the entry is grey, with this reason. open(root, ...parts of the address) builds; draw(status) after it and every 3 s;
@@ -262,7 +263,8 @@ async function openPage() {
 function drawMenu() {
   const shown = pages.list.filter(p => p.group).map(p => [p.id, p.needs?.(live) || ""]);
   const entry = (p, why) => el("a", { href: "#/" + p.id, title: why || "", className: why ? "cant" : "", data: { id: p.id } }, icon(p.icon), p.short || p.title);
-  redraw($("menu"), shown, () => GROUPS.flatMap(g => [el("h2", { textContent: g }), ...pages.list.filter(p => p.group === g).map(p => entry(p, p.needs?.(live)))]));
+  const links = live.links || [];       // pages of the project this firmware is for
+  redraw($("menu"), [shown, links], () => [...links.length ? [el("h2", { textContent: "This device" })] : [], ...links.map(l => el("a", { href: l.uri }, icon(LINK_ICON), l.title)), ...GROUPS.flatMap(g => [el("h2", { textContent: g }), ...pages.list.filter(p => p.group === g).map(p => entry(p, p.needs?.(live)))])]);
   redraw($("bar"), 1, () => pages.list.filter(p => p.bar).map(p => entry(p)));
 }
 
@@ -339,6 +341,7 @@ function drawFrame(s) {
 }
 
 // ---- before the pages: first password, login, restart
+let visitor = "";       // who opened the page over Tailscale without the password
 function show(name) {
   view = name;
   for (const v of ["away", "first", "login", "wait", "app"]) $(v).hidden = v !== name;
@@ -359,7 +362,7 @@ async function begin() {
   $("name").textContent = s.name;
   document.title = s.name;
   $("dot").className = "dot";
-  if (s.loggedIn) { show("app"); refresh(); return; }
+  if (s.loggedIn) { show("app"); visitor = s.tailnet || ""; $("logout").hidden = !!visitor; refresh(); return; }
   $("state").textContent = s.setup ? "New" : "Locked";
   if (s.setup && !s.admitted) {
     $("away-ssid").textContent = s.hotspot || "its hotspot";

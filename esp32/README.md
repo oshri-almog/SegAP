@@ -35,6 +35,9 @@ The setup page's API: [components/segap_web/API.md](components/segap_web/API.md)
 | `segap_agent` | enrollment, connection to the management server, its requests |
 | `segap_web` | web server and setup page |
 
+Not in `components/`, for firmwares that name it: `optional/segap_rtl433` receives and decodes 315 and 433.92 MHz with four CC1101
+([RTL433.md](optional/segap_rtl433/RTL433.md)). It contains GPL code ([LICENSING.md](optional/segap_rtl433/LICENSING.md)). Firmware with it: `apps/rtl433`.
+
 ## Boards
 
 | Id | Board | |
@@ -188,6 +191,7 @@ void app_main(void) {
 | `segap_set_telemetry()` | your values, sent to the server as `project`. **Today's server drops them**: it has to learn to keep and show them |
 | `segap_register_op()` | requests from the server, names `app.*`. **Today's server never sends one** either |
 | `segap_web_register()` (`segap/web.h`) | pages, with or without the setup page's login |
+| `segap_web_link()` (`segap/web.h`) | their entry in the setup page's menu |
 | `segap_status_json()` | the state of everything |
 | `segap_confirm_update()` | you decide when a new firmware is good (`SEGAP_FLAG_MANUAL_CONFIRM`), within 22 minutes after the start: then it goes back |
 | `segap_watch_add()`, `segap_alive()` (`segap/core.h`) | the board restarts when your task hangs, too |
@@ -308,7 +312,8 @@ Known limits:
 - At most 8 routes for the tailnet; with an address block from the server it is one. Another route restarts Tailscale: some seconds without the server.
 - Without a position from a receiver or board within 50 s the typed one counts. Positions aren't told to other devices on the networks.
 - No exit nodes, no IPv6 for the networks' devices. The server's access policy is not enforced.
-- The setup page is plain HTTP, and it can be opened from the uplinks' networks too (with its password). Use it from the hotspot or
+- The setup page is plain HTTP, and it can be opened from the uplinks' networks too (with its password). Over Tailscale it opens without the password
+  for the computers and phones of people in the device's tailnet (setup page, **System**, switches that off): who may use those, or joins that tailnet as a user, can change the device. Use it from the hotspot or
   over Tailscale. Everybody who knows the hotspot's password can listen in there.
 - Wi-Fi passwords, the server's token, the Tailscale keys and the HaLow boards' logins lie unencrypted in the flash. A reset removes
   them from use, but old copies may stay in the memory chip: before you give a board away, clear it with `flash.sh ... erase`.

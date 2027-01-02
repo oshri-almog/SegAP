@@ -41,6 +41,9 @@ ts_do_t ts_next(const ts_facts_t *f);
 // A login key as Tailscale makes them, a DNS label.
 bool ts_key_ok(const char *key);
 bool ts_label_ok(const char *name);
+// A machine of a person ("ada@example.com", "ada@github"; those with a tag belong to "tagged-devices") with a name in the same tailnet as
+// our own full name: one shared from another tailnet has that one's ("laptop.other.ts.net").
+bool ts_is_person(const char *user, const char *host, const char *own);
 
 // ---- what is offered to the tailnet. Addresses in host byte order
 #define TS_ROUTES 8             // as many as the library takes

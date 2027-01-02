@@ -15,7 +15,12 @@ web_client_t web_client(httpd_req_t *r);
 // From one of this device's own networks or over Tailscale, not from an uplink's network
 bool web_client_inside(httpd_req_t *r);
 bool web_host_check(httpd_req_t *r);
+void web_links(cJSON *status);      // adds "links": the pages of the project that stand in the menu
 bool web_logged_in(httpd_req_t *r);
+// Comes over Tailscale from a person's machine of our own tailnet, and that is enough here: no password. login may be NULL
+bool web_by_tailnet(httpd_req_t *r, char login[64]);
+bool web_tailnet_login(void);                                   // the switch
+esp_err_t web_tailnet_login_set(bool on);
 int64_t web_now_ms(void);
 // Sets the status, the headers every answer has, and no-store
 void web_head(httpd_req_t *r, int status);

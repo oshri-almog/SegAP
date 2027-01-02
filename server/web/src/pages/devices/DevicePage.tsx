@@ -1,6 +1,6 @@
 import { Badge, Button, Checkbox, Group, Modal, Select, Stack, Tabs, Text, TextInput, Textarea } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconChartLine, IconDeviceSdCard, IconListDetails, IconPencil, IconSettings, IconStethoscope, IconTrash } from "@tabler/icons-react";
+import { IconChartLine, IconDeviceSdCard, IconExternalLink, IconListDetails, IconPencil, IconSettings, IconStethoscope, IconTrash } from "@tabler/icons-react";
 import type { DeviceRemoval, DeviceSummary, JobSummary, LinuxBoardView, LinuxUser } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
@@ -198,6 +198,12 @@ export function DevicePage() {
                   .join(" · ")}
                 actions={
                   <>
+                    {dev.pageUrl && (
+                      <Button component="a" href={dev.pageUrl} target="_blank" rel="noopener noreferrer" variant="default" leftSection={<IconExternalLink size={16} />}
+                        title={`${dev.pageUrl}: opens from a computer or phone in the tailnet`}>
+                        Open its page
+                      </Button>
+                    )}
                     {isOperator && (
                       <Button variant="default" leftSection={<IconPencil size={16} />} onClick={() => setEditing(true)}>
                         Edit

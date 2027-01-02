@@ -19,6 +19,7 @@ export const admin: User = {
 export const sites: Site[] = [{ id: "s1", name: "North field", notes: "Masts A-C", deviceCount: 1, nodeCount: 2 }];
 
 export const device: DeviceSummary = {
+  pageUrl: null,
   id: "d1",
   name: "Field S10",
   siteId: "s1",

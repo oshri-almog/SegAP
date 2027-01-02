@@ -3,6 +3,7 @@
 pages.add({
   id: "more", title: "All pages", short: "More", bar: true, icon: "M1.5 2.5h7M1.5 5h7M1.5 7.5h7",
   async open(root) {
+    if (live.links?.length) root.append(card("This device", el("nav", { ariaLabel: "This device" }, live.links.map(l => el("a", { href: l.uri }, icon(LINK_ICON), l.title)))));
     for (const g of GROUPS) root.append(card(g, el("nav", { ariaLabel: g }, pages.list.filter(p => p.group === g).map(p => { const why = p.needs?.(live); return el("a", { href: "#/" + p.id, className: why ? "cant" : "", title: why || "" }, icon(p.icon), p.title); }))));
   },
 });

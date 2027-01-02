@@ -28,6 +28,8 @@ All under `/segap`; other files are neither shown nor touched. Times are UTC. Wi
 | `traffic/2027-01.csv` | `segap_store_line("traffic", ...)`: `time,kind,name,rx_bytes,tx_bytes` | 12 months, 20 MB |
 | `reports/*.json` | the agent, while the server is away | 14 days, until they are sent |
 | `track/2027-01-01.csv` | `segap_store_line("track", ...)`: `time,lat,lon,alt_m,speed_kmh,course_deg,acc_m,sats` | 90 days, 50 MB |
+| `signals/2027-01-01.jsonl` | `segap_rtl433`, each received signal with its pulses | 90 days, 2 GB |
+| `decoded/2027-01-01.jsonl` | `segap_rtl433`, each message that was understood | 12 months, 500 MB |
 | `config/2027-01-01_101500-<rev8>.json` | this component, after each change; passwords are masked | 50 files |
 | `crash/2027-01-01_101500.txt` | this component, at the start after a crash: task, address, cause, the log's last lines. The full dump stays in flash | 20 files |
 | `images/<sha256>.bin` | the agent: firmware for HaLow boards | 8 files |
