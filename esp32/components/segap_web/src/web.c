@@ -1,4 +1,5 @@
 // The web server: who may do what, the setup page, pages of other components, answers for a phone that looks for the internet.
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include "esp_heap_caps.h"
@@ -77,8 +78,30 @@ bool web_host_check(httpd_req_t *r) {
     return web_host_ok(host, (const char *const[]){ segap_ident()->hostname, ts.name, ts.hostname }, 3);
 }
 
+#define TAILNET_LOGIN "web.tailnet"
+static atomic_bool tailnet_login = true;
+
+bool web_tailnet_login(void) { return tailnet_login; }
+esp_err_t web_tailnet_login_set(bool on) {
+    esp_err_t e = segap_secret_set(TAILNET_LOGIN, on ? NULL : "0");     // nothing stored: on
+    if (e != ESP_OK && !(on && e == ESP_ERR_NOT_FOUND)) return e;
+    tailnet_login = on;
+    segap_log(ESP_LOG_WARN, SEGAP_LOG_WEB, "opening this page over Tailscale without the password is %s", on ? "allowed" : "not allowed");
+    return ESP_OK;
+}
+
+bool web_by_tailnet(httpd_req_t *r, char login[64]) {
+    char who[64];
+    if (!tailnet_login) return false;
+    web_client_t c = web_client(r);
+    segap_ts_status_t ts = { 0 };
+    segap_ts_status(&ts);
+    return web_on_tailnet(c.ip, c.own, ts.ip.addr) && segap_ts_person((esp_ip4_addr_t){ c.ip }, login ? login : who);
+}
+
 bool web_logged_in(httpd_req_t *r) {
     char cookies[1024], token[2 * WEB_TOKEN + 1];
+    if (web_by_tailnet(r, NULL)) return true;
     return web_pass_state() == WEB_PASS_SET && web_header(r, "Cookie", cookies, sizeof cookies)
         && web_cookie(cookies, "segap", token, sizeof token) && web_session_find(web_sessions, token, web_now_ms());
 }
@@ -170,6 +193,35 @@ esp_err_t segap_web_register(const httpd_uri_t *uri, bool login) {
     return e;
 }
 
+#define LINKS 4
+static struct { const char *title, *uri; } links[LINKS];
+static int link_count;
+
+esp_err_t segap_web_link(const char *title, const char *uri) {
+    if (!title || !*title || !uri || uri[0] != '/' || uri[1] == '/') return ESP_ERR_INVALID_ARG;
+    esp_err_t e = ESP_ERR_NO_MEM;
+    taskENTER_CRITICAL(&pages_lock);
+    if (link_count < LINKS) {
+        links[link_count].title = title;
+        links[link_count].uri = uri;
+        __atomic_store_n(&link_count, link_count + 1, __ATOMIC_RELEASE);
+        e = ESP_OK;
+    }
+    taskEXIT_CRITICAL(&pages_lock);
+    return e;
+}
+
+void web_links(cJSON *status) {
+    int n = __atomic_load_n(&link_count, __ATOMIC_ACQUIRE);
+    cJSON *list = n && status ? cJSON_AddArrayToObject(status, "links") : NULL;
+    for (int i = 0; list && i < n; i++) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "title", links[i].title);
+        cJSON_AddStringToObject(o, "uri", links[i].uri);
+        cJSON_AddItemToArray(list, o);
+    }
+}
+
 static bool from_our_page(httpd_req_t *r) {
     char host[128], origin[160], with[16];
     if (!web_header(r, "Host", host, sizeof host) || !web_header(r, "Origin", origin, sizeof origin)) return false;
@@ -209,6 +261,9 @@ esp_err_t segap_web_start(void) {
     if (server) return ESP_ERR_INVALID_STATE;
     esp_err_t e = web_pass_load();
     if (e != ESP_OK) segap_log(ESP_LOG_ERROR, SEGAP_LOG_WEB, "the setup page's password can't be read (%s): nobody can log in", esp_err_to_name(e));
+    esp_log_level_set("httpd_uri", ESP_LOG_ERROR);      // it calls every page of a project "not found" before other() finds it
+    char off[4];
+    tailnet_login = segap_secret_get(TAILNET_LOGIN, off, sizeof off) != ESP_OK || off[0] != '0';
     if ((e = web_jobs_start()) != ESP_OK) return e;
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.stack_size = 10240;

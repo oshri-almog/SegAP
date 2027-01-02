@@ -197,14 +197,20 @@ esp_err_t segap_fail(segap_why_t *w, esp_err_t e, const char *fmt, ...) {
     va_list a; va_start(a, fmt); vsnprintf(w->text, sizeof w->text, fmt, a); va_end(a);
     return e;
 }
+static char tailnet_login[4];       // what is stored about it, "" = nothing
+static const char *person = "";     // whose machine 100.101.2.3 is, "" = nobody's
+bool segap_ts_person(esp_ip4_addr_t a, char login[64]) { strcpy(login, a.addr == ip("100.101.2.3") ? person : ""); return *login; }
 esp_err_t segap_secret_get(const char *n, char *buf, size_t size) {
+    if (!strcmp(n, "web.tailnet")) { snprintf(buf, size, "%s", tailnet_login); return *buf ? ESP_OK : ESP_ERR_NOT_FOUND; }
     assert(!strcmp(n, "web.pass") && size >= sizeof stored);
     if (secret_error) return secret_error;
     if (!stored[0]) return ESP_ERR_NOT_FOUND;
     strcpy(buf, stored);
     return ESP_OK;
 }
-esp_err_t segap_secret_set(const char *n, const char *v) { assert(!strcmp(n, "web.pass")); if (secret_error) return secret_error; strcpy(stored, v); return ESP_OK; }
+esp_err_t segap_secret_set(const char *n, const char *v) {
+    if (!strcmp(n, "web.tailnet")) { strcpy(tailnet_login, v ? v : ""); return ESP_OK; }
+    assert(!strcmp(n, "web.pass")); if (secret_error) return secret_error; strcpy(stored, v); return ESP_OK; }
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static bool remote = true;
 static segap_crash_t crash;
@@ -844,6 +850,33 @@ static void test_pages(void) {
     assert(ask_raw(HTTP_GET, "/many15", "", 0) == 200);
 }
 
+// Without the password: only a person's machine, only over Tailscale, only while that is allowed
+static void test_tailnet(void) {
+    char keep[200], hash[WEB_HASH_SIZE];
+    strcpy(keep, cookie); cookie[0] = 0;
+    from("100.101.2.3", "100.64.0.7");
+    assert(GET("status") == 401 && GET("session") == 200 && says("\"loggedIn\":false") && !says("tailnet"));     // a tagged machine
+    person = "ada@example.com";
+    assert(GET("session") == 200 && says("\"loggedIn\":true,\"tailnet\":\"ada@example.com\"") && GET("status") == 200 && says("\"tailnetLogin\":true,\"password\":true"));
+    from("100.101.2.4", "100.64.0.7"); assert(GET("status") == 401);         // somebody else's address
+    from("100.101.2.3", "192.168.20.31"); assert(GET("status") == 401);     // the right address, but not through the tailnet
+    from("192.168.20.9", "100.64.0.7"); assert(GET("status") == 401);
+    from("100.101.2.3", "100.64.0.7");
+    assert(POST("password", "{\"password\":\"taken over\",\"old\":\"wrong one\"}") == 401);                  // the password itself still needs the old one
+    assert(POST("tailnet-login", "{}") == 400 && POST("tailnet-login", "{\"on\":false}") == 200 && !strcmp(tailnet_login, "0") && GET("status") == 401);
+    assert(POST("tailnet-login", "{\"on\":true}") == 401);
+    strcpy(cookie, keep);
+    assert(POST("tailnet-login", "{\"on\":true}") == 200 && !*tailnet_login);
+    cookie[0] = 0;
+    strcpy(hash, stored); stored[0] = 0; web_pass_load();                   // enrolled, but nobody chose a password yet
+    assert(GET("session") == 200 && says("\"setup\":false") && GET("status") == 200 && says("\"password\":false") && POST("tailnet-login", "{\"on\":false}") == 409);
+    person = "";
+    assert(GET("session") == 200 && says("\"setup\":true,\"admitted\":false") && GET("status") == 403);
+    strcpy(stored, hash); web_pass_load();
+    strcpy(cookie, keep);
+    from("192.168.4.2", "192.168.4.1");
+}
+
 static void test_login(void) {
     char old[200]; strcpy(old, cookie);
     cookie[0] = 0;
@@ -877,7 +910,7 @@ int main(void) {
     assert(segap_web_register(&(httpd_uri_t){ .uri = "/mine/*", .method = HTTP_GET, .handler = hello, .user_ctx = "mine" }, true) == ESP_OK);
     assert(!segap_httpd() && segap_web_start() == ESP_OK && segap_httpd() && uri_count == 2);
     test_setup(); test_bodies(); test_calls(); test_jobs(); test_boards(); test_config(); test_network_password(); test_uplinks(); test_map(); test_board_settings(); test_card(); test_crowd();
-    test_diagnostics(); test_remote(); test_upload(); test_pages(); test_login();
+    test_diagnostics(); test_remote(); test_upload(); test_pages(); test_tailnet(); test_login();
     const char *secrets[] = { "long enough", "even better", "hotspot-pass", "wifi-secret", "CODE-SECRET", "board-secret", "usb-secret", "taken over", "segap://" };
     for (size_t i = 0; i < sizeof secrets / sizeof *secrets; i++) assert(!strstr(logged, secrets[i]));
     puts("web server: all good");

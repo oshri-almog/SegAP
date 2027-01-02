@@ -56,7 +56,7 @@ function backup() {
 pages.add({
   id: "system", title: "System", group: "System", icon: "M2.5 2.5h5v5h-5zM4 2.5V1M6 2.5V1M4 9V7.5M6 9V7.5M2.5 4H1M2.5 6H1M9 4H7.5M9 6H7.5",
   async open(root) {
-    const facts = el("div"), radio = el("div"), on = el("input", { type: "checkbox", name: "on", checked: !!live.remote });
+    const facts = el("div"), radio = el("div"), on = el("input", { type: "checkbox", name: "on", checked: !!live.remote }), open = el("input", { type: "checkbox", name: "open", checked: live.tailnetLogin !== false });
     draws = s => {
       const m = s.memory || {}, r = s.radio;
       redraw(facts, [s.version, s.update, Math.floor((s.uptimeS || 0) / 60), m.internalFree >> 12, s.lastStart], () => pairs([["Firmware", list(s.product + " " + s.version, s.update?.trial && "on trial")], ["Model", s.model], ["Running for", duration(s.uptimeS)], ["Last start", s.lastStart],
@@ -64,11 +64,16 @@ pages.add({
       redraw(radio, r, () => r ? pairs([["Chip", r.chip || "not read yet"], ["Bands", (r.bands || []).map(b => b === "5g" ? "5 GHz" : "2.4 GHz").join(" and ")], ["Networks at once", r.nets], ["Firmware", r.version], ["State", word(r.state) === "up" ? "works" : r.why || r.state]]) : hint("Nothing known."));
     };
     add(root, card("SegAP", facts, firmware(), backup(),
-      fold("Change this page's password", form([el("input", { type: "text", name: "user", value: "admin", autocomplete: "username", hidden: true }), pass("old", "Current password", { autocomplete: "current-password" }), pass("password", "New password (at least 8 characters)", { autocomplete: "new-password", minLength: 8 }), pass("again", "The new password again", { autocomplete: "new-password" })], "Change password", async f => {
+      fold(live.password === false ? "Choose a password for this page" : "Change this page's password", form([el("input", { type: "text", name: "user", value: "admin", autocomplete: "username", hidden: true }), live.password !== false && pass("old", "Current password", { autocomplete: "current-password" }), pass("password", "New password (at least 8 characters)", { autocomplete: "new-password", minLength: 8 }), pass("again", "The new password again", { autocomplete: "new-password" })], "Change password", async f => {
         twice(f);
-        await api("POST", "password", { old: f.old.value, password: f.password.value });
+        await api("POST", "password", { old: f.old?.value, password: f.password.value });
         wipe(f);
         return "The password is changed. Other browsers must log in again.";
+      })),
+      fold("Open over Tailscale without the password", form([hint("Your own computers and phones in your tailnet open this page without the password. Devices with a tag, such as other SegAPs and what is connected to them, and machines shared from somebody else's tailnet, still need it."),
+        visitor && hint("You opened this page that way, as " + visitor + "."), el("label", { className: "check" }, open, "Allow it")], "Save", async () => {
+        await api("POST", "tailnet-login", { on: open.checked });
+        return open.checked ? "On." : "Off. The next time this page asks for the password over Tailscale too.";
       })),
       fold("Remote access for tests", form([hint("Whoever controls the management server can run any firmware on this device while this is on. Images aren't signed yet. It also opens the console and the crash dump to the server's administrators."), el("label", { className: "check" }, on, "Remote access for tests is on")], "Save", async () => {
         await api("POST", "remote", { on: on.checked });

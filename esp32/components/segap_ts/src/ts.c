@@ -489,6 +489,25 @@ esp_err_t segap_ts_resolve(const char *name, esp_ip4_addr_t *out) {
     return out->addr ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
+bool segap_ts_person(esp_ip4_addr_t ip, char login[64]) {
+    login[0] = 0;
+    segap_ts_status_t st;
+    segap_ts_status(&st);
+    microlink_peer_info_t *p = lib_lock && st.state == SEGAP_TS_UP && ip.addr ? heap_caps_malloc(sizeof *p, MALLOC_CAP_SPIRAM) : NULL;
+    if (!p) return false;
+    bool person = false;
+    xSemaphoreTake(lib_lock, portMAX_DELAY);
+    for (int i = 0; ml && i < microlink_get_peer_count(ml); i++) {
+        if (microlink_get_peer_info(ml, i, p) != ESP_OK || !p->active || p->vpn_ip != lwip_ntohl(ip.addr)) continue;
+        person = !p->cached && ts_is_person(p->user, p->hostname, st.name);
+        break;
+    }
+    xSemaphoreGive(lib_lock);
+    if (person) strlcpy(login, p->user, 64);
+    free(p);
+    return person;
+}
+
 esp_err_t segap_ts_warm(esp_ip4_addr_t peer, uint32_t timeout_ms) {
     uint32_t ip = lwip_ntohl(peer.addr);
     int64_t end = now_ms() + timeout_ms, asked = 0;

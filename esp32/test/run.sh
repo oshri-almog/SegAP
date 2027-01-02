@@ -9,7 +9,7 @@ IDF=${IDF:-/mnt/c/esp/v5.5.5/esp-idf}
 OUT=${OUT:-/tmp/segap_tests$(pwd | tr / _)}      # of its own for every working copy
 J=$IDF/components/json/cJSON
 M=
-for a in segap hwtest dev_core dev_net dev_usb dev_web dev_agent; do
+for a in segap rtl433 hwtest dev_core dev_net dev_usb dev_web dev_agent; do
     [ -z "$M" ] && [ -d "apps/$a/managed_components/joltwallet__littlefs" ] && M=apps/$a/managed_components
 done
 [ -f "$J/cJSON.c" ] || { echo "cJSON not found in $J: set IDF"; exit 1; }

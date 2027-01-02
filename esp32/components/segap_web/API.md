@@ -10,6 +10,7 @@ is the one that runs SegAP, a "board" is a HaLow board on its USB. Values in the
 |---|---|
 | Before a password is set | only devices on the hotspot, and only `session` and `password`. Others get 403 `setup_hotspot`, other calls 401 `setup` |
 | Afterwards | everybody who knows the password, from any network |
+| Over Tailscale, without the password | a machine that belongs to a person in the device's own tailnet, also before a password is set. Not: tagged machines (every SegAP, and so what is connected to its hotspot), machines shared from another tailnet. Switch: `tailnet-login` |
 | Password stored but unreadable | nobody. Only a reset helps (button 10 s, or `reset` on the USB console) |
 
 - **Login** gives the cookie `segap` (32 random bytes; HttpOnly, SameSite=Strict). It ends after 12 hours without use, after 7
@@ -60,7 +61,8 @@ that isn't 202 is the result; it is handed out once and thrown away after 60 s.
 
 | Call | Request | Answer |
 |---|---|---|
-| GET `session` | | `{ setup, admitted, loggedIn, product, name }`; while `setup` also `hotspot` (its name), `address`. The only call that needs nothing |
+| GET `session` | | `{ setup, admitted, loggedIn, product, name }`; `tailnet`: whose machine it is, when it was let in over Tailscale; while `setup` also `hotspot` (its name), `address`. The only call that needs nothing |
+| POST `tailnet-login` | `{ on }` | opening over Tailscale without the password. 409 `setup`: off needs a password first |
 | POST `password` | `{ password, old? }` | the first password (from the hotspot), or a new one (logged in, with `old`). Logs in and ends all other sessions |
 | POST `login` | `{ password }` | the cookie |
 | POST `logout` | | |
@@ -159,6 +161,7 @@ Sent in pieces; an answer that broke off isn't JSON. A value that isn't known is
 - `segap_web_register(&uri, login)` (`segap/web.h`), before or after the start. With `login` the page is shown only to those who logged
   in on the setup page, else 401, and Host is checked as above. Requests other than GET and HEAD are refused unless `Origin` is this
   board or the header `X-Requested-With` is there. `uri` may end in `*` (httpd_uri_match_wildcard). Not for WebSockets.
+- `segap_web_link(title, uri)`: an entry for it in the setup page's menu, `links` in `GET status`.
 - `httpd_register_uri_handler(segap_httpd(), ...)`: open to everybody, with no check at all.
 - `/` and everything under `/api/` belong to SegAP.
 

@@ -1,6 +1,7 @@
 #include "ts_rules.h"
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 ts_do_t ts_next(const ts_facts_t *f) {
     if (!f->login) return f->lib == TS_LIB_OFF ? TS_DO_NOTHING : TS_DO_STOP;
@@ -77,4 +78,13 @@ void ts_routes_text(const ts_routes_t *r, char *out, size_t size) {
         size_t at = strlen(out);
         snprintf(out + at, size - at, "%s%s", i ? ", " : "", one);
     }
+}
+
+bool ts_is_person(const char *user, const char *host, const char *own) {
+    const char *at = strchr(user, '@'), *theirs = strchr(host, '.'), *ours = strchr(own, '.');
+    if (!at || at == user || !at[1] || !theirs || !ours || !theirs[1]) return false;
+    size_t n = strlen(theirs), m = strlen(ours);
+    if (n && theirs[n - 1] == '.') n--;
+    if (m && ours[m - 1] == '.') m--;
+    return n == m && n > 1 && !strncasecmp(theirs, ours, n);
 }

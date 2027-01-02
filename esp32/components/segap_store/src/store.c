@@ -16,6 +16,7 @@
 
 #define TAG SEGAP_LOG_STORE
 #define LINES_SIZE (32 * 1024)          // of each kind
+#define SIGNALS_SIZE (512 * 1024)       // one signal with its pulses has up to 15 KB
 #define LOG_PIECE  (32 * 1024)
 #define READ_MAX   (1024 * 1024)
 #define MKFS_WORK  (64 * 1024)
@@ -38,7 +39,7 @@ typedef struct {
     uint8_t users;          // the caller and the task; the last one frees it
     bool gone;              // the caller waits no longer
 } job_t;
-typedef struct { const char *kind; store_kind_t as; char *text; size_t used; bool full; } lines_t;
+typedef struct { const char *kind; store_kind_t as; size_t size; char *text; size_t used; bool full; } lines_t;
 
 // ---- under lock
 static SemaphoreHandle_t lock;
@@ -46,7 +47,8 @@ static QueueHandle_t jobs;
 static TaskHandle_t task;
 static segap_store_state_t shown;
 static struct { bool enabled, logs, traffic, track, backups; uint16_t log_days; } cfg;
-static lines_t lines[] = { { .kind = "traffic", .as = STORE_TRAFFIC }, { .kind = "track", .as = STORE_TRACK } };
+static lines_t lines[] = { { .kind = "traffic", .as = STORE_TRAFFIC, .size = LINES_SIZE }, { .kind = "track", .as = STORE_TRACK, .size = LINES_SIZE },
+    { .kind = "signals", .as = STORE_SIGNALS, .size = SIGNALS_SIZE }, { .kind = "decoded", .as = STORE_DECODED, .size = SIGNALS_SIZE / 4 } };
 static bool asked, backup_due;          // "mount" was pressed; the configuration changed
 // ---- the task's own
 static store_fs_t fs;
@@ -55,6 +57,7 @@ static int64_t next_try, empty_since, lost_at, looked, flushed, cleaned, touched
 static int64_t failed[3];               // the last failures of a card that was there
 static bool stopped, damaged;           // failed too often: not before it was asked for or taken out; it was the files, not the card
 static uint64_t log_at;
+static bool hurry;                      // lines or the log are to be written now
 static char backed_up[SEGAP_REV_SIZE];
 
 static int64_t ms(void) { return esp_timer_get_time() / 1000; }
@@ -503,6 +506,14 @@ static void wake(void) {        // under lock
     if (task) xQueueSend(jobs, &none, 0);
 }
 
+void segap_store_flush(void) {
+    if (!lock) return;
+    take();
+    hurry = true;
+    wake();
+    give();
+}
+
 void segap_store_mount(void) {
     if (!lock) return;
     take();
@@ -527,14 +538,15 @@ esp_err_t segap_store_line(const char *kind, const char *line) {
     size_t n = strcspn(line, "\r\n");
     esp_err_t e = ESP_OK;
     take();
-    bool wanted = l->as == STORE_TRACK ? cfg.track : cfg.traffic;
+    bool wanted = l->as == STORE_TRACK ? cfg.track : l->as == STORE_TRAFFIC ? cfg.traffic : true;
     if (!task || !wanted || shown.state != SEGAP_CARD_READY) e = ESP_ERR_NOT_FOUND;
-    else if (!l->text && !(l->text = psram(LINES_SIZE))) e = ESP_ERR_NO_MEM;
-    else if (l->used + n + 1 > LINES_SIZE) e = ESP_ERR_NO_MEM;
+    else if (!l->text && !(l->text = psram(l->size))) e = ESP_ERR_NO_MEM;
+    else if (l->used + n + 1 > l->size) e = ESP_ERR_NO_MEM;
     else {
         memcpy(l->text + l->used, line, n);
         l->text[l->used + n] = '\n';
         l->used += n + 1;
+        if (l->used > l->size / 2 && !hurry) { hurry = true; wake(); }
     }
     bool news = e == ESP_ERR_NO_MEM && !l->full;
     if (news) l->full = true;
@@ -547,8 +559,8 @@ esp_err_t segap_store_line(const char *kind, const char *line) {
 
 static void round_trip(void) {
     take();
-    bool now = asked;
-    asked = false;
+    bool now = asked, soon = hurry;
+    asked = hurry = false;
     segap_card_t state = shown.state;
     give();
     if (now) {
@@ -562,7 +574,8 @@ static void round_trip(void) {
         if (!fs.fs) write_lines();      // nothing is kept for a card that isn't there
         return;
     }
-    if (ms() - looked >= LOOK_MS) {
+    if (soon) flush(true);
+    if (fs.fs && ms() - looked >= LOOK_MS) {
         looked = ms();
         if (ms() - touched >= LOOK_MS && !card_alive()) { trouble(FR_NOT_READY, false); return; }
         flush(false);
