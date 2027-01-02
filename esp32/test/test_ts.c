@@ -452,7 +452,18 @@ static void test_filter(void) {
     ml_filter_reset();
 }
 
+static void test_person(void) {
+    const char *own = "p4.tail1.ts.net";
+    assert(ts_is_person("ada@example.com", "laptop.tail1.ts.net", own) && ts_is_person("ada@github", "laptop.tail1.ts.net.", own));
+    assert(!ts_is_person("tagged-devices", "segap.tail1.ts.net", own));         // other SegAPs, and the devices behind them
+    assert(!ts_is_person("eve@example.com", "laptop.tail2.ts.net", own));       // shared from another tailnet
+    assert(!ts_is_person("eve@example.com", "x.tail1.ts.net.evil.org", own) && !ts_is_person("eve@example.com", "xtail1.ts.net", own));
+    assert(!ts_is_person("", "laptop.tail1.ts.net", own) && !ts_is_person("@", "laptop.tail1.ts.net", own) && !ts_is_person("ada@", "laptop.tail1.ts.net", own));
+    assert(!ts_is_person("ada@example.com", "laptop", own) && !ts_is_person("ada@example.com", "laptop.", "p4.") && !ts_is_person("ada@example.com", "laptop.tail1.ts.net", ""));
+}
+
 int main(void) {
+    test_person();
     test_make();
     test_random();
     test_node();

@@ -63,6 +63,7 @@ export function deviceSummary(w: World, p: PhoneModel): DeviceSummary {
     auto24: true,
     board: esp32BoardOf(p.esp32?.caps ?? [], p.router?.radios[0]?.chip ?? null),
     remote: ([[CAP_CONSOLE, "console"], [CAP_COREDUMP, "crash"], [CAP_INSTALL, "install"], [CAP_TRIAL, "trial"]] as const).filter(([cap]) => p.esp32?.caps.includes(cap)).map(([, f]) => f),
+    pageUrl: p.platform === "openwrt" && p.tailnetIp ? `http://${p.tailnetIp}/` : null,
     boardLogins: p.esp32?.boardLogins ?? p.boardLogins ?? false,
     loginRequests: (p.esp32?.loginRequests ?? []).map((r) => ({ ...r })),
     clientCount: running ? p.clients.length : 0,

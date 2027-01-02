@@ -342,6 +342,8 @@ static void test_rules(void) {
     CHECK(strcmp("2027-01-01_02.log", "2027-01-01.log") > 0);
     store_day_path(p, STORE_TRAFFIC, T2027, 7, 1); CHECK(!strcmp(p, "traffic/2027-01.csv"));
     store_day_path(p, STORE_TRACK, 0, 7, 1); CHECK(!strcmp(p, "track/start-0007.csv"));
+    store_day_path(p, STORE_SIGNALS, T2027, 7, 1); CHECK(!strcmp(p, "signals/2027-01-01.jsonl"));
+    store_day_path(p, STORE_DECODED, 0, 7, 1); CHECK(!strcmp(p, "decoded/start-0007.jsonl"));
     store_stamp(s, T2027 + 3661000, 1); CHECK(!strcmp(s, "2027-01-01_010101"));
     CHECK(store_start_of("start-0012.log") == 12 && store_start_of("2027-01-01.log") == 0);
     for (int64_t t = T2027 - 400 * 86400000LL; t < T2027 + 1600 * 86400000LL; t += 7 * 3600000LL + 2000) {      // leap years too
@@ -618,6 +620,17 @@ static void test_task(void) {
     run_s(35);
     CHECK(segap_store_line("track", "after") == ESP_OK);
 
+    // Radio signals: on the card at once when asked, and when half of their room is used
+    CHECK(segap_store_line("signals", "{\"id\":1}") == ESP_OK && segap_store_line("decoded", "{\"id\":1}") == ESP_OK);
+    segap_store_flush();
+    run_s(3);
+    CHECK(is("signals/2027-01-01.jsonl", "{\"id\":1}\n") && is("decoded/2027-01-01.jsonl", "{\"id\":1}\n"));
+    static char big[16000];
+    memset(big, 'x', sizeof big - 1);
+    for (int i = 0; i < 17; i++) CHECK(segap_store_line("signals", big) == ESP_OK);
+    run_s(3);
+    CHECK(has("signals/2027-01-01.jsonl", "}\nxxx"));
+
     // The agent's files
     CHECK(segap_store_put("reports/a.json", "{\"a\":1}", 7, &why) == ESP_OK);
     char buf[100];
@@ -649,7 +662,7 @@ static void test_task(void) {
     said_n = 0;
     disk.there = false;
     disk.deaf = true;
-    run_s(7);
+    for (int i = 0; i < 7 && state_now() != SEGAP_CARD_NONE; i++) run_s(1);      // noticed at the next look, every 5 s
     CHECK(state_now() == SEGAP_CARD_NONE && strstr(error_now(), "pulled out"));
     run_s(5);
     CHECK(!*error_now());

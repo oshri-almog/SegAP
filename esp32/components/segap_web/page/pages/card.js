@@ -1,7 +1,7 @@
 // SD card: what is stored, its files, format, remove safely.
 {
 const STATE = { off: ["", "Switched off"], none: ["", "No card"], ready: ["good", "Ready"], unreadable: ["bad", "Can't be read"], exfat: ["bad", "Formatted as exFAT: SegAP reads FAT32 only. Format it here"], full: ["warn", "Full: nothing more is stored. Delete files here, or put in a larger card"], readonly: ["bad", "Can't be written any more"], ejected: ["", "Can be taken out"] };
-const DIRS = { logs: "Logs", track: "Track", traffic: "Traffic", config: "Settings (without passwords)", reports: "Reports for the server", images: "Firmware for HaLow boards", crash: "Crash reports" };
+const DIRS = { logs: "Logs", track: "Track", traffic: "Traffic", config: "Settings (without passwords)", reports: "Reports for the server", images: "Firmware for HaLow boards", crash: "Crash reports", signals: "Radio signals", decoded: "Decoded radio messages" };
 let draws, dir = "logs";
 function files() {
   const box = el("ul"), more = el("div"), pick = el("select", {}, Object.entries(DIRS).map(([k, t]) => el("option", { value: k, textContent: t, selected: k === dir })));

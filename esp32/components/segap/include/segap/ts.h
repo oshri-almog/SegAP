@@ -47,6 +47,11 @@ void segap_ts_server_text(char *out, size_t size);      // how the management se
 // The address of another node of the tailnet by its full name ("mgmt.example.ts.net"). ESP_ERR_NOT_FOUND: not known (yet). [any]
 esp_err_t segap_ts_resolve(const char *name, esp_ip4_addr_t *out);
 
+// Whether this tailnet address is a machine that belongs to a person in our own tailnet; login: whose ("ada@example.com"). Not so: tagged
+// machines (all SegAP devices, through which their hotspots' devices come too), machines shared from another tailnet, and those the
+// control server hasn't confirmed since the start. WireGuard sees to it that nobody else can send from this address. [any]
+bool segap_ts_person(esp_ip4_addr_t ip, char login[64]);
+
 // Until there is a session with that node (the first connection to it loses packets otherwise). [waits: timeout_ms]
 esp_err_t segap_ts_warm(esp_ip4_addr_t peer, uint32_t timeout_ms);
 

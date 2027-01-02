@@ -6,6 +6,7 @@
 //   config/2027-01-01_101500-<rev8>.json         the configuration after each change, passwords masked
 //   crash/2027-01-01_101500.txt                  a short crash report
 //   reports/...                                  the agent's, for the time without the server; it removes them itself
+//   signals/2027-01-01.jsonl   decoded/2027-01-01.jsonl   what segap_rtl433 received, one JSON object in each line
 //   images/<sha256>.bin                          the agent's: firmware for HaLow boards; it removes them itself
 // Without a clock "start-0007" stands for the date: the 7th start of this kind on this card.
 #pragma once
@@ -17,13 +18,13 @@
 #define STORE_PATH_MAX  112                 // "dir/name" with the final 0
 #define STORE_LOG_PART  (8u << 20)
 
-typedef enum { STORE_LOGS, STORE_TRAFFIC, STORE_REPORTS, STORE_TRACK, STORE_CONFIG, STORE_CRASH, STORE_IMAGES, STORE_KINDS } store_kind_t;
+typedef enum { STORE_LOGS, STORE_TRAFFIC, STORE_REPORTS, STORE_TRACK, STORE_CONFIG, STORE_CRASH, STORE_IMAGES, STORE_SIGNALS, STORE_DECODED, STORE_KINDS } store_kind_t;
 typedef struct {
     const char *dir;
     uint16_t days;                          // older ones go, 0 = any age (logs: the configuration says)
     uint16_t mb;                            // all together, 0 = no limit
     uint16_t files;                         // 0 = no limit
-    bool spare;                             // may go when the card gets full, in the order of this list
+    bool spare;                             // may go when the card gets full: signals, decoded, then in the order of this list
     const char *head;                       // the first line of a new CSV file
 } store_limits_t;
 extern const store_limits_t store_kinds[STORE_KINDS];

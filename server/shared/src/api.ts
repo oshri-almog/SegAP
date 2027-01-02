@@ -173,6 +173,8 @@ export interface DeviceProfileRef {
 
 /** A SegAP device: a phone (the app, platform "android") or a router (segapd, platform "openwrt"). */
 export interface DeviceSummary {
+  /** The device's own web page at its tailnet address: only a browser in the tailnet can open it. Null: none, or the address isn't known. */
+  pageUrl: string | null;
   id: string;
   name: string;
   siteId: string | null;

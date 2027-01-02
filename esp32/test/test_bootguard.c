@@ -395,7 +395,8 @@ static void test_driver(void) {
     assert(b.mode == 1 && !strcmp(b.rtc.off, "card") && !guard_allows(&b.rtc, 1, "gps") && !guard_allows(&b.rtc, 1, "card"));
     // every optional driver, by its own task or the library's
     static const char *const tasks[][2] = { { "sg_eth", "eth" }, { "w5500_tsk", "eth" }, { "w6100_tsk", "eth" }, { "ch390_tsk", "eth" }, { "dm9051_tsk", "eth" }, { "ksz8851snl_tsk", "eth" },
-        { "emac_rx", "eth" }, { "sg_port", "usbport" }, { "sg_gps", "gps" }, { "sg_store", "card" } };
+        { "emac_rx", "eth" }, { "sg_port", "usbport" }, { "sg_gps", "gps" }, { "sg_store", "card" },
+        { "rtl433", "rtl433" }, { "rtl_433_Receive", "rtl433" }, { "rtl_433_Decoder", "rtl433" } };
     for (size_t i = 0; i < sizeof tasks / sizeof *tasks; i++) {
         b = new_board(true);
         boot(&b, GUARD_RESET_OTHER, true);

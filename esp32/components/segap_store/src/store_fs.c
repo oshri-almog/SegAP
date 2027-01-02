@@ -346,10 +346,14 @@ FRESULT store_fs_space(store_fs_t *s) {
 
 FRESULT store_fs_clean(store_fs_t *s, int64_t now_ms, unsigned log_days, const char *log, const char *track) {
     FRESULT r = FR_OK;
-    for (int k = 0; r == FR_OK && k < STORE_KINDS; k++) {
+    char today[2][STORE_PATH_MAX];
+    store_day_path(today[0], STORE_SIGNALS, now_ms, s->start, 1);
+    store_day_path(today[1], STORE_DECODED, now_ms, s->start, 1);
+    for (int i = 0; r == FR_OK && i < STORE_KINDS; i++) {
+        int k = (STORE_SIGNALS + i) % STORE_KINDS;      // the radio signals first: they are by far the most, the log and the reports stay longer
         store_limits_t limits = store_kinds[k];
         if (k == STORE_LOGS) limits.days = log_days;
-        const char *keep = k == STORE_LOGS ? log : k == STORE_TRACK ? track : NULL;
+        const char *keep = k == STORE_LOGS ? log : k == STORE_TRACK ? track : k == STORE_SIGNALS ? today[0] : k == STORE_DECODED ? today[1] : NULL;
         if (keep) keep = strchr(keep, '/') + 1;
         store_file_t *f;
         int n;

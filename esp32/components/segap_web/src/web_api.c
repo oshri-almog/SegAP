@@ -224,10 +224,12 @@ static esp_err_t get_session(httpd_req_t *r) {
     char address[16];
     snprintf(address, sizeof address, IPSTR, IP2STR(&h.ip));
     cJSON *j = cJSON_CreateObject();
-    bool setup = pass_state == WEB_PASS_NONE;
+    char login[64] = "";
+    bool tailnet = web_by_tailnet(r, login), setup = pass_state == WEB_PASS_NONE && !tailnet;
     cJSON_AddBoolToObject(j, "setup", setup);
     cJSON_AddBoolToObject(j, "admitted", !setup || web_client(r).hotspot);
     cJSON_AddBoolToObject(j, "loggedIn", web_logged_in(r));
+    if (tailnet) cJSON_AddStringToObject(j, "tailnet", login);
     cJSON_AddStringToObject(j, "product", segap_ident()->product);
     cJSON_AddStringToObject(j, "name", segap_ident()->hostname);
     if (setup) {        // where to go when this isn't the hotspot; its name is on the air anyway
@@ -241,7 +243,11 @@ static esp_err_t get_session(httpd_req_t *r) {
 
 static esp_err_t get_status(httpd_req_t *r) {
     segap_usb_watch(20);
-    return ok(r, segap_status_json());
+    cJSON *s = segap_status_json();
+    web_links(s);
+    cJSON_AddBoolToObject(s, "tailnetLogin", web_tailnet_login());
+    cJSON_AddBoolToObject(s, "password", pass_state == WEB_PASS_SET);
+    return ok(r, s);
 }
 
 static esp_err_t get_settings(httpd_req_t *r) {
@@ -459,6 +465,19 @@ static esp_err_t post_crash_erase(httpd_req_t *r) {
     return e == ESP_OK ? done(r) : web_error_from(r, e, "The crash dump could not be removed", NULL);
 }
 
+static esp_err_t post_tailnet_login(httpd_req_t *r) {
+    esp_err_t sent;
+    cJSON *j = body(r, &sent);
+    if (!j) return sent;
+    const cJSON *on = cJSON_GetObjectItemCaseSensitive(j, "on");
+    bool ok_ = cJSON_IsBool(on), yes = cJSON_IsTrue(on);
+    drop(j);
+    if (!ok_) return web_error(r, 400, "invalid", "on must be true or false", NULL);
+    if (!yes && pass_state != WEB_PASS_SET) return web_error(r, 409, "setup", "Choose a password for this page first: without one nobody could open it any more over the network", NULL);
+    if (web_tailnet_login_set(yes) != ESP_OK) return web_error(r, 500, "failed", "It could not be stored", NULL);
+    return done(r);
+}
+
 static esp_err_t post_remote(httpd_req_t *r) {
     esp_err_t sent;
     cJSON *j = body(r, &sent);
@@ -573,6 +592,7 @@ static const struct { httpd_method_t method; const char *path; esp_err_t (*handl
     { HTTP_GET, "crash", get_crash, false },
     { HTTP_POST, "crash/erase", post_crash_erase, false },
     { HTTP_POST, "remote", post_remote, false },
+    { HTTP_POST, "tailnet-login", post_tailnet_login, false },
     { HTTP_POST, "reset", post_reset, false },
 };
 
@@ -599,7 +619,7 @@ esp_err_t web_api(httpd_req_t *r) {
         return known ? web_error(r, 405, "invalid", "Not this method", NULL) : web_error(r, 404, "unavailable", "There is no such call", NULL);
     }
     if (r->method != HTTP_GET && !from_page(r)) return web_error(r, 403, "forbidden", "Send the header X-Requested-With: segap", NULL);
-    bool setup = pass_state == WEB_PASS_NONE;
+    bool setup = pass_state == WEB_PASS_NONE && !web_by_tailnet(r, NULL);
     if (setup && routes[i].handler != get_session && !web_client(r).hotspot) {
         return web_error(r, 403, "setup_hotspot", "This device isn't set up yet. Connect to its hotspot to do that.", NULL);
     }

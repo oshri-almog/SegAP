@@ -1,10 +1,11 @@
-# pack.py <index.html> <page_data.c>: compresses the setup page into a C array (every build system can compile that), and writes
+# pack.py <index.html> <page_data.c> [<name>, default "page"]: compresses the setup page into a C array (every build system can compile that), and writes
 # the Content-Security-Policy that allows exactly its one script and its one style, so that text from outside (a network's name)
 # can never run as code. Leaves the file alone when nothing changed.
 # parts.json beside index.html names the files that take the place of <!--style--> and <!--script--> in it, in this order.
 import base64, gzip, hashlib, json, os, re, sys
 
-source, target = sys.argv[1:]
+source, target = sys.argv[1:3]
+name = sys.argv[3] if len(sys.argv) > 3 else "page"
 folder = os.path.dirname(os.path.abspath(source))
 
 def read(name):
@@ -27,13 +28,13 @@ policy = (f"default-src 'none'; script-src {allowed('script')}; style-src {allow
           "form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
 data = gzip.compress(html.encode(), 9, mtime=0)
 lines = "\n".join("    " + ",".join(map(str, data[i:i + 32])) + "," for i in range(0, len(data), 32))
-text = f'''// Made by pack.py from page/index.html
-#include "page_data.h"
-const char page_csp[] = "{policy}";
-const unsigned char page_gz[] = {{
+text = f'''// Made by pack.py from page/{os.path.basename(source)}
+{'#include "page_data.h"' if name == 'page' else f'#include <stddef.h>\nextern const char {name}_csp[];\nextern const unsigned char {name}_gz[];\nextern const size_t {name}_gz_size;'}
+const char {name}_csp[] = "{policy}";
+const unsigned char {name}_gz[] = {{
 {lines}
 }};
-const size_t page_gz_size = sizeof page_gz;
+const size_t {name}_gz_size = sizeof {name}_gz;
 '''
 if not os.path.exists(target) or open(target, encoding="utf-8").read() != text:
     with open(target, "w", encoding="utf-8", newline="\n") as f:

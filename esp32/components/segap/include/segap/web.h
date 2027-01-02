@@ -14,6 +14,9 @@ esp_err_t segap_web_start(void);    // [start]
 // web server's task: longer than 1 s of work belongs elsewhere. [any]
 esp_err_t segap_web_register(const httpd_uri_t *uri, bool login);
 
+// An entry in the setup page's menu that leads to a page of the project ("/sensor"). The texts must stay valid. At most 4. [any]
+esp_err_t segap_web_link(const char *title, const char *uri);
+
 // The setup page has no password yet. While that is so, segap_net can let DNS on the hotspot lead every name to the board: phones
 // then open the setup page by themselves. [any]
 bool segap_web_in_setup(void);
