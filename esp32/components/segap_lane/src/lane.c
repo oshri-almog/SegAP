@@ -87,7 +87,10 @@ static void control(uint8_t kind, const uint8_t *body, size_t n) {
         if (since) answered(since);
         taskENTER_CRITICAL(&mux);
         memcpy(&told, body, sizeof told);
-        if (n >= sizeof told + sizeof rcp) memcpy(&rcp, body + sizeof told, sizeof rcp);
+        if (n > sizeof told) {          // an earlier or a later version may have less or more here
+            memset(&rcp, 0, sizeof rcp);
+            memcpy(&rcp, body + sizeof told, n - sizeof told < sizeof rcp ? n - sizeof told : sizeof rcp);
+        }
         told_at = now ? now : 1;
         taskEXIT_CRITICAL(&mux);
     } else if (kind == (LANE_RCP | LANE_ANSWER) && n >= sizeof(lane_rcp_answer_t)) {
@@ -300,6 +303,7 @@ void segap_lane_status(segap_lane_status_t *out) {
     out->rcp.lost_in = x.lost_in;
     out->rcp.lost_out = x.lost_out;
     out->rcp.heap = x.heap;
+    out->rcp.stack_left = x.stack_left;
 }
 
 void segap_lane_ask(void) { if (has_task) xQueueSend(queue, &(frame_t){ 0 }, 0); }

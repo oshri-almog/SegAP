@@ -176,7 +176,7 @@ static void radio_takes(const uint8_t *d, size_t n) {
     if (h.channel == LANE_CH_SPINEL) { CHECK(h.kind == LANE_SPINEL_DATA && n && n <= LANE_SPINEL_MAX); rf.stream += n; if (rf.on) stream_in(d, n); return; }
     CHECK(h.channel == LANE_CH_CONTROL);
     if (h.kind == LANE_STATUS) {
-        struct __attribute__((packed)) { lane_status_t s; lane_status_rcp_t r; } a = { { .uptime_s = 7, .heap_free = 50000 }, { rf.on, 0, rf.starts, 11, 12, 13, 14, 15 } };
+        struct __attribute__((packed)) { lane_status_t s; lane_status_rcp_t r; } a = { { .uptime_s = 7, .heap_free = 50000 }, { rf.on, 0, rf.starts, 11, 12, 13, 14, 15, 16 } };
         say(LANE_CH_CONTROL, LANE_STATUS | LANE_ANSWER, &a, sizeof a - (ann.abilities & LANE_CAN_RCP ? 0 : sizeof a.r), 1);
     } else if (h.kind == LANE_RCP) {
         CHECK(n == 1 && (ann.abilities & LANE_CAN_RCP));
@@ -245,7 +245,7 @@ static void switching(void) {
     CHECK(rcp(true) == ESP_OK && rf.on && rf.starts == 1);
     vTaskDelay(10);
     segap_lane_status(&st);
-    CHECK(st.rcp.state == LANE_RCP_RUNNING && st.rcp.starts == 1 && st.rcp.in == 11 && st.rcp.out == 12 && st.rcp.lost_in == 13 && st.rcp.lost_out == 14 && st.rcp.heap == 15);
+    CHECK(st.rcp.state == LANE_RCP_RUNNING && st.rcp.starts == 1 && st.rcp.in == 11 && st.rcp.out == 12 && st.rcp.lost_in == 13 && st.rcp.lost_out == 14 && st.rcp.heap == 15 && st.rcp.stack_left == 16);
     CHECK(rcp(true) == ESP_OK && rf.starts == 1 && rcp(false) == ESP_OK && !rf.on);
     rf.refuse = LANE_RCP_NO_MEMORY;
     CHECK(rcp(true) == ESP_FAIL && strstr(why.text, "too little memory"));
@@ -263,7 +263,7 @@ static void switching(void) {
 }
 
 // ---------------------------------------------------------------- the device
-static int nobody_opens(const char *path, int flags, int mode) { CHECK(!"UART 4 itself is opened"); return -1; }
+static int nobody_opens(const char *path, int flags, int mode) { CHECK(!"UART 2 itself is opened"); return -1; }
 static int other_access(const char *path, int mode) { errno = EACCES; return -1; }
 
 static int waited;                  // ms
@@ -285,14 +285,14 @@ static void device(void) {
     static const esp_vfs_dir_ops_t dir = { .access = other_access };
     static const esp_vfs_fs_ops_t others = { .open = nobody_opens, .dir = &dir };
     CHECK(esp_vfs_register_fs("/dev/uart", &others, ESP_VFS_FLAG_STATIC, NULL) == ESP_OK);
-    CHECK(vfs_access("/dev/uart/4", F_OK) < 0);
+    CHECK(vfs_access("/dev/uart/2", F_OK) < 0);
     CHECK(segap_lane_uart_start() == ESP_OK && segap_lane_uart_start() == ESP_OK);
-    CHECK(!vfs_access("/dev/uart/4", F_OK) && !vfs_access("/dev/uart/4", R_OK | W_OK) && vfs_access("/dev/uart/4", X_OK) && vfs_access("/dev/uart/1", F_OK));
+    CHECK(!vfs_access("/dev/uart/2", F_OK) && !vfs_access("/dev/uart/2", R_OK | W_OK) && vfs_access("/dev/uart/2", X_OK) && vfs_access("/dev/uart/1", F_OK));
     say(LANE_CH_SPINEL, LANE_SPINEL_DATA, "before", 6, 1);
     vTaskDelay(5);
-    int fd = vfs_open("/dev/uart/4", O_RDWR | O_NONBLOCK);
+    int fd = vfs_open("/dev/uart/2", O_RDWR | O_NONBLOCK);
     uint8_t b[3000];
-    CHECK(fd >= 0 && vfs_open("/dev/uart/4", O_RDWR) < 0 && errno == EBUSY && vfs_open("/dev/uart/4/x", O_RDWR) < 0 && errno == ENOENT);
+    CHECK(fd >= 0 && vfs_open("/dev/uart/2", O_RDWR) < 0 && errno == EBUSY && vfs_open("/dev/uart/2/x", O_RDWR) < 0 && errno == ENOENT);
     opened -= 2;
     CHECK(esp_vfs_fcntl_r(NULL, fd, F_GETFL, 0) == (O_RDWR | O_NONBLOCK) && !esp_vfs_fcntl_r(NULL, fd, F_SETFL, O_NONBLOCK) && esp_vfs_fcntl_r(NULL, fd, F_GETFD, 0) < 0);
     errno = 0;
@@ -340,7 +340,7 @@ static void device(void) {
     CHECK(!vfs_close(fd));
     say(LANE_CH_SPINEL, LANE_SPINEL_DATA, "late", 4, 1);
     vTaskDelay(3);
-    CHECK((fd = vfs_open("/dev/uart/4", O_RDWR | O_NONBLOCK)) >= 0 && vfs_read(fd, b, 9) == -1 && !vfs_close(fd) && !opened);
+    CHECK((fd = vfs_open("/dev/uart/2", O_RDWR | O_NONBLOCK)) >= 0 && vfs_read(fd, b, 9) == -1 && !vfs_close(fd) && !opened);
 }
 
 // ---------------------------------------------------------------- OpenThread's host side over it

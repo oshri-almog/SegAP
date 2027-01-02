@@ -375,6 +375,8 @@ static void tick(void *arg) {       // in the stack's task
     }
 }
 
+void zb_queue_ours(void);        // zb_queue.c
+
 static void every_second(void *arg) {
     if (state == RUNNING && !zb_radio_waits && !atomic_exchange(&ticking, true) && esp_zigbee_task_queue_post(tick, NULL) != ESP_OK) ticking = false;
 }
@@ -416,6 +418,7 @@ static void stack(void *arg) {
     zb_radio_task(xTaskGetCurrentTaskHandle());
     int64_t t = ms();
     size_t internal = heap_caps_get_free_size(INTERNAL), psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    zb_queue_ours();
     esp_err_t e = esp_zigbee_init(&c);
     if (e == ESP_OK) {
         ezb_aps_secur_enable_distributed_security(false);

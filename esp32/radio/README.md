@@ -46,11 +46,12 @@ Fixed = IRAM, data and bss, gone whether used or not; the chip has one memory fo
 | Image | Fixed |
 |---|---|
 | number 1 of 0.4.0, ESP-IDF 5.5.5, no RCP | 168,360 |
-| this source | 184,112 |
-| this source without Wi-Fi's IRAM options (first line below) | 157,968 |
+| number 3, released with 0.4.0: Wi-Fi's IRAM options off, no RCP | 144,820 |
+| this source (trial 24) | 160,016 |
+| the same with `sdkconfig.multipan` | about 2,900 more |
 
-The RCP with its driver has 15,467 of it (IRAM 7,622, data 1,576, bss 6,269). When it starts it takes about 7 KB of heap more: its task 4.4 KB, the stream 2.1 KB, queue, locks and
-device numbers below 1 KB (read in the sources; `lane_status_rcp_t.heap` says what it really was).
+The RCP with its driver has 15,467 of it (IRAM 7,622, data 1,576, bss 6,269). When it starts it takes about 8 KB of heap more: its task 5.4 KB, the stream 2.1 KB, queue, locks and
+device numbers below 1 KB (read in the sources; `lane_status_rcp_t.heap` says what it really was, `stack_left` how much of the task's stack was never used).
 
 What is in `sdkconfig.segap` and `segap_ot_config.h` for it already, as it costs nothing: 10 receive buffers of 20 (about 1,900), smaller stream buffers (2,048), the driver's "timing
 optimization" off (3,300), no encrypted flash (830), ring buffers in flash (1,170).
@@ -59,12 +60,12 @@ Not done, because each has a price:
 
 | Setting | Frees | Price |
 |---|---|---|
-| `ESP_WIFI_IRAM_OPT`, `_RX_IRAM_OPT`, `_EXTRA_IRAM_OPT`, `_SLP_IRAM_OPT`, `PM_SLP_IRAM_OPT` = n | 26,144 fixed | Wi-Fi's speed: measure it |
+| `ESP_WIFI_EXTRA_IRAM_OPT`, `PM_SLP_IRAM_OPT` = n, beside Wi-Fi's three that are off already | 2,048 fixed | not measured |
 | `ESP_SDIO_RX_Q_SIZE` 20 to 10 | 15,360 fixed | speed towards the radio; frames wait on the ESP32-P4 |
 | `ESP_SDIO_TX_Q_SIZE` 20 to 10 | 15,360 heap, taken at the start | speed towards the ESP32-P4, more waiting in Wi-Fi's buffers |
-| `SPI_FLASH_ROM_IMPL` = y | up to 10,000 fixed (estimated) | the flash driver of the chip's ROM: try an update and the settings first |
-| `HEAP_PLACE_FUNCTION_INTO_FLASH` = y | 1,300 fixed (estimated) | not while the flash is written: Wi-Fi's interrupt may ask for memory then |
+| `SPI_FLASH_ROM_IMPL` = y | 12,850 fixed | the flash driver of the chip's ROM: try an update and the settings first |
+| `HEAP_PLACE_FUNCTION_INTO_FLASH` = y | 1,300 fixed | ESP-IDF allows it only when no interrupt asks for memory while the flash is written; not checked for Wi-Fi |
 | ESP-Hosted's buffer for one long request, 8,192 (`r` in `esp_hosted_coprocessor.c`) | up to 6,000 fixed (estimated) | a change in ESP-Hosted, and the longest request must be known |
 | fewer Wi-Fi send buffers (the ESP32-P4 sends the number) | 1,600 heap each under load (estimated) | 20 instead of 32: 1.2 instead of 1.9 MB/s |
 
-No lwIP is linked. ESP-Hosted's memory monitor and peer data cost flash only. ESP32-C6: 192,688 before, 207,576 now.
+No lwIP is linked. ESP-Hosted's memory monitor and peer data cost flash only. ESP32-C6: 150,604 with number 3, 165,180 now.

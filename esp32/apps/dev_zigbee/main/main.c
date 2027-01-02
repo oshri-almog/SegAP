@@ -48,11 +48,11 @@ static void show_radio(void) {
     if (s.known) {
         printf("radio: up %lu s, memory %lu free, %lu lowest, %lu largest block; it lost %lu in %lu out; Wi-Fi channel %d\n", (unsigned long)s.uptime_s,
             (unsigned long)s.heap_free, (unsigned long)s.heap_lowest, (unsigned long)s.heap_block, (unsigned long)s.radio_lost_in, (unsigned long)s.radio_lost_out, s.wifi_channel);
-        printf("radio: RCP started %d times and took %lu bytes of memory; stream %lu in, %lu out, lost %lu in %lu out (bytes)\n", s.rcp.starts, (unsigned long)s.rcp.heap,
-            (unsigned long)s.rcp.in, (unsigned long)s.rcp.out, (unsigned long)s.rcp.lost_in, (unsigned long)s.rcp.lost_out);
+        printf("radio: RCP started %d times and took %lu bytes of memory, %lu bytes of its stack never used; stream %lu in, %lu out, lost %lu in %lu out (bytes)\n", s.rcp.starts, (unsigned long)s.rcp.heap,
+            (unsigned long)s.rcp.stack_left, (unsigned long)s.rcp.in, (unsigned long)s.rcp.out, (unsigned long)s.rcp.lost_in, (unsigned long)s.rcp.lost_out);
     }
     printf("radio: RCP %s, reason %d\n", s.rcp.state < 3 ? rcp[s.rcp.state] : "?", s.rcp.reason);
-    printf("radio: /dev/uart/4 %s, %lu read, %lu written, lost %lu in %lu out, at most %lu waiting\n", u.open ? "open" : "closed", (unsigned long)u.in, (unsigned long)u.out,
+    printf("radio: /dev/uart/2 %s, %lu read, %lu written, lost %lu in %lu out, at most %lu waiting\n", u.open ? "open" : "closed", (unsigned long)u.in, (unsigned long)u.out,
         (unsigned long)u.lost_in, (unsigned long)u.lost_out, (unsigned long)u.most);
 }
 

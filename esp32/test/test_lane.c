@@ -55,7 +55,7 @@ static int rcp_starts;
 void segap_rcp_cp_start(void) { rcp_starts++; }
 uint8_t segap_rcp_cp_ability(void) { return rcp_ability; }
 lane_rcp_answer_t segap_rcp_cp_switch(bool on) { rcp_asked++; rcp_on = on; return (lane_rcp_answer_t){ on ? LANE_RCP_RUNNING : LANE_RCP_OFF, 0 }; }
-void segap_rcp_cp_status(lane_status_rcp_t *s) { *s = (lane_status_rcp_t){ .state = rcp_on ? LANE_RCP_RUNNING : LANE_RCP_OFF, .starts = 7, .heap = 9000 }; }
+void segap_rcp_cp_status(lane_status_rcp_t *s) { *s = (lane_status_rcp_t){ .state = rcp_on ? LANE_RCP_RUNNING : LANE_RCP_OFF, .starts = 7, .heap = 9000, .stack_left = 1500 }; }
 
 // ---------------------------------------------------------------- the bus
 int hci_rx_handler(uint8_t *buf, size_t len);
@@ -344,10 +344,10 @@ static void rcp(void) {
     vTaskDelay(21000);
     lane_status_t s;
     lane_status_rcp_t r;
-    CHECK(last_control.n == 4 + 32 + 24 && d[1] == (LANE_STATUS | LANE_ANSWER));
+    CHECK(last_control.n == 4 + 32 + 28 && d[1] == (LANE_STATUS | LANE_ANSWER));
     memcpy(&s, d + 4, sizeof s);
     memcpy(&r, d + 4 + sizeof s, sizeof r);
-    CHECK(s.rcp == 1 && s.heap_free == 66000 && r.state == LANE_RCP_RUNNING && r.starts == 7 && r.heap == 9000 && state() == SEGAP_LANE_UP && st.known);
+    CHECK(s.rcp == 1 && s.heap_free == 66000 && r.state == LANE_RCP_RUNNING && r.starts == 7 && r.heap == 9000 && r.stack_left == 1500 && state() == SEGAP_LANE_UP && st.known);
     CHECK(segap_lane_send(LANE_CH_CONTROL, LANE_RCP, NULL, 0) == ESP_OK);      // no body
     vTaskDelay(5);
     CHECK(rcp_asked == 1 && d[4] == LANE_RCP_RUNNING && d[5] == LANE_RCP_BAD_ASK);

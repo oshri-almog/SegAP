@@ -1,5 +1,5 @@
-idf_component_register(SRCS "main.c" "wifi.c" "zb.c" "zb_radio.c" "zb_again.cpp" "zcl_text.c"
-    PRIV_REQUIRES segap segap_lane segap_radio esp_wifi esp_netif esp_event nvs_flash esp_timer esp_driver_uart console vfs espcoredump esp_app_format openthread esp-zigbee-lib)
+idf_component_register(SRCS "main.c" "wifi.c" "zb.c" "zb_radio.c" "zb_again.cpp" "zb_queue.c" "zcl_text.c"
+    PRIV_REQUIRES segap segap_lane segap_radio esp_wifi esp_netif esp_event nvs_flash esp_timer esp_driver_uart console vfs espcoredump esp_app_format openthread esp-zigbee-lib esp_http_client lwip)
 
 # zb_again.cpp: two calls between files of OpenThread lead there. It needs their private headers
 idf_component_get_property(ot openthread COMPONENT_LIB)

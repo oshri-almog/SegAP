@@ -1,7 +1,7 @@
-// The RCP's byte stream as the device /dev/uart/4. See segap/lane.h.
+// The RCP's byte stream as the device /dev/uart/2. See segap/lane.h.
 //
 // ESP-IDF's spinel code opens "/dev/uart/<number>" and then uses read, write, select and close (openthread/src/spinel/esp_radio_spinel_uart_transport.cpp,
-// and esp-zigbee-lib's esp_zigbee_radio_spinel_uart.c). Its VFS gives a path to the longest prefix that fits, so this device stands in front of UART 4
+// and esp-zigbee-lib's esp_zigbee_radio_spinel_uart.c). Its VFS gives a path to the longest prefix that fits, so this device stands in front of UART 2
 // while all others stay ESP-IDF's. What fails here ends the program there (ESP_ERROR_CHECK): write takes everything, read says EAGAIN or has data.
 #include <errno.h>
 #include <fcntl.h>

@@ -17,6 +17,7 @@ typedef int BaseType_t;
 #define pdPASS 1
 #define portMAX_DELAY 0xFFFFFFFFu
 #define pdMS_TO_TICKS(x) (x)
+typedef struct task *TaskHandle_t;
 SemaphoreHandle_t xSemaphoreCreateBinary(void);
 int xSemaphoreTake(SemaphoreHandle_t s, uint32_t ticks);
 int xSemaphoreGive(SemaphoreHandle_t s);
@@ -24,7 +25,8 @@ StreamBufferHandle_t xStreamBufferCreate(size_t n, size_t trigger);
 size_t xStreamBufferSpacesAvailable(StreamBufferHandle_t s);
 size_t xStreamBufferSend(StreamBufferHandle_t s, const void *d, size_t n, uint32_t ticks);
 size_t xStreamBufferReceive(StreamBufferHandle_t s, void *d, size_t n, uint32_t ticks);
-int xTaskCreate(void (*fn)(void *), const char *name, uint32_t stack, void *arg, int prio, void *handle);
+int xTaskCreate(void (*fn)(void *), const char *name, uint32_t stack, void *arg, int prio, TaskHandle_t *handle);
+uint32_t uxTaskGetStackHighWaterMark(TaskHandle_t t);
 void vTaskDelete(void *t);
 // ESP-IDF
 #define MALLOC_CAP_8BIT 4

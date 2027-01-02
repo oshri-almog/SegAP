@@ -24,7 +24,9 @@
 #include "segap_lane_cp.h"
 #include "utils/uart.h"
 
-#define STACK       4096            // ESP-Hosted's own RCP has 3072, without our sending in it
+// Its deepest place is the radio's first calibration, which is here when Wi-Fi wasn't started before: about 3,200 bytes by the image, without what the
+// chip's ROM takes. Espressif's 3072 are for images with the short printf. lane_status_rcp_t.stack_left tells what was really left
+#define STACK       5120
 #define IN_ROOM     (2 * LANE_SPINEL_MAX)
 #define HEAP_MIN    (20 * 1024)     // below this it isn't tried: OpenThread and the driver stop the chip, and Wi-Fi with it, when they get none
 #define BLOCK_MIN   (STACK + 1024)
@@ -37,6 +39,7 @@ static bool there;                  // OpenThread has started, and stays
 static StreamBufferHandle_t in;     // written by ESP-Hosted's receiving task, read by OpenThread's
 static atomic_bool posted;          // take_in() waits in OpenThread's queue: one at a time, so that queue is never full
 static SemaphoreHandle_t done;
+static TaskHandle_t task;
 static uint16_t starts;
 static uint32_t heap;
 static atomic_uint in_n, out_n, lost_in, lost_out;     // bytes
@@ -139,7 +142,7 @@ static uint8_t begin(void) {
     }
     xSemaphoreTake(done, 0);
     // Below the lane and ESP-NOW: a Zigbee frame takes 4 ms in the air, and the driver acknowledges it by itself
-    if (xTaskCreate(rcp_task, "segap_rcp", STACK, NULL, CONFIG_ESP_HOSTED_DEFAULT_TASK_PRIORITY - 3, NULL) != pdPASS) return LANE_RCP_NO_MEMORY;
+    if (xTaskCreate(rcp_task, "segap_rcp", STACK, NULL, CONFIG_ESP_HOSTED_DEFAULT_TASK_PRIORITY - 3, &task) != pdPASS) return LANE_RCP_NO_MEMORY;
     xSemaphoreTake(done, portMAX_DELAY);
     if (!there) return LANE_RCP_NO_START;
     uint32_t after = esp_get_free_heap_size();
@@ -174,7 +177,8 @@ uint8_t segap_rcp_cp_ability(void) {
 }
 
 void segap_rcp_cp_status(lane_status_rcp_t *s) {
-    *s = (lane_status_rcp_t){ .state = state, .reason = reason, .starts = starts, .in = in_n, .out = out_n, .lost_in = lost_in, .lost_out = lost_out, .heap = heap };
+    *s = (lane_status_rcp_t){ .state = state, .reason = reason, .starts = starts, .in = in_n, .out = out_n, .lost_in = lost_in, .lost_out = lost_out, .heap = heap,
+        .stack_left = there ? uxTaskGetStackHighWaterMark(task) : 0 };
 }
 
 void segap_rcp_cp_start(void) { lane_cp_listen(LANE_CH_SPINEL, on_lane); }

@@ -1,4 +1,11 @@
 // Wi-Fi beside Zigbee, for experiment E5. Off until asked for: then the radio has no Wi-Fi at all. Names and passwords are only kept in memory.
+#include <stdatomic.h>
+#include <stdlib.h>
+#include "esp_http_client.h"
+#include "esp_timer.h"
+#include "ping/ping_sock.h"
+#include "lwip/netdb.h"
+#include "freertos/semphr.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,6 +90,54 @@ void wifi_print(void) {
     printf("; power save %s\n", !started ? "-" : ap_on || ps == WIFI_PS_NONE ? "none" : "min");
 }
 
+
+// ---------------------------------------------------------------- what Wi-Fi itself still does: wifi ping, wifi get
+
+static SemaphoreHandle_t ping_over;
+static void pinged(esp_ping_handle_t h, void *arg) { xSemaphoreGive(ping_over); }
+
+static void ping(const char *host, int n) {
+    struct addrinfo want = { .ai_family = AF_INET }, *found = NULL;
+    if (getaddrinfo(host, NULL, &want, &found) || !found) { printf("wifi: %s has no address\n", host); return; }
+    esp_ping_config_t c = ESP_PING_DEFAULT_CONFIG();
+    c.count = n;
+    c.interval_ms = 200;
+    c.target_addr.type = IPADDR_TYPE_V4;
+    c.target_addr.u_addr.ip4.addr = ((struct sockaddr_in *)found->ai_addr)->sin_addr.s_addr;
+    freeaddrinfo(found);
+    if (!ping_over) ping_over = xSemaphoreCreateBinary();
+    esp_ping_handle_t h;
+    if (esp_ping_new_session(&c, &(esp_ping_callbacks_t){ .on_ping_end = pinged }, &h) != ESP_OK) { printf("wifi: no ping\n"); return; }
+    esp_ping_start(h);
+    xSemaphoreTake(ping_over, portMAX_DELAY);
+    uint32_t sent = 0, back = 0, ms = 0;
+    esp_ping_get_profile(h, ESP_PING_PROF_REQUEST, &sent, sizeof sent);
+    esp_ping_get_profile(h, ESP_PING_PROF_REPLY, &back, sizeof back);
+    esp_ping_get_profile(h, ESP_PING_PROF_DURATION, &ms, sizeof ms);
+    printf("wifi: ping: %lu of %lu back, %lu ms in all\n", (unsigned long)back, (unsigned long)sent, (unsigned long)ms);
+    esp_ping_delete_session(h);
+}
+
+static atomic_bool loading;
+static void load(void *arg) {           // in a task of its own: pings of Zigbee go on meanwhile
+    int secs = (int)(intptr_t)arg;
+    int64_t t = esp_timer_get_time(), end = t + secs * 1000000LL, bytes = 0;
+    int errors = 0;
+    char *b = malloc(4096);
+    while (b && esp_timer_get_time() < end) {
+        esp_http_client_config_t c = { .url = "http://speed.cloudflare.com/__down?bytes=20000000", .timeout_ms = 5000, .buffer_size = 4096 };
+        esp_http_client_handle_t h = esp_http_client_init(&c);
+        int n = -1;
+        if (esp_http_client_open(h, 0) == ESP_OK && esp_http_client_fetch_headers(h) >= 0) while ((n = esp_http_client_read(h, b, 4096)) > 0) { bytes += n; if (esp_timer_get_time() > end) break; }
+        if (n < 0) errors++;
+        esp_http_client_cleanup(h);
+    }
+    free(b);
+    printf("wifi: download: %lld KB in %lld s = %lld KB/s, %d errors\n", bytes / 1000, (esp_timer_get_time() - t) / 1000000, bytes * 1000 / (esp_timer_get_time() - t + 1), errors);
+    loading = false;
+    vTaskDelete(NULL);
+}
+
 void wifi_command(int n, char **w) {
     const char *what = n > 1 ? w[1] : "";
     if (n == 1) { wifi_print(); return; }
@@ -99,9 +154,13 @@ void wifi_command(int n, char **w) {
         address.addr = 0;
         if (started) { esp_wifi_disconnect(); e = esp_wifi_stop(); was_off = true; }
         started = false;
+    } else if (!strcmp(what, "ping") && n >= 3) { ping(w[2], n > 3 ? atoi(w[3]) : 50); return; }
+    else if (!strcmp(what, "get")) {
+        if (!atomic_exchange(&loading, true)) xTaskCreate(load, "load", 6144, (void *)(intptr_t)(n > 2 ? atoi(w[2]) : 20), 4, NULL);
+        return;
     } else if (!strcmp(what, "ps") && n == 3) {
         ps = strcmp(w[2], "none") ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE;
         if (started) e = esp_wifi_set_ps(ap_on ? WIFI_PS_NONE : ps);
-    } else { printf("wifi sta <name> [password] | wifi ap <name> [password] [channel] | wifi off | wifi ps none|min\n"); return; }
+    } else { printf("wifi sta <name> [password] | wifi ap <name> [password] [channel] | wifi off | wifi ps none|min | wifi ping <host> [n] | wifi get [seconds]\n"); return; }
     printf("wifi: %s\n", e == ESP_OK ? "ok" : esp_err_to_name(e));
 }

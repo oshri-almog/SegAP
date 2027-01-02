@@ -36,10 +36,10 @@ zb: the stack runs as coordinator after ... ms, memory taken: ... internal, ... 
 zb: looking for a quiet channel and a free network number
 zb: network formed: coordinator, channel 15, PAN 0x...., own address 0x0000
 ```
-This alone proves the whole way: lane, device, spinel, RCP. Then `radio`: RCP running, its stream lost 0 in 0 out, `/dev/uart/4 open`, lost 0. Note the radio's memory
-(free, lowest) and "took ... bytes". `zb info`: memory here, NVS entries.
+This alone proves the whole way: lane, device, spinel, RCP. Then `radio`: RCP running, its stream lost 0 in 0 out, `/dev/uart/2 open`, lost 0. Note the radio's memory
+(free, lowest), "took ... bytes" and how much of the RCP's stack was never used: less than 500 is too little (`STACK` in `segap_rcp_cp.c`). `zb info`: memory here, NVS entries.
 
-**2. A device.** `zb open 120`, and on the partner board (`images-zb/PARTNER.md`) `role lamp`, `channel 15`, `join`. Here:
+**2. A device.** `zb open 120`, and on the partner board (`images-zb/PARTNER.md`) `channel 15`, `role lamp` (it restarts, and only then the channel counts), `join`. Here:
 ```
 zb: open for 120 s
 zb: device 0x.... (................) has joined, capability 0x8e
@@ -82,7 +82,8 @@ Changing between coordinator, router and end device forgets the network before; 
 **7. Clean up.** `zb leave`, `zb stop`, `zb erase`, then SegAP again.
 
 ## If it goes wrong
-- `zb: BROKEN: ...`: OpenThread would have ended the program. The rest still works: `radio`, then `restart`.
+- `zb: BROKEN: ...`: OpenThread would have ended the program. The rest still works: `radio`, then `restart`. If a command noticed it (`zb info` asks the radio
+  too), the board restarts by itself.
 - `zb: the stack is busy: it waits for the radio`: see 4. `radio` says whether the link is up.
 - No answer after a command at all: the crash, if any, is in the partition `coredump` (0xfe0000, 128 KB); keep `dev_zigbee.elf`.
 - `log * warn` makes the library's own lines fewer, `log OPENTHREAD info` more.
@@ -90,7 +91,7 @@ Changing between coordinator, router and end device forgets the network before; 
 ## Sizes (build of 2 January 2027, ESP-IDF 5.5.6, from the .map)
 | | |
 |---|---|
-| this app | 1,136,800 bytes, of a slot of 4 MB |
+| this app | 1,136,976 bytes, of a slot of 4 MB |
 | what Zigbee adds in flash | about 264 KB: the library 202 KB, OpenThread's spinel part 37 KB, C++ 2 KB, their texts 23 KB |
 | internal memory, fixed | 7.3 KB (OpenThread 5.9, the library 1.4) |
 | internal memory when it runs | the task's stack 8 KB, the idle UART driver about 1.5 KB, and the stack's own heap: the start line and `zb info` tell |

@@ -62,6 +62,7 @@ typedef struct __attribute__((packed)) {
     uint32_t in, out;           // bytes of the stream from and to the ESP32-P4
     uint32_t lost_in, lost_out; // bytes that found no room, or came while it was off
     uint32_t heap;              // bytes of heap that its first start took; 0 = never started
+    uint32_t stack_left;        // bytes of its task's stack that were never used; 0 = never started
 } lane_status_rcp_t;
 
 // The 802.15.4 radio for Zigbee or Thread: OpenThread's RCP. Its stream (spinel frames in HDLC, as on a UART) goes over LANE_CH_SPINEL. The RCP and
@@ -138,7 +139,7 @@ typedef struct __attribute__((packed)) {
 #define LANE_NOW_BATCH      1400    // bytes: a message goes out when it has that many, or LANE_NOW_BATCH_MS after its first frame
 #define LANE_NOW_BATCH_MS   10
 
-_Static_assert(sizeof(lane_announce_t) == 8 && sizeof(lane_head_t) == 4 && sizeof(lane_status_t) == 32 && sizeof(lane_status_rcp_t) == 24, "the lane's layout");
+_Static_assert(sizeof(lane_announce_t) == 8 && sizeof(lane_head_t) == 4 && sizeof(lane_status_t) == 32 && sizeof(lane_status_rcp_t) == 28, "the lane's layout");
 _Static_assert(sizeof(lane_now_state_t) == 4 && sizeof(lane_now_state_answer_t) == 14 && sizeof(lane_now_send_t) == 8 && sizeof(lane_now_sent_t) == 7, "the lane's layout");
 _Static_assert(sizeof(lane_now_frames_t) == 6 && sizeof(lane_now_frame_t) == 12, "the lane's layout");
 _Static_assert(sizeof(lane_now_frames_t) + sizeof(lane_now_frame_t) + LANE_NOW_DATA_MAX <= LANE_BODY_MAX, "the largest frame fits");

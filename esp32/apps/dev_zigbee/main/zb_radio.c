@@ -5,6 +5,7 @@
 // radio that restarts: the stack stands still meanwhile and then goes on with its network. The other two callbacks are the end: after them, and
 // after a few failures in a row, OpenThread calls exit(). Its task is then held for good instead, with the stack's lock: the rest goes on.
 #include <stdio.h>
+#include <stdlib.h>
 #include "app.h"
 #include "esp_radio_spinel.h"
 #include "esp_system.h"
@@ -27,8 +28,13 @@ static void failed(void) {
     printf("zb: the radio is back, Zigbee goes on\n");
 }
 
-static void stop_here(const char *why) {
+// A command may ask the radio too ("zb info": the sending power). The console can't be held, it has to take "restart"
+static void __attribute__((noreturn)) stop_here(const char *why) {
     zb_radio_broken = why;
+    if (xTaskGetCurrentTaskHandle() != task) {
+        printf("zb: BROKEN: %s. It was a command that noticed it: this board restarts\n", why);
+        abort();
+    }
     printf("zb: BROKEN: %s. Zigbee stands still until \"restart\"\n", why);
     for (;;) vTaskSuspend(NULL);
 }
@@ -40,8 +46,7 @@ static void no_reset(void) { stop_here("the radio's RCP can't be reset"); }
 void __wrap_exit(int code) __attribute__((noreturn));
 void __wrap_exit(int code) {
     printf("zb: OpenThread's spinel code gives up, exit code %d\n", code);
-    if (xTaskGetCurrentTaskHandle() == task) stop_here("OpenThread's spinel code gave up");
-    abort();
+    stop_here("OpenThread's spinel code gave up");
 }
 
 esp_err_t zb_radio_start(segap_why_t *why) {

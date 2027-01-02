@@ -47,14 +47,16 @@ static uint32_t heap_free = 60000, block = 40000;
 uint32_t esp_get_free_heap_size(void) { return heap_free; }
 size_t heap_caps_get_largest_free_block(int caps) { return block; }
 static int tasks, loops;
-int xTaskCreate(void (*fn)(void *), const char *name, uint32_t stack, void *arg, int prio, void *handle) {
-    CHECK(prio == 18 && stack >= 3072);
+int xTaskCreate(void (*fn)(void *), const char *name, uint32_t stack, void *arg, int prio, TaskHandle_t *handle) {
+    CHECK(prio == 18 && stack >= 5120);
+    *handle = (TaskHandle_t)&tasks;
     tasks++;
     heap_free -= 9000;
     fn(arg);
     return pdPASS;
 }
 void vTaskDelete(void *t) {}
+uint32_t uxTaskGetStackHighWaterMark(TaskHandle_t t) { CHECK(t == (TaskHandle_t)&tasks); return 1300; }
 static int fds;
 esp_err_t esp_vfs_eventfd_register(const esp_vfs_eventfd_config_t *c) { CHECK(!fds && c->max_fds == 2); fds++; return ESP_OK; }
 static int coex, coex_on, sleeps, resets, inits;
@@ -105,7 +107,7 @@ int main(void) {
     // off from the start: nothing is there, everything is swallowed
     CHECK(is(segap_rcp_cp_switch(false), LANE_RCP_OFF, 0) && !tasks);
     on_lane(LANE_SPINEL_DATA, b, 100);
-    CHECK(status()->lost_in == 100 && !st.in && !posts && !st.starts && !st.heap);
+    CHECK(status()->lost_in == 100 && !st.in && !posts && !st.starts && !st.heap && !st.stack_left);
 
     // too little memory: tried again at the next asking
     heap_free = 15000;
@@ -117,7 +119,7 @@ int main(void) {
     CHECK(is(segap_rcp_cp_switch(true), LANE_RCP_FAILED, LANE_RCP_NO_START) && tasks == 1 && !loops && !coex);
     CHECK(is(segap_rcp_cp_switch(false), LANE_RCP_OFF, 0) && !sleeps);      // nothing there that could sleep
     init_error = ESP_OK;
-    CHECK(is(segap_rcp_cp_switch(true), LANE_RCP_RUNNING, 0) && tasks == 2 && loops == 1 && coex == 1 && streams == 1 && fds == 1 && st.starts == 1 && st.heap == 9000);
+    CHECK(is(segap_rcp_cp_switch(true), LANE_RCP_RUNNING, 0) && tasks == 2 && loops == 1 && coex == 1 && streams == 1 && fds == 1 && st.starts == 1 && st.heap == 9000 && st.stack_left == 1300);
     CHECK(is(segap_rcp_cp_switch(true), LANE_RCP_RUNNING, 0) && tasks == 2 && st.starts == 1);
 
     // in: in order, one job however many pieces

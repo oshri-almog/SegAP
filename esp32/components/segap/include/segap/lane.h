@@ -32,8 +32,9 @@ typedef struct {
     uint16_t chip_revision;
     uint8_t wifi_channel;
     // The 802.15.4 radio, see segap_lane_rcp(). state and reason: LANE_RCP_..., what the radio said last; off again with each start of the radio.
-    // The rest is known as what stands above; bytes of the stream, seen from the radio; heap: what its first start took there
-    struct { uint8_t state, reason; uint16_t starts; uint32_t in, out, lost_in, lost_out, heap; } rcp;
+    // The rest is known as what stands above; bytes of the stream, seen from the radio; heap: what its first start took there;
+    // stack_left: bytes of its task's stack that were never used
+    struct { uint8_t state, reason; uint16_t starts; uint32_t in, out, lost_in, lost_out, heap, stack_left; } rcp;
 } segap_lane_status_t;
 void segap_lane_status(segap_lane_status_t *out);       // [any]
 void segap_lane_ask(void);                              // for an answer newer than 20 s: it is there a few ms later [any]
@@ -62,12 +63,13 @@ esp_err_t segap_lane_echo(uint32_t bytes, uint32_t count, segap_lane_echo_t *out
 // version than this one: the stack would end this program. After a start of the radio it is off. [waits: up to 5 s]
 esp_err_t segap_lane_rcp(bool on, segap_why_t *why);
 
-// For the stack's failure handler (esp_radio_spinel_register_rcp_failure_handler), in the stack's own task: waits until the radio is back, switches
-// the RCP on and resets it, which is what the stack waits for after its handler. ESP_ERR_TIMEOUT: not yet, call it again. [waits: timeout_ms + 5 s]
+// For the stack's failure handler (esp_radio_spinel_register_rcp_failure_handler), in whichever task has called the stack, with the stack's lock:
+// waits until the radio is back, switches the RCP on and resets it, which is what the stack waits for after its handler. ESP_ERR_TIMEOUT: not yet,
+// call it again. [waits: timeout_ms + 5 s]
 esp_err_t segap_lane_rcp_again(uint32_t timeout_ms, segap_why_t *why);
 
-#define SEGAP_LANE_UART 4       // on the ESP32-P4; 1 may be the GPS receiver's
-// The device /dev/uart/4, for one reader at a time. It is never in the way: without a radio it swallows what is written, for both stacks end the
+#define SEGAP_LANE_UART 2       // on the ESP32-P4; 1 may be the GPS receiver's. Not 3 or 4: uart_vfs_dev_use_driver() of ESP-IDF 5.5 crashes with them
+// The device /dev/uart/2, for one reader at a time. It is never in the way: without a radio it swallows what is written, for both stacks end the
 // program when a write fails. Fine when it was called before. [any]
 esp_err_t segap_lane_uart_start(void);
 typedef struct {
