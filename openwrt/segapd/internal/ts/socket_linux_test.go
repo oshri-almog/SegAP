@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -132,4 +133,124 @@ func TestTheSocketOfANodeIsItsOwn(t *testing.T) {
 		t.Error(err)
 	}
 	answers("a new one", next)
+}
+
+// between is the device while two probes of one node are under way (segapd took the node down and up again in between): looked is called
+// once, when the first has seen that the new name is a socket and hasn't moved it yet; linked says that a name was made since.
+type between struct {
+	gnu
+	looked func()
+	once   sync.Once
+	linked chan struct{}
+}
+
+func (b *between) Exec(argv ...string) error {
+	err := b.gnu.Exec(argv...)
+	if argv[0] == "ln" {
+		select {
+		case b.linked <- struct{}{}:
+		default:
+		}
+	}
+	return err
+}
+
+func (b *between) Query(argv ...string) (string, error) {
+	out, err := b.gnu.Query(argv...)
+	if argv[0] == "stat" && argv[2] == "%F" {
+		b.once.Do(b.looked)
+	}
+	return out, err
+}
+
+// The node puts a link to another node's socket in place of its own, again and again and at the worst moment. segapd's name never leads there.
+func TestTheSocketIsExchangedMeanwhile(t *testing.T) {
+	dir := t.TempDir()
+	b := &between{linked: make(chan struct{}, 1)}
+	m := New(b, Paths{RunDir: dir, Runner: "x"}, nil)
+	spec := render.TsNode{RunDir: dir + "/g1", Socket: m.Paths.socket("g1"), OwnSocket: m.Paths.daemonSocket("g1")}
+	own := filepath.Dir(spec.OwnSocket)
+	var sockets []os.FileInfo
+	for _, path := range []string{own + "/real", dir + "/g2/own/tailscaled.sock"} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		l, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		f, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sockets = append(sockets, f)
+	}
+	// put makes the real socket, or a link to the other one, the node's in one step.
+	put := func(link bool) {
+		_ = os.Remove(own + "/next")
+		err := error(nil)
+		if link {
+			err = os.Symlink(dir+"/g2/own/tailscaled.sock", own+"/next")
+		} else {
+			err = os.Link(own+"/real", own+"/next")
+		}
+		if err == nil {
+			err = os.Rename(own+"/next", spec.OwnSocket)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	leads := func(when string) {
+		t.Helper()
+		if f, err := os.Lstat(spec.Socket); err != nil || !os.SameFile(f, sockets[0]) {
+			t.Fatalf("%s: segapd's name is another one's: %v %v", when, f, err)
+		}
+	}
+	second := make(chan error, 1)
+	b.looked = func() {
+		put(true)
+		select {
+		case <-b.linked:
+		default:
+		}
+		go func() { second <- m.takeSocket(spec, true) }()
+		select {
+		case <-b.linked: // it has made its name already, over the one that was looked at
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	put(false)
+	if err := m.takeSocket(spec, true); err != nil {
+		t.Error(err)
+	}
+	leads("two at once")
+	if err := <-second; err == nil {
+		t.Error("the link is taken")
+	}
+	leads("two at once, afterwards")
+
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for link := false; ; link = !link {
+			select {
+			case <-stop:
+				return
+			default:
+				put(link)
+			}
+		}
+	}()
+	for i := 0; i < 200; i++ {
+		if i%3 == 0 {
+			_ = os.Remove(spec.Socket) // as at a start
+		}
+		if err := m.takeSocket(spec, true); err == nil || system.Exists(m.Sys, spec.Socket) {
+			leads("all the time")
+		}
+	}
+	close(stop)
+	<-done
 }

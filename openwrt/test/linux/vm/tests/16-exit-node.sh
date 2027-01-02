@@ -3,7 +3,7 @@
 # can't be used, the network has the normal internet, as on a router, and the status says so. Its Tailscale runs without any right on
 # the Pi and sees nothing of SegAP's; it outlives segapd, and comes back when it, or its namespace, is killed.
 # On a device that forbids user namespaces it can't run at all: then the network has no internet, and the status says why.
-# limit: 1100
+# limit: 1200
 . /lab/guest/lib.sh
 
 until_ 20 online || fail "the Pi has no connection"
@@ -95,6 +95,12 @@ PID=$(node_pid g2)
 kill -9 "$PID"
 yes_ "a killed Tailscale is started again" until_ 40 sh -c "p=\$(cat /run/segap/ts/g2/pid) && [ \"\$p\" != $PID ]"
 yes_ "and used again" until_ 40 in_use
+PID=$(node_pid g2)
+kill -STOP "$PID"; sleep 8; kill -9 "$PID" # segapd has asked in vain, and is about to take its socket anew
+yes_ "killed while it is silent: a new one" until_ 40 sh -c "p=\$(cat /run/segap/ts/g2/pid) && [ \"\$p\" != $PID ]"
+yes_ "which is used" until_ 40 in_use
+yes_ "the internet goes through it" until_ 20 through
+is "segapd has the new one's socket" "$(stat -c %i /run/segap/ts/g2.sock)" "$(stat -c %i /run/segap/ts/g2/own/tailscaled.sock)"
 ip -o link | cut -d: -f2 | sort > $T/links; ip rule > $T/rules; nft list ruleset | grep -v counter | sha256sum > $T/nft
 inside g2 "ip link set dev eth0 down; ip rule add pref 1 lookup main; nft flush ruleset; ip link add name br-x type bridge; ip link set dev sg1p netns 1" > /dev/null 2>&1
 is "what it does to the network stays with it" "$(ip -o link | cut -d: -f2 | sort | diff - $T/links; ip rule | diff - $T/rules; nft list ruleset | grep -v counter | sha256sum | diff - $T/nft)" ""

@@ -558,26 +558,27 @@ type fakeSta struct {
 }
 
 type fakeHostapd struct {
-	w       *world
-	conn    *net.UnixConn
-	mu      sync.Mutex
-	state   string
-	enabled time.Time
-	stas    []*fakeSta
-	pws     []string // the PSK file's lines
-	denied  []string // the blocked devices it knows
-	refuses string   // a command that fails
-	attach  []*net.UnixAddr
-	debug   map[string]bool // who of them asked for more than the events
-	noise   int             // events before each answer
-	delay   time.Duration   // before each answer
-	silent  bool            // it hangs
-	seen    time.Duration   // age of the newest tracked device; <0: none
-	dead    bool
-	cmds    []string
-	claims  bool // its driver calls everything acknowledged that it sent
-	noPolls bool // its driver doesn't report answers to a poll
-	keeps   bool // it doesn't disconnect a device whose password is gone
+	w        *world
+	conn     *net.UnixConn
+	mu       sync.Mutex
+	state    string
+	enabled  time.Time
+	stas     []*fakeSta
+	pws      []string // the PSK file's lines
+	denied   []string // the blocked devices it knows
+	refuses  string   // a command that fails
+	attach   []*net.UnixAddr
+	debug    map[string]bool // who of them asked for more than the events
+	noise    int             // events before each answer
+	delay    time.Duration   // before each answer
+	silent   bool            // it hangs
+	silentAt string          // it doesn't answer this command
+	seen     time.Duration   // age of the newest tracked device; <0: none
+	dead     bool
+	cmds     []string
+	claims   bool // its driver calls everything acknowledged that it sent
+	noPolls  bool // its driver doesn't report answers to a poll
+	keeps    bool // it doesn't disconnect a device whose password is gone
 }
 
 // startHostapd runs with w.mu held.
@@ -632,7 +633,7 @@ func (h *fakeHostapd) serve() {
 		now := h.w.now()
 		h.mu.Lock()
 		h.cmds = append(h.cmds, cmd)
-		noise, delay, silent := h.noise, h.delay, h.silent
+		noise, delay, silent := h.noise, h.delay, h.silent || h.silentAt != "" && strings.HasPrefix(cmd, h.silentAt)
 		h.mu.Unlock()
 		if silent {
 			continue

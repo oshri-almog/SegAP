@@ -106,6 +106,9 @@ type trial struct {
 	note  string
 	doors map[string]*door // who waits for the end of the password exchange (shut.go)
 	shut  time.Time        // it was looked at
+	knew  map[string]bool  // ap.knew.macs
+	// entered: a device has got in since the access point came up. (who forgets the ones that are away for long.)
+	entered bool
 }
 
 // tryNew puts an access point that has just come up on trial.
@@ -135,7 +138,7 @@ func (m *Manager) tryStep(a *ap, now time.Time) bool {
 		return false
 	}
 	u, usb := m.usbOf(a.phy)
-	t.weak = usb && platform.StartsBadly(u.Driver)
+	t.weak, t.knew = usb && platform.StartsBadly(u.Driver), a.knew.macs
 	if t.tap == nil {
 		var err error
 		if t.tap, t.sides, err = m.tap(a.ports); err != nil {
@@ -277,6 +280,7 @@ func (t *trial) sample(l *Limits, ifname string, list []station, now time.Time, 
 				w.silent = 0
 			}
 			w.begins(l, since, false)
+			t.entered = true
 			w.since, w.asked, w.bytes, w.alien = since, 0, 0, false
 			w.old = since.Before(t.begun.Add(-sameVisit))
 			if w.sure.Before(since.Add(-sameVisit)) {

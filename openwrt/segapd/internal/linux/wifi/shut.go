@@ -17,7 +17,8 @@ import (
 //     answer.)
 //   - Nobody else has got in since: so nobody is thrown out either. Afterwards nothing of this counts any more.
 //
-// What can't be noticed: devices that don't even begin the exchange. Nothing tells them from devices that have gone away.
+// What can't be noticed: devices that don't even begin the exchange. Nothing tells them from devices that have gone away. And what can't be
+// told apart: somebody without the password who uses the MAC of such a device while nobody is connected. The pauses between starts hold.
 
 // regulars are the devices that were connected in the starts that went badly, and the passwords at that time.
 type regulars struct {
@@ -58,23 +59,18 @@ func (t *trial) door(mac string) *door {
 	return d
 }
 
-// wrong: hostapd has the device's answer, and it was made with another password.
-func (t *trial) wrong(mac string) { t.door(mac).wrong = true }
-
-// anyoneIn: a device has got in since the access point came up.
-func (t *trial) anyoneIn() bool {
-	for _, w := range t.who {
-		if !w.came.IsZero() || !w.since.IsZero() {
-			return true
-		}
+// wrong: hostapd has the device's answer, and it was made with another password. Only of a regular: anybody in reach can send such answers,
+// from as many MACs as he likes, and a trial lasts until the first device stays.
+func (t *trial) wrong(mac string) {
+	if t.knew[mac] {
+		t.door(mac).wrong = true
 	}
-	return false
 }
 
 // shutOut is why nobody gets in any more by a fault of the start ("": somebody does, or nobody can tell).
 func (m *Manager) shutOut(a *ap, now time.Time) string {
 	t, l := &a.try, &m.Limits
-	if !t.weak || len(a.knew.macs) == 0 || t.anyoneIn() || !slices.Equal(a.knew.psk, a.psk) {
+	if !t.weak || len(a.knew.macs) == 0 || t.entered || !slices.Equal(a.knew.psk, a.psk) {
 		return ""
 	}
 	if c := a.link(); c != nil && now.Sub(t.shut) >= l.TryDoor {

@@ -511,6 +511,8 @@ What is true: the frames and bytes *received*, and an answer that only the devic
   after 53 seconds when nothing got through either way.
 - **What it can't tell apart:** a device that is switched off without a goodbye for less than 7 seconds, over and over, and is the only one. With `rtl8192cu` that costs
   three restarts, then one after each pause. The same with `rtl8192cu` for a device that hears the access point badly by its own fault, while SegAP hears it well.
+- **Somebody outside without the password** can send goodbyes in a device's name, as on every Wi-Fi with WPA2, and so throw it out. With `rtl8192cu`, as long as no device has stayed, SegAP takes that for a
+  half-bad start: three new starts, then one after each pause. Once he lets a device stay for 20 seconds that is over (test 14). Of who tries wrong passwords nothing is kept, from however many MACs (`TestStrangersAtTheDoor`).
 - **What it can't see:** a start in which no device gets through the password exchange, when nobody was connected before: that looks like a wrong password. A start in which devices don't even
   begin the exchange (both seen on the Pi: §17.9, §17.10): that looks as if they had gone away. A radio that stops moving data after the trial (that is the cure of a deaf radio, §17.2, which is blind with `rtl8192cu` for the reason
   above), and a single silent device on another driver, until that cure acts.

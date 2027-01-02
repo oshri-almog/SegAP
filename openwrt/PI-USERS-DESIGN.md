@@ -865,6 +865,6 @@ Version 0.9.5-1 before its release, on a Zero 2 W; the whole test is in `PI-DESI
 - **segapd, the helper and tailscaled killed:** each was back within 7 seconds. While segapd and the helper were killed, the guest reached nothing at home.
 - **A fault, corrected on the same day:** when a node's Tailscale leaves one question unanswered, segapd never reached it again until the node was started
   anew. The second name for the socket (14.9) couldn't be moved over the first one when both were the same file already. Now that is no error, and where a new name can't be made, the one
-  it has goes on. What 14.9 closed stays closed: a link in that place is never taken, and what is looked at can't be exchanged before it is moved. 16 and 17 pause Tailscale for 12 and 40 seconds;
+  it has goes on. What 14.9 closed stays closed: a link in that place is never taken, and what is looked at can't be exchanged before it is moved (`TestTheSocketIsExchangedMeanwhile`: a node that puts a link there at the worst moment, and all the time). 16 and 17 pause Tailscale for 12 and 40 seconds;
   `PI-DESIGN.md` 17.10 has the numbers. Not yet repeated on the Pi.
 - **Not shown:** a real login, an exit node in use, and the board's own node, as the Pi has a Tailscale of its own.

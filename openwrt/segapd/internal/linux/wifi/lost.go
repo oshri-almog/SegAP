@@ -1,6 +1,7 @@
 package wifi
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -31,7 +32,9 @@ import (
 // says so only of a device whose last visit ended well: in a half-bad start every device answers at first.)
 //
 // What can't be told apart: a device that switches its radio off without a goodbye for less than Limits.TryLost, again and again; and with a
-// driver known for it one that hears the access point badly by its own fault, although it is heard well itself.
+// driver known for it one that hears the access point badly by its own fault, although it is heard well itself; and somebody in reach who sends
+// goodbyes in a device's name, which needs no password. He throws the devices out anyway. What SegAP adds are three starts and then one after
+// each pause (Manager.dudPause), and nothing once he lets one device stay for 20 seconds.
 
 // mark is hostapd's event of a device.
 type mark struct {
@@ -66,7 +69,10 @@ func (m *Manager) attach(a *ap, c *ctrl) error {
 		return err
 	}
 	if u, usb := m.usbOf(a.phy); usb && platform.StartsBadly(u.Driver) {
-		_ = c.do("LEVEL 2", m.Limits.Command)
+		// A hostapd that refuses it is as good. One that didn't answer has cost the connection (ctrl.ask).
+		if err := c.do("LEVEL 2", m.Limits.Command); err != nil && !errors.Is(err, errRefused) {
+			return err
+		}
 	}
 	return nil
 }
@@ -107,6 +113,7 @@ func (t *trial) visits(l *Limits, marks []mark) {
 		}
 		if w := t.witness(e.mac); e.what == markJoined {
 			w.begins(l, e.at, true)
+			t.entered = true
 		} else if w.came.Before(e.at) {
 			w.went, w.dumb, w.asked = e.at, w.asked > 0 && e.at.Sub(w.firstAsk) >= l.TryReply, 0
 			w.missed = t.weak && e.what == markMissed

@@ -1,7 +1,7 @@
 #!/bin/bash
 # An access point that is up but moves no data (PI-DESIGN 6.1): SegAP notices by its devices and starts it again, and only then.
 # The fault is made at the device: its own firewall drops everything but the handshake, so the frames go over the air.
-# limit: 1700
+# limit: 2300
 . /lab/guest/lib.sh
 
 until_ 20 online || fail "the Pi has no connection"
@@ -89,6 +89,16 @@ begins() {
 		sleep 9
 	done > $T/begins 2>&1
 }
+# forged <device>: somebody outside, with c2's radio and without the password, sends the device's goodbye (reason 4) every 4 s, until this is killed.
+forged() {
+	local mac; mac=$(mac_of "$1")
+	monitor c2
+	in_ c2 ip link set dev wlan0 down
+	while sleep 4; do
+		connected "$1" && in_ c2 iw dev mon0 set freq "$(ap_mhz)" && in_ c2 python3 -I /lab/guest/frames.py goodbye mon0 "$mac" "$AP_MAC" 4 && echo sent
+	done > $T/forged 2>&1
+}
+bad_starts() { journalctl -u segap --no-pager -o cat | grep -c 'had started badly'; }
 # asking <device>: it asks for an address until it has one.
 asking() { until_ 120 dhcp "$1" & }
 
@@ -164,6 +174,14 @@ kill $begun; wait $begun 2> /dev/null
 note "$(journalctl -u segap --no-pager -o cat | grep 'started badly' | tail -n 1)"
 yes_ "the log says why" sh -c "journalctl -u segap --no-pager -o cat | grep -q \"couldn't connect any more\""
 yes_ "the access point is back" until_ 20 ap_up 2g
+
+echo "== the same device with a wrong password: that exchange doesn't come to its end either, and it isn't the access point's fault"
+was=$(ap)
+no_ "it doesn't get in" join c1 another-password
+sleep 90
+n=$(grep -c 'pre-shared key may be incorrect' /run/lab/c1-wpa.log)
+is "it has tried it several times ($n)" "$([ "$n" -ge 4 ] && echo yes)" yes
+is "the access point is left alone" "$(ap)" "$was"
 yes_ "the device gets in" join c1 first-password
 was=$(ap)
 yes_ "and nothing is said about it any more" until_ 60 sh -c '! segapd ctl status | grep -q "started badly"'
@@ -181,6 +199,26 @@ half_well c1 3
 wpa c1 reconnect > /dev/null
 yes_ "the device stays now" until_ 40 sh -c 'ip netns exec c1 ping -c 1 -W 1 10.99.1.1'
 in_ c1 iw dev mon0 del
+
+echo "== somebody outside sends goodbyes in the device's name"
+leave c1
+yes_ "a good start" anew
+AP_MAC=$(cat /sys/class/net/segap-2g/address)
+before=$(bad_starts)
+yes_ "c1 joins" join c1 first-password
+forged c1 &
+forger=$!
+sleep 300
+kill $forger; wait $forger 2> /dev/null
+was=$(ap)
+note "$(grep -c sent $T/forged) of them; the access point was started again $(($(bad_starts) - before)) times"
+is "they arrive" "$([ "$(grep -c sent $T/forged)" -gt 15 ] && echo yes)" yes
+is "three new starts at the most, then it waits" "$([ $(($(bad_starts) - before)) -le 3 ] && echo yes)" yes
+yes_ "once that is over the device stays" until_ 60 sh -c 'ip netns exec c1 ping -c 1 -W 1 10.99.1.1'
+yes_ "soon nothing is watched any more" until_ 60 eval '! watching'
+yes_ "and nothing is said about it" until_ 10 sh -c '! segapd ctl status | grep -qE "badly|again and again|again within"'
+is "without another start" "$(ap)" "$was"
+in_ c2 iw dev mon0 del; in_ c2 ip link set dev wlan0 up
 faulty off
 
 echo "== the same with another adapter, and hostapd doesn't notice that the device is gone"
@@ -221,6 +259,7 @@ leave c1; leave c2
 
 echo "== starting it again doesn't help"
 yes_ "a start" anew; was=$(ap)
+before=$(bad_starts)
 join c2 second-password > /dev/null
 until_ 280 dhcp c2 &
 yes_ "after some tries the status says so" until_ 240 sh -c 'segapd ctl status | jq -e ".warnings[] | select(contains(\"get no data\"))"'
@@ -228,7 +267,7 @@ note "$(state '.warnings | join(" | ")')"
 was=$(ap)
 sleep 45
 is "then it waits" "$(ap)" "$was"
-is "it was started three times for that, and four times before" "$(journalctl -u segap --no-pager -o cat | grep -c 'had started badly')" 7
+is "it was started three times for that" "$(($(bad_starts) - before))" 3
 well c2
 yes_ "it works by itself: the device gets an address" until_ 60 sh -c 'ip netns exec c2 ping -c 1 -W 1 10.99.2.1'
 yes_ "and the warning goes" until_ 60 sh -c '! segapd ctl status | grep -q "no data"'
