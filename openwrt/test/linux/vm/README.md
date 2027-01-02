@@ -15,6 +15,7 @@ docker run --rm --device /dev/kvm --cpus 2 --memory 2g -v segap-pi-vm:/vm -v "$P
 
 (On Git Bash put `MSYS_NO_PATHCONV=1` before `docker`.) Names of tests after the package run only those: `... 10-first-network`.
 GitHub runs them too: the last commit of a push names them in its message, `[vm 10-first-network 70-package]` (`../ci.sh vm <test...>`).
+(`ci.sh vm` makes the package with the web page when one of 80 to 82 is named. `[upgrade power kill bad any]` runs `../package/upgrade.sh` with these parts.)
 `run.sh prepare` only makes the disk. The container needs no privileges but `/dev/kvm`.
 
 The first run downloads Debian's cloud image (437 MB; its version and SHA-512 are fixed in `vm.py`) and makes the disk, which

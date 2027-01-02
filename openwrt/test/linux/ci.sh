@@ -5,6 +5,7 @@
 #   ci.sh page                    the web page's type check and tests
 #   ci.sh package                 segapd/dist/pi: the package, install.sh and SHA256SUMS, looked at once more; two builds of it are equal
 #   ci.sh scripts                 the package and install.sh in Debian containers: installed, upgraded, removed (test/linux/package)
+#   ci.sh upgrade <part...>       upgrade.sh beyond "quick": the power cut at every step (test/linux/package/upgrade.sh), over an hour
 #   ci.sh vm <test...>            tests in the virtual machine (test/linux/vm), with the package made here. It needs /dev/kvm
 #   ci.sh tag <tag>               may this commit be released under this tag?
 #   ci.sh draft <tag> <folder>    makes the draft of a release on GitHub from the files of "package". It never publishes
@@ -106,9 +107,21 @@ scripts() {
 	[ "$(tail -n 1 $SEGAPD/dist/pi-test/systemd.log)" = "ALL GOOD" ] || die "systemd.sh: see above"
 }
 
-vm() {
+upgrade() {
 	named "${GO:-golang:alpine}" golang:alpine
 	sh openwrt/test/linux/package/packages.sh
+	in_image "${DEBIAN:-debian:trixie}" "--cap-add NET_ADMIN --cap-add SYS_PTRACE" "bash openwrt/test/linux/package/upgrade.sh $*"
+}
+
+vm() {
+	named "${GO:-golang:alpine}" golang:alpine
+	page=
+	case " $*" in *" 8"*) # the tests of the web page
+		named "${NODE:-node:22-alpine}" node:22-alpine
+		in_image node:22-alpine "" "sh openwrt/segapd/build-pi.sh gui"
+		page=1 ;;
+	esac
+	PAGE=$page sh openwrt/test/linux/package/packages.sh
 	in_image "${DEBIAN:-debian:trixie}" "" "sh openwrt/test/linux/package/tailscale.sh"
 	docker volume create segap-pi-vm > /dev/null
 	in_vm() { in_image "${DEBIAN:-debian:trixie}" "--device /dev/kvm -e VM_LIMIT=$1 -v segap-pi-vm:/vm" "sh openwrt/test/linux/vm/run.sh $2"; }
@@ -147,6 +160,7 @@ case "$step ${1:-}" in
 "package ") package ;;
 "scripts ") scripts ;;
 "vm "*) vm "$@" ;;
+"upgrade "*) upgrade "$@" ;;
 "tag "*) tag "$@" ;;
 "draft "*) draft "$@" ;;
 *) die "unknown step \"$step\": see the head of this script" ;;

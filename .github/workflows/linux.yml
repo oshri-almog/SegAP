@@ -126,6 +126,23 @@ jobs:
           path: openwrt/segapd/dist/vm/
           retention-days: 7
 
+  # The upgrade with the power cut at every step: when the last commit's message has "[upgrade power]" (or kill, bad, any, disturbed).
+  upgrade:
+    name: Upgrade, cut at every step
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[upgrade ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # one of the packages is an older one
+      - run: |
+          parts=$(git log -1 --format=%B | sed -n 's/.*\[upgrade \([a-z ]*\)\].*/\1/p')
+          sh openwrt/test/linux/ci.sh upgrade $parts
+
   draft:
     name: Draft of the release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/linux-v')
