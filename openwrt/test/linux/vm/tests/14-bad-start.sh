@@ -37,7 +37,7 @@ faulty() {
 #     "iw dev wlan0 disconnect" is refused while wpa_supplicant owns the connection, and wpa_supplicant's own says 3.)
 #   lost: its radio hears no beacon any more and isn't heard either, so its kernel gives up the access point, and hostapd doesn't know.
 half_bad() {
-	local d=$1 g n=0 mac gaps=(2 8 2 15 2 8 2 31 2 2 21 2)
+	local d=$1 g n=0 mac gaps=(3.2 6 3.2 13 3.2 6 3.2 26 3.2 3.2 18 3.2)
 	g=/sys/kernel/debug/ieee80211/$(in_ "$d" iw dev | sed -n 's/^phy#/phy/p' | head -n 1)/hwsim/group # radios hear each other within a group
 	[ -w "$g" ] || { fail "$g isn't there"; return; }
 	mac=$(mac_of "$d"); monitor "$d"
@@ -55,12 +55,12 @@ half_bad() {
 		sleep 1
 		in_ "$d" ping -c 1 -W 1 10.99.1.1 > /dev/null && echo data
 		sleep 0.9
-		in_ "$d" python3 -I /lab/guest/frames.py mon0 "$mac" "$AP_MAC" goodbye "$2"
+		in_ "$d" python3 -I /lab/guest/frames.py goodbye mon0 "$mac" "$AP_MAC" "$2"
 		sleep 0.1
 		echo 2 > "$g" # (so that wpa_supplicant's goodbye isn't heard as well)
 		wpa "$d" disconnect > /dev/null; until_ 2 eval '! connected "$d"' || echo stayed
 		echo 1 > "$g"
-		sleep "${gaps[n++ % ${#gaps[@]}]}" # and a second or two until it has found the network again
+		sleep "${gaps[n++ % ${#gaps[@]}]}" # and up to 5 s until it has found the network again
 		wpa "$d" reconnect > /dev/null
 	done > $T/half 2>&1 &
 	half=$! group=$g
@@ -74,16 +74,17 @@ half_well() { # <device> <as before>. After a reason the device stays away until
 }
 mac_of() { in_ "$1" ip -j link show dev wlan0 | jq -r '.[0].address'; }
 monitor() { in_ "$1" ip link show dev mon0 > /dev/null 2>&1 || { in_ "$1" iw dev wlan0 interface add mon0 type monitor; in_ "$1" ip link set dev mon0 up; }; }
-# begins <device>: it joins every 11 s and is silent in the password exchange, until it is killed.
+# begins <device>, which has left: it joins every 11 s, and nobody there answers in the password exchange, until this is killed.
 begins() {
-	local d=$1 mac; mac=$(mac_of "$d"); monitor "$d"
+	local d=$1 mac mhz; mac=$(mac_of "$d")
+	in_ "$d" ip link set dev wlan0 up
 	while sleep 1; do
-		ap_up 2g || continue
-		in_ "$d" iw dev mon0 set freq "$(iw dev segap-2g info | sed -n 's/.*channel [0-9]* (\([0-9]*\) MHz.*/\1/p')"
-		in_ "$d" python3 -I /lab/guest/frames.py mon0 "$mac" "$AP_MAC" begin "$SSID" && echo "begun $(date +%s)"
+		mhz=$(iw dev segap-2g info | sed -n 's/.*channel [0-9]* (\([0-9]*\) MHz.*/\1/p')
+		[ -n "$mhz" ] && in_ "$d" iw dev wlan0 scan freq "$mhz" ssid "$SSID" > /dev/null || continue
+		in_ "$d" python3 -I /lab/guest/frames.py begin wlan0 "$AP_MAC" "$SSID" "$mhz" || continue
 		sleep 1
-		hostapd_cli -p /run/segap/hostapd -i segap-2g sta "$mac" | grep -E '^(flags|hostapdWPAPTKState|signal)=' | tr '\n' ' '
-		sleep 10
+		echo "begun: $(iw dev segap-2g station get "$mac" | grep -E 'authorized|associated|signal:' | tr -s ' \t\n' ' ')"
+		sleep 9
 	done > $T/begins 2>&1
 }
 # asking <device>: it asks for an address until it has one.
@@ -150,18 +151,18 @@ yes_ "the log says why" sh -c 'journalctl -u segap --no-pager -o cat | grep -q "
 echo "== after that start nobody gets in any more: the password exchange doesn't come to its end"
 yes_ "the access point is back" until_ 20 ap_up 2g
 no_ "c1 isn't in it" connected c1
+leave c1
 was=$(ap)
 begins c1 &
 begun=$!
 at=$(date +%s)
 yes_ "SegAP starts it again" until_ 120 again
-note "after $(($(date +%s) - at)) s: $(tr '\n' ' ' < $T/begins)"
+note "after $(($(date +%s) - at)) s: $(tr '\n' '|' < $T/begins)"
 kill $begun; wait $begun 2> /dev/null
 note "$(journalctl -u segap --no-pager -o cat | grep 'started badly' | tail -n 1)"
 yes_ "the log says why" sh -c "journalctl -u segap --no-pager -o cat | grep -q \"couldn't connect any more\""
-in_ c1 iw dev mon0 del
-wpa c1 reconnect > /dev/null
-yes_ "the device gets in" until_ 40 sh -c 'ip netns exec c1 ping -c 1 -W 1 10.99.1.1'
+yes_ "the access point is back" until_ 20 ap_up 2g
+yes_ "the device gets in" join c1 first-password
 was=$(ap)
 yes_ "and nothing is said about it any more" until_ 60 sh -c '! segapd ctl status | grep -q "started badly"'
 

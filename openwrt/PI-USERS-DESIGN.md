@@ -757,12 +757,12 @@ through stops, a restart and a reload by the helper, without a WARNING, BUG or O
 **Still open on real boards:** everything else with "unit tests" in 14.1; a HaLow board on the USB port; the board's own USB port through an upgrade
 that is done over it; a node's real login and its exit node; the board's own node.
 
-**Before the release:** the fault of `takeSocket` (14.10), and a green run on GitHub for the commit that is released, with `73-from-root` in it. The run of
+**Before the release:** the corrected `takeSocket` (14.10) tried once on a real Pi, and a green run on GitHub for the commit that is released, with `73-from-root` in it. The run of
 commit 823054f had asked for it as "73", which is no test's name.
 
 **To decide or to do:**
 
-1. Done: Tailscale (14.8), but for the fault in 14.10. A real login on a real board is still to be tried: no test has had one.
+1. Done: Tailscale (14.8). A real login on a real board is still to be tried: no test has had one.
 2. Done: the management server's page says "not in use: no internet" where that is so (14.8).
 3. Done: an action of the helper other than a unit's is waited for up to 5 minutes (NetworkManager hangs). When the periodic work
    has been away for 3 seconds, a watch of its own looks every second, and asks nobody: it loads the tables again from their files, or switches
@@ -840,7 +840,7 @@ By somebody who didn't write it. Each was corrected, with a test that fails with
 | Found | What it gave | Now | Test |
 |---|---|---|---|
 | After a way back (also the one by itself, when an upgrade fails) the older SegAP starts Tailscale as root with login files that were segapduser's, and that the node's own Tailscale writes. The setting `RunSSH` in such a file, or a list of files to hand out, counts from the start; the real 1.106.6 takes it from there | Root on the board for somebody in the tailnet | `to-root` reduces each login to the keys and the few settings SegAP gives (`segapd root-logins`, `linux/logins`), by a list of what stays. What can't be read is deleted. So it is with each upgrade, as every version hands the folders back | `linux/logins`, `folders.sh`, 17 (the real Tailscale, before and after), 73 |
-| A node's Tailscale could put a link to another node's socket in place of its own | segapd gave that node this one's orders: its exit node, its name, signing out | segapd makes a second name for the socket (`ln -P`) in a folder the node doesn't see, looks there whether it is a socket, and goes by that alone. (This correction brought a fault of its own: 14.10) | `TestTheSocketOfANodeIsItsOwn`, 16 |
+| A node's Tailscale could put a link to another node's socket in place of its own | segapd gave that node this one's orders: its exit node, its name, signing out | segapd makes a second name for the socket (`ln -P`) in a folder the node doesn't see, looks there whether it is a socket, and goes by that alone. (This correction brought a fault of its own, corrected since: 14.10) | `TestTheSocketOfANodeIsItsOwn`, 16 |
 | Only the process that holds a node's namespace ends (`sleep`). Tailscale goes on in there, so nobody noticed | No rule in there could be changed any more, until the next restart | The node is set up again | `TestTheNodesManagerWithoutRoot`, 16 |
 | segapd starts again after a crash while the exit node is in use | The network used the normal internet for some seconds: 28 of 77 requests in the machine | It asks the node before it makes its first plan. (Not on a router, whose program stays as it is) | As above |
 | User namespaces are switched off while SegAP runs and the exit node isn't in use | The status said "no internet", and the network had it | The reason is part of what the plan is made from | As above |
@@ -863,7 +863,8 @@ Version 0.9.5-1 before its release, on a Zero 2 W; the whole test is in `PI-DESI
 - **The move and the way back** (14.4) keep the settings and the node's machine key. Under the old version nothing of `segapduser`'s runs any more. After a purge the user and
   both groups are gone, and no file is left without an owner.
 - **segapd, the helper and tailscaled killed:** each was back within 7 seconds. While segapd and the helper were killed, the guest reached nothing at home.
-- **A fault, to be corrected before the release:** when a node's Tailscale leaves one question unanswered, segapd never reaches it again until the node is started
-  anew. The second name for the socket (14.9) can't be moved over the first one when both are the same file already. The tests didn't have a Tailscale that
-  is silent for a moment and then goes on.
+- **A fault, corrected on the same day:** when a node's Tailscale leaves one question unanswered, segapd never reached it again until the node was started
+  anew. The second name for the socket (14.9) couldn't be moved over the first one when both were the same file already. Now that is no error, and where a new name can't be made, the one
+  it has goes on. What 14.9 closed stays closed: a link in that place is never taken, and what is looked at can't be exchanged before it is moved. 16 and 17 pause Tailscale for 12 and 40 seconds;
+  `PI-DESIGN.md` 17.10 has the numbers. Not yet repeated on the Pi.
 - **Not shown:** a real login, an exit node in use, and the board's own node, as the Pi has a Tailscale of its own.

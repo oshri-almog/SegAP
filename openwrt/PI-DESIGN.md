@@ -489,23 +489,30 @@ What is true: the frames and bytes *received*, and an answer that only the devic
   and gets no offer, and everybody while any device answers. When a network gets another subnet during the trial, its devices are judged anew.
 - Three starts come at once, the third with the driver loaded anew; then pauses of 5, 10, 20 minutes up to 2 hours, which hold across a restart of segapd. The
   status says that devices get no data, that starting again didn't help, and when it is tried next.
-- **A half-bad start** (`wifi/lost.go`, new in version 0.9.5-1). **It works in the tests with simulated radios only. With the real `rtl8192cu` it
-  noticed none of four such starts:** §17.10 says why, and what would probably help. A device gets data for two seconds, no longer hears the access point, and joins again at once, without an end. Each visit begins with good answers, so the rules above see nothing. What tells it is how the visits end. A visit counts as lost when it was
+- **A half-bad start** (`wifi/lost.go`, new in version 0.9.5-1). A device gets data for two seconds, no longer hears the access point, leaves, and joins again
+  after 3 to 33 seconds, without an end. Each visit begins with good answers, so the rules above see nothing. What tells it is how the visits end. A visit counts as lost when it was
   shorter than 20 seconds and
+  - with `rtl8192cu` only: the device gave "I hear nothing of you any more" as the reason of its goodbye (number 4, what Linux sends when it misses the beacons), and was back
+    within 35 seconds. Somebody who leaves gives another reason (3 or 8). hostapd tells the reason only to who asks for its messages for the search for faults (`LEVEL 2` after `ATTACH`), or
   - the device had left the last question unanswered, said goodbye at least 0.6 s after it, and was back within 6 seconds (a device that comes back is asked every second), or
   - hostapd hadn't noticed that it was gone, and it joins again within 7 seconds after it was last heard.
 
-  After five lost visits of one device within 2 minutes an access point with `rtl8192cu` is started again, within the same limits (three at once, then pauses). With
+  **The first rule is from the recorded behaviour of the real adapter, where the other two had noticed none of four such starts (§17.10). It has been tried with a copy of
+  that behaviour on simulated radios, not yet with the adapter itself.** After five lost visits of one device within 2 minutes an access point with `rtl8192cu` is started again, within the same limits (three at once, then pauses). With
   any other driver the status names the device and says what to do, and nothing is started again: there the device itself is the likelier cause.
 - Not counted as lost, each for a reason: a phone at the edge of reach (a signal below -70 dBm empties its count), or one that stays away longer; a sensor that wakes up every few seconds or
   minutes and says goodbye (it answers until then), or sleeps for more than 7 seconds without one; a wrong password and a blocked device (they never get in); one that changed the band
   or its network within the 2 minutes. And nothing is said or done while another device stays for 20 seconds, or has just answered: then the access point holds its devices.
   (The answer of a device whose own last visit was cut short doesn't count for that: in a half-bad start every device answers at first.)
+- **A start that nobody gets into any more** (`wifi/shut.go`, new in version 0.9.5-1, `rtl8192cu` only). After a start that SegAP ended itself, a device that had been connected in it begins the
+  password exchange three times, at least 8 seconds apart, and it never comes to its end. Then the access point is started again, within the same limits. It doesn't count when anybody has got in since
+  (so nobody is thrown out by it), when the passwords are others now, when hostapd says that the device used another password, or when its signal is weak.
 - In the virtual machine, with the frames stopped at the device: started again 16 to 18 seconds after a device joined whose DHCP answers were lost, and
   after 53 seconds when nothing got through either way.
 - **What it can't tell apart:** a device that is switched off without a goodbye for less than 7 seconds, over and over, and is the only one. With `rtl8192cu` that costs
-  three restarts, then one after each pause.
-- **What it can't see:** a start in which no device gets through the password exchange, which looks like a wrong password (seen on the Pi, also after SegAP's own restart: §17.9, §17.10); a radio that stops moving data after the trial (that is the cure of a deaf radio, §17.2, which is blind with `rtl8192cu` for the reason
+  three restarts, then one after each pause. The same with `rtl8192cu` for a device that hears the access point badly by its own fault, while SegAP hears it well.
+- **What it can't see:** a start in which no device gets through the password exchange, when nobody was connected before: that looks like a wrong password. A start in which devices don't even
+  begin the exchange (both seen on the Pi: §17.9, §17.10): that looks as if they had gone away. A radio that stops moving data after the trial (that is the cure of a deaf radio, §17.2, which is blind with `rtl8192cu` for the reason
   above), and a single silent device on another driver, until that cure acts.
 
 `rtw88` reports data frames as acknowledged too, without knowing it [S: rtw88/usb.c, "always ACK for others"], but waits for the chip's report on hostapd's
@@ -1515,8 +1522,8 @@ The Zero 2 W of §17.8, kernel 6.18.65, one device (the Pi's other adapter in a 
   help, the third with the driver loaded again.
 - **Half-bad starts weren't noticed.** The device joins, gets data for about 2 s, loses the access point (reason 4) and joins again: 40 times in 300 s, and nothing
   in the log. In `wifi/trial.go` each visit answers at first, so TryFresh holds the verdict back, and `sample()` begins anew with every visit. The version after
-  0.9.4-1 counts such visits and starts again (§6.1). That works with simulated radios; with this adapter it noticed none of four (§17.10).
-- **Open:** a start in which the password exchange never ends isn't noticed either; it looks like a wrong password.
+  0.9.4-1 counts such visits and starts again (§6.1). As first written it noticed none of four with this adapter (§17.10).
+- **Open:** a start in which the password exchange never ends isn't noticed either; it looks like a wrong password. (Since 0.9.5-1 it is, when a device was connected in the start before: §6.1.)
 - Choosing this adapter gave no warning in the answer to `apply` or in `status`, only in `platform_get`. The version after 0.9.4-1 gives it in all three, in the same words.
 
 **Not repeated with this version on the Pi:** two devices at once, so their separation; the PC's test adapter was switched off.
@@ -1526,7 +1533,8 @@ The Zero 2 W of §17.8, kernel 6.18.65, one device (the Pi's other adapter in a 
 Before its release: the package of GitHub's run for commit 823054f, on the Zero 2 W of §17.8, with one device on 2.4 GHz. Installed with apt from
 the file. The USB hub didn't drop out, the kernel reported no WARNING, BUG or Oops, and the way in was never lost.
 
-**It can't be released as it was tested: fault 1 below has to be corrected first.** Everything else about running without root worked.
+**As it was tested it couldn't be released, because of fault 1 below. Faults 1 and 2 were corrected on the same day; the corrections have been tried in the virtual machine, not yet on the Pi.**
+Everything else about running without root worked.
 
 **Seen, with the RTL8812CU**
 
@@ -1555,9 +1563,9 @@ the file. The USB hub didn't drop out, the kernel reported no WARNING, BUG or Oo
 
 The node's tailscaled takes 38 MB (its own part 26 to 30), and `tailscale up` about 20 MB more while it waits for the login.
 
-**Fault 1, to be corrected before the release: a node that leaves one question unanswered is lost.** The network's Tailscale stays at "starting" and its login
+**Fault 1, corrected since: a node that leaves one question unanswered is lost.** The network's Tailscale stays at "starting" and its login
 link is gone, until the node is started again. By the code an exit node that is in use counts as unusable after 15 seconds, so that network then goes out by the
-normal internet for good; not seen, as there was no login. 0.9.4-1 doesn't have this fault.
+normal internet for good; not seen, as there was no login (seen since in the virtual machine). 0.9.4-1 doesn't have this fault.
 
 - It came by itself once in about 20 starts of a node, right after signing out and in again, and didn't end in over a minute. 12 restarts in a row, counted
   separately, were all good. It comes every time when tailscaled is paused for 12 seconds (`SIGSTOP`): 180 seconds after it went on, the node was still at
@@ -1565,21 +1573,28 @@ normal internet for good; not seen, as there was no login. 0.9.4-1 doesn't have 
 - The cause is in `ts/manager.go`. After any error `probe()` takes the node's socket anew: `takeSocket` makes a second name for it and moves that over the
   first one with `mv -f -T`. If tailscaled is still the same, both names are the same file already, and `mv` refuses ("are the same file", coreutils 9.7).
   That counts as no answer, so each later round ends the same way.
-- The correction: when both names are the same file, delete the second one and be done; or `rename(2)`, which accepts that case. The unit test takes the
-  socket anew only after another one was made there. It needs the case without that, with Debian's `mv`, and test 16 or 17 in the machine a
-  tailscaled that is paused for 12 seconds.
+- Corrected: when both names are the same file there is nothing to do, and the third name is deleted. When no new name can be made (Tailscale has put a link there, or its socket is gone), segapd
+  asks at the one it has. Only one at a time takes a socket, so none can move what another one has looked at. `TestTheSocketOfANodeIsItsOwn` has all these states with real files and Debian's `ln` and `mv`;
+  16 pauses the stand-in for 12 and for 40 seconds with the exit node in use, 17 the real Tailscale.
+  After 12 seconds the network's internet went on through the exit node within 0.1 s, and never by the normal way. After 40 it had had the normal internet from about the twelfth second on, and was back at the
+  exit node after 2 s. Without the correction 16 shows the network at the normal internet until Tailscale is started again.
+- **One slow answer doesn't cost the exit node.** segapd asks every 5 seconds and waits 5 seconds for the answer; after a failure it asks again at once. Only when nothing was answered for 15 seconds, which takes two or
+  three questions in a row, is the exit node no longer used, and the first answer brings it back. So it was in 0.9.4-1. (While Tailscale is paused nothing goes through the exit node either way.)
+- No other `mv` or `ln` of SegAP's can meet two names of one file: each moves a file that it has just written or copied.
 
-**Fault 2: half-bad starts of the RTL8192CU aren't noticed.** Of ten starts 2 were good, 4 gave no data, 4 were half bad (20 to 24 losses in 240 s).
+**Fault 2, corrected since: half-bad starts of the RTL8192CU weren't noticed.** Of ten starts 2 were good, 4 gave no data, 4 were half bad (20 to 24 losses in 240 s).
 
 - **No data:** noticed each time, 18, 18, 133 and 151 s after the device began to try. Starting again made 1 of the 4 good. One was half bad afterwards, and
-  after two nobody could connect any more, which SegAP didn't notice (§6.1, "What it can't see"). That stays open. (One more start without data, beside the ten, was
+  after two nobody could connect any more, which SegAP didn't notice. Now it does where the devices at least begin the password exchange (§6.1). (One more start without data, beside the ten, was
   noticed and good afterwards.)
 - **Half bad:** none of 4 noticed; log and status had only the general warning about this adapter. By hostapd's times each visit lasts 1.9 to 2.0 s and ends with
   the device's goodbye. `begins()` in `wifi/lost.go` counts such a visit only when SegAP's last question stayed unanswered and the device is back within
   6 seconds. But the real device answered each question within about 1 ms until it left, and about half of the time it came back later, up to 33 s.
-- **What would probably help,** for a driver known to start badly only: count a short visit with a goodbye also when the last question was answered, and allow
-  15 s for the return. On the recorded times that gives a restart after 115, 59, 59 and 46 s in the four half-bad starts and none in the two good ones.
-  Calculated, not tried; whether the restart then cures the adapter is unknown.
+- **Corrected** by what the device says: by the device's own log each of these goodbyes had the reason 4, "I hear nothing of you any more", and somebody who leaves gives 3 or 8. So with
+  this driver a short visit with that goodbye counts, when the device is back within 35 seconds (§6.1). To count every short visit with a goodbye, whatever its reason, would also have worked for the
+  recorded times (115, 59, 59 and 46 s, and never in the two good starts), but with a sensor that wakes up every few seconds the access point would have been started again and again.
+- With returns as recorded, the unit tests notice it after 83 seconds at the latest. In the machine (test 14: the same visits over the air, Debian's hostapd) it took 51 seconds, and a start
+  that nobody gets into was noticed after 48; a device that leaves as often because it wants to changes nothing. **Not tried with the adapter itself,** and whether the restart then cures it is unknown.
 - No false alarm in a good start; one that was left on for 10 minutes had 587 of 587 pings.
 
 **GitHub's run for that commit is red,** for a fault of its message: it names the machine's test "73", and `vm.py` takes only the full name, `73-from-root`. So that

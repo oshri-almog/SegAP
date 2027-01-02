@@ -39,7 +39,8 @@ SegAP up there.
 - Take a USB Wi-Fi adapter with the chip RTL8812CU: the best one tried. The kernel's driver for it can go deaf after errors on the USB connection;
   `sudo segap-rtw88-usb install` builds a repaired one.
 - **Don't use an adapter with the RTL8192CU.** Only 2 of 10 starts were good. SegAP noticed the 4 starts in which the device got no data, but starting
-  again cured only 1 of them. It doesn't notice when devices lose the connection every few seconds (4 of 10).
+  again cured only 1 of them. In the other 4, devices lost the connection every few seconds, which SegAP didn't notice. Since that
+  test it has been changed to notice it, which has been tried with simulated adapters only.
 - On the test board the USB hub dropped out several times in the earlier tests, with everything that was plugged into it. The cause is not known.
 - A network's own Tailscale needs user namespaces. Debian 13 allows them. Where somebody has switched them off, a network with an exit node has **no
   internet**, and the web page says why.
