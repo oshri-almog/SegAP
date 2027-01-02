@@ -150,6 +150,9 @@ typedef struct {
     StreamBufferHandle_t ring;
     atomic_bool listening;
     uint32_t owed_ms, owed_id;      // since then this device still owes an answer to a command (0 = none), and is listened to. Under `talk`
+    uint32_t silent_ms;             // since then it has answered nothing on its console, 0 = it does
+    uint32_t cured_ms;              // its USB was started anew for that, 0 = never
+    bool cured;                     // and it has answered since
     atomic_uint con_id;             // the device whose console is open
     TaskHandle_t task;
 } board_t;
@@ -170,6 +173,7 @@ bool board_client_there(const board_t *c);
 esp_err_t board_talk(const char *serial, const char *line, con_kind_t kind, uint32_t timeout_ms, char **answer, segap_why_t *why);
 esp_err_t board_console_status(const char *serial, board_status_t *st, segap_why_t *why);
 cJSON *board_console_config(const char *serial, segap_why_t *why);      // masked; caller owns
+void board_console_check(board_t *b);               // by its own task, often: a console that fell silent starts again
 bool board_op_begin(const char *serial, uint32_t max_ms);
 void board_op_end(const char *serial, const char *error, bool restarts);
 esp_err_t board_set_lan(const char *serial, bool *already, segap_why_t *why);

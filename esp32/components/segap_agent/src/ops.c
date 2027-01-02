@@ -335,6 +335,8 @@ static cJSON *login_set(call_t *c, esp_err_t *e) {
 #define ESP32_OP(name) static cJSON *name(call_t *c, esp_err_t *e) { return esp32_##name(c->r->args, c->left_ms, e, &c->why); }
 ESP32_OP(uplink_use) ESP32_OP(uplink_fault) ESP32_OP(port_look) ESP32_OP(survey) ESP32_OP(gps_look) ESP32_OP(usb_apply) ESP32_OP(login_none)
 ESP32_OP(files) ESP32_OP(file_read) ESP32_OP(file_delete) ESP32_OP(card_eject) ESP32_OP(card_mount) ESP32_OP(card_format)
+ESP32_OP(things_list) ESP32_OP(things_pair) ESP32_OP(things_add) ESP32_OP(things_set) ESP32_OP(things_send) ESP32_OP(things_forget)
+ESP32_OP(updates_offer) ESP32_OP(updates_image) ESP32_OP(updates_get) ESP32_OP(updates_check) ESP32_OP(updates_install)
 
 static cJSON *project_op(call_t *c, esp_err_t *e) {
     cJSON *o = cJSON_CreateObject();
@@ -361,6 +363,10 @@ static const struct { const char *op; op_lane_t lane; op_fn fn; } table[] = {
     { "radio.survey", OP_RELAY, survey }, { "gps.look", OP_NOW, gps_look }, { "usb.apply", OP_NOW, usb_apply }, { "rc32.login.none", OP_NOW, login_none },
     { "storage.list", OP_RELAY, files }, { "storage.read", OP_RELAY, file_read }, { "storage.delete", OP_RELAY, file_delete },
     { "storage.eject", OP_RELAY, card_eject }, { "storage.mount", OP_RELAY, card_mount }, { "storage.format", OP_RELAY, card_format },
+    { "things.list", OP_NOW, things_list }, { "things.pair", OP_NOW, things_pair }, { "things.add", OP_CHANGE, things_add },
+    { "things.set", OP_CHANGE, things_set }, { "things.send", OP_CHANGE, things_send }, { "things.forget", OP_CHANGE, things_forget },
+    { "updates.offer", OP_NOW, updates_offer }, { "updates.image", OP_UPLOAD, updates_image }, { "updates.get", OP_NOW, updates_get },
+    { "updates.check", OP_NOW, updates_check }, { "updates.install", OP_NOW, updates_install },
 };
 
 static int find(const char *op) {

@@ -65,7 +65,10 @@ static struct {
     int64_t dead_at;                    // joined, and no internet since; 0 = it has
     uint32_t second;                    // the scan that looks for another network then
     bool tried;                         // one search came to its end since the last change of the configuration
+    int64_t searched_at;                // the last search for a network to join, 0 = none since that change
 } s;
+// For ESP-NOW (segap/espnow.h). wanted: asked once in each pass; only_24, long_range: how the radio is set
+static struct { bool wanted, cfg_long, long_range, only_24; uint8_t channel; int64_t retry_at; } now_;
 static int64_t scan_until, house_at;
 static int rpc_silent;
 
@@ -73,6 +76,8 @@ esp_netif_t *net_sta(void) { return sta; }
 net_ap_t *net_room(void) { return found + FOUND_MAX; }
 uint8_t net_sta_channel(void) { return s.state >= STA_LEASE ? s.channel : 0; }
 bool net_radio_band5(void) { return info.band5; }
+bool net_radio_only24(void) { return now_.only_24; }
+static bool both_bands(void) { return info.band5 && !now_.only_24; }
 
 segap_plan_t *net_plan_copy(const segap_plan_t *p) {
     segap_plan_t *n = heap_caps_malloc(sizeof *n, MALLOC_CAP_SPIRAM);
@@ -131,7 +136,7 @@ bool segap_net_wait_applied(const char *rev, uint32_t timeout_ms) {
     int64_t end = net_ms() + timeout_ms;
     bool ok;
     if (!settled_with(rev, end, &ok)) return false;
-    while (segap_cfg_steps() & (SEGAP_STEP_NET | SEGAP_STEP_BOARDS | SEGAP_STEP_TAILNET)) {
+    while (segap_cfg_steps() & (SEGAP_STEP_NET | SEGAP_STEP_BOARDS | SEGAP_STEP_TAILNET | SEGAP_STEP_RADIO)) {
         if (net_ms() >= end) return false;
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -237,6 +242,7 @@ esp_err_t segap_net_survey(bool band5, segap_channel_t *out, size_t *n, segap_wh
     *n = 0;
     uint8_t may[NET_CHANNELS], others[NET_BOARDS];
     if (band5 && !info.band5) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "This device's radio has 2.4 GHz only");
+    if (band5 && now_.only_24) return segap_fail(why, ESP_ERR_INVALID_STATE, "ESP-NOW keeps the radio on 2.4 GHz: switch it off to look at 5 GHz");
     size_t n_may = segap_net_channels(band5, may, sizeof may);
     esp_err_t e = scan_now(why);
     if (e != ESP_OK) return e;
@@ -418,6 +424,21 @@ static void set_country(void) {
     net_rpc("country", esp_wifi_set_country_code(cfg.country[0] ? cfg.country : "01", true));
 }
 
+static bool bands_write(bool only_24) {
+    if (!net_rpc("bands", esp_wifi_set_band_mode(only_24 ? WIFI_BAND_MODE_2G_ONLY : WIFI_BAND_MODE_AUTO))) return false;      // both: an uplink may be on either
+    now_.only_24 = only_24;
+    return true;
+}
+
+// Long range is heard beside everything else when the interface allows it too
+static bool long_write(bool on) {
+    const uint16_t b = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_11AX | (on ? WIFI_PROTOCOL_LR : 0);
+    wifi_protocols_t p = { .ghz_2g = b, .ghz_5g = WIFI_PROTOCOL_11A | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_11AC | WIFI_PROTOCOL_11AX };
+    if (!net_rpc("long range", info.band5 ? esp_wifi_set_protocols(WIFI_IF_STA, &p) : esp_wifi_set_protocol(WIFI_IF_STA, (uint8_t)b))) return false;
+    now_.long_range = on;
+    return true;
+}
+
 static esp_err_t radio_begin(void) {
     wifi_init_config_t wc = WIFI_INIT_CONFIG_DEFAULT();
     // These are for the radio's memory, but their defaults follow the P4's PSRAM: static buffers that the C6 may not have room for
@@ -443,7 +464,8 @@ static esp_err_t radio_begin(void) {
     if ((e = esp_wifi_set_mode(WIFI_MODE_STA)) != ESP_OK) return e;
     if ((e = esp_wifi_start()) != ESP_OK) return e;
     net_rpc("power save", esp_wifi_set_ps(WIFI_PS_NONE));
-    if (info.band5) net_rpc("bands", esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO));      // both: an uplink may be on either
+    now_.wanted = segap_espnow_wanted();
+    if (info.band5) bands_write(now_.wanted);
     net_ap_power(net_ap_dbm());
     return ESP_OK;
 }
@@ -545,6 +567,7 @@ static void scan_end(bool ok) {
     scan_running = false;
     scan_done++;
     net_unlock();
+    if (now_.wanted) house_at = 0;      // where does it listen now?
     free(r);
     free(list);
 }
@@ -562,12 +585,12 @@ static void scan_step(int64_t now) {
     if (!want || s.state == STA_JOIN) return;           // the radio refuses a scan while it joins
     // Short stays, and back to the hotspot's channel in between
     wifi_scan_config_t c = { .scan_type = WIFI_SCAN_TYPE_ACTIVE, .scan_time.active = { .min = 40, .max = 100 }, .home_chan_dwell_time = 50 };
-    if (info.band5) c.scan_time.passive = 120;          // the radar channels; 360 ms each by default would take too long
+    if (both_bands()) c.scan_time.passive = 120;          // the radar channels; 360 ms each by default would take too long
     if (!net_rpc("scan", esp_wifi_scan_start(&c, false))) { scan_end(false); return; }
     net_lock();
     scan_running = true;
     net_unlock();
-    scan_until = now + (info.band5 ? 20000 : 10000);
+    scan_until = now + (both_bands() ? 20000 : 10000);
 }
 
 // ---------------------------------------------------------------- joining a network
@@ -597,6 +620,13 @@ static bool gentle(void) {
     bool other;
     net_uplink_up(&other);
     return other && net_ap_clients() > 0;
+}
+
+// Another uplink has internet, and ESP-NOW would be deaf meanwhile
+static bool rarely(void) {
+    bool other;
+    net_uplink_up(&other);
+    return other && now_.wanted;
 }
 
 static void sta_failed(int64_t now, const char *problem) {
@@ -718,23 +748,26 @@ static void sta_dead(int64_t now) {
     int yes = sta_internet();
     if (yes > 0) s.dead_at = 0;
     else if (yes < 0 && !s.dead_at) s.dead_at = now;
-    if (s.dead_at && now - s.dead_at >= NO_INTERNET_MS && !gentle()) s.second = net_scan_ask();
+    if (!s.dead_at || now - s.dead_at < NO_INTERNET_MS || gentle() || !net_search_due(s.searched_at, now, rarely())) return;
+    s.searched_at = now;
+    s.second = net_scan_ask();
 }
 
 static void sta_step(int64_t now) {
     bool want = cfg.n && cfg.wanted;
+    if (s.leaving && now - s.left_at > 2000) s.leaving = false;
     if (!want) {
         if (s.state != STA_OFF) { sta_leave(); s.state = STA_OFF; }
         sta_say(cfg.n ? "Wi-Fi is not among the uplinks" : "No Wi-Fi network is saved");
         return;
     }
-    if (s.leaving && now - s.left_at > 2000) s.leaving = false;
     switch (s.state) {
     case STA_OFF:
         sta_pause(now, 0);
         break;
     case STA_PAUSE:
-        if (now < s.until || s.leaving) break;
+        if (now < s.until || s.leaving || !net_search_due(s.searched_at, now, rarely())) break;
+        s.searched_at = now;
         s.scan = net_scan_ask();
         s.state = STA_SCAN;
         break;
@@ -771,6 +804,46 @@ static void sta_step(int64_t now) {
     }
 }
 
+// ---------------------------------------------------------------- ESP-NOW
+
+static net_now_in_t now_in(void) {
+    return (net_now_in_t){ .wanted = now_.wanted, .two_bands = info.band5, .only_24 = now_.only_24, .busy = scan_running || s.leaving || s.state == STA_JOIN,
+                           .joined = net_sta_channel(), .hotspot = net_ap_channel_now(), .channel = now_.channel };
+}
+
+// It needs 2.4 GHz, and its long range on our side too. The channel: house_step(). An uplink that had to go is looked for again at once.
+static void now_step(int64_t now) {
+    bool was = now_.wanted;
+    now_.wanted = segap_espnow_wanted();
+    if (was != now_.wanted) { now_.retry_at = 0; house_at = 0; }
+    if (now < now_.retry_at) return;
+    net_now_in_t in = now_in();
+    bool ok = true;
+    switch (net_now_band(&in)) {
+    case NET_NOW_LEAVE:
+        segap_log(ESP_LOG_INFO, SEGAP_LOG_NET, "Wi-Fi: leaving \"%s\" on channel %u: ESP-NOW needs 2.4 GHz", cfg.known[s.net].ssid, s.channel);
+        sta_leave();
+        segap_net_uplink_update(sta, false, "ESP-NOW needs 2.4 GHz: joining again there");
+        s.tried = false;
+        s.round = 0;
+        s.searched_at = s.dead_at = 0;
+        s.second = 0;
+        memset(s.tries, 0, sizeof s.tries);
+        return;                     // the bands when it has left
+    case NET_NOW_BAND:
+        ok = bands_write(now_.wanted);
+        if (!ok) break;
+        segap_log(ESP_LOG_INFO, SEGAP_LOG_NET, "Wi-Fi: %s", now_.only_24 ? "2.4 GHz only, for ESP-NOW" : "2.4 and 5 GHz again");
+        net_ap_bands();
+        house_at = 0;
+        break;
+    case NET_NOW_FINE: break;
+    }
+    bool far = now_.wanted && now_.cfg_long;
+    if (ok && !in.busy && far != now_.long_range) ok = long_write(far);
+    if (!ok) now_.retry_at = now + 10000;
+}
+
 // Every 10 s: the signal (also shows a lost "disconnected") and the channel.
 static void house_step(int64_t now) {
     if (now < house_at || scan_running || s.state == STA_JOIN) return;
@@ -785,6 +858,9 @@ static void house_step(int64_t now) {
     wifi_second_chan_t second;
     if (net_rpc("channel", esp_wifi_get_channel(&c, &second))) {
         if (s.state >= STA_LEASE) s.channel = c;
+        const net_now_in_t in = now_in();
+        uint8_t own = net_now_channel(&in);     // nobody else decides it, and a search may have moved it
+        if (own && own != c && net_rpc("channel", esp_wifi_set_channel(own, WIFI_SECOND_CHAN_NONE))) c = own;
         net_ap_channel(c);
         if (no_signal >= 2) { no_signal = 0; sta_disconnected(WIFI_REASON_BEACON_TIMEOUT); }     // the radio answers, but isn't joined
     }
@@ -814,7 +890,7 @@ static void wifi_plan(const segap_plan_t *p) {
     memset(s.tries, 0, sizeof s.tries);
     s.round = 0;
     s.second = 0;
-    s.dead_at = 0;
+    s.dead_at = s.searched_at = 0;
     s.tried = keep && s.state == STA_UP;
     if (!keep) s.state = STA_OFF;
     if (country && radio == SEGAP_RADIO_UP) set_country();
@@ -838,6 +914,9 @@ static void plan_take(void) {
         net_fwd_plan(p);
         net_traffic_plan(p);
         wifi_plan(p);
+        if (now_.channel != p->espnow.channel) house_at = 0;
+        now_.channel = p->espnow.channel;
+        now_.cfg_long = p->espnow.long_range;
         if (strcmp(revs[0], p->rev)) boards_plan(p);        // not when only a segment moved
         n_names = 0;
         for (int i = 0; i < p->n_seg; i++) if (p->seg[i].ssid[0]) strlcpy(names[n_names++], p->seg[i].ssid, sizeof names[0]);
@@ -892,6 +971,7 @@ static void look(void) {
     if (config) plan_take();
     int64_t now = net_ms();
     if (radio == SEGAP_RADIO_UP) {
+        now_step(now);
         scan_step(now);
         sta_step(now);
         house_step(now);

@@ -22,6 +22,7 @@ import { atHello as schedulesAtHello } from "../services/schedules.js";
 import { getSettings } from "../services/settings.js";
 import { onBoardEvent } from "../services/usbprep.js";
 import { onConfirmDelivered } from "../services/arm.js";
+import { onUpdatesLook, onUpdatesWanted, writeUpdateDefault } from "../services/updates.js";
 import { linuxAtHello, linuxUsersChanged } from "../services/linuxusers.js";
 import { tsNodes } from "../tsnodes.js";
 import { enrollDevice } from "./enroll.js";
@@ -210,6 +211,10 @@ class AgentSession {
           background(ctx.log, `could not handle ${m.kind}`, onBoardEvent(ctx, this.deviceId, m.kind, m.data), { deviceId: this.deviceId });
         } else if (m.kind === "rc32.login.wanted") {
           background(ctx.log, "a login request failed", onLoginWanted(ctx, this.deviceId, m.data), { deviceId: this.deviceId });
+        } else if (m.kind === "updates.look") {
+          background(ctx.log, "could not offer firmware", onUpdatesLook(ctx, this.conn, m.data), { deviceId: this.deviceId });
+        } else if (m.kind === "updates.wanted") {
+          background(ctx.log, "could not hand firmware over", onUpdatesWanted(ctx, this.conn, m.data), { deviceId: this.deviceId });
         } else if (m.kind === "node.confirm.delivered") {
           // the agent delivered confirms the server signed in advance while it had lost the server (services/arm.ts)
           background(ctx.log, "could not handle delivered confirms", onConfirmDelivered(ctx, this.deviceId, m.data), { deviceId: this.deviceId });
@@ -281,7 +286,7 @@ class AgentSession {
     const latest = await one<{ rev: string }>(ctx.db, "SELECT rev FROM device_configs WHERE device_id = $1 ORDER BY id DESC LIMIT 1", [this.deviceId]);
     const deviceId = this.deviceId;
     // then its networks into its address block (ADDRESS-PLAN.md), then its config set (CONFIG-SETS.md 1.4) and the
-    // schedule edges it missed, then its access policy share when the applied policy has one it doesn't have yet (it
+    // schedule edges it missed, then the default for automatic updates if it waits for that, then its access policy share when the applied policy has one it doesn't have yet (it
     // was offline)
     const deliver = () => atHello(ctx, deviceId)
       .catch((e) => ctx.log.warn({ err: e, deviceId }, "address plan failed"))
@@ -289,6 +294,8 @@ class AgentSession {
       .catch((e) => ctx.log.warn({ err: e, deviceId }, "config set sync failed"))
       .then(() => schedulesAtHello(ctx, deviceId))
       .catch((e) => ctx.log.warn({ err: e, deviceId }, "schedule catch-up failed"))
+      .then(() => writeUpdateDefault(ctx, deviceId))
+      .catch((e) => ctx.log.warn({ err: e, deviceId }, "writing the default for automatic updates failed"))
       .then(() => deliverShare(ctx, deviceId, m.caps))
       .catch((e) => ctx.log.warn({ err: e, deviceId }, "access policy share failed"));
     if (m.caps.includes("config") && (!latest || (m.configRev && latest.rev !== m.configRev))) {

@@ -6,6 +6,7 @@
 // radio's pins are compiled in; boards.c has the ids) and chip family:
 //   segap_<version>_<board>-rev1.bin    chips before v3.0, for example segap_0.2.0-1_firebeetle2-p4-rev1.bin
 //   segap_<version>_<board>-rev3.bin    from v3.0 on
+//   segap-radio_<build>_<esp32c5|esp32c6>.bin    the radio's file (esp32/radio/radio_image.h), since 0.4.0
 #pragma once
 #include "cJSON.h"
 #include "segap/update.h"
@@ -21,9 +22,24 @@ cJSON *release_status(void);
 cJSON *release_install(const cJSON *args, esp_err_t *e, segap_why_t *why);
 esp_err_t release_back(segap_why_t *why);       // the other firmware again
 
-// For the tests.
+// ---------------------------------------------------------------- for updater.c
+
+const char *release_project(void);              // the running image's project name
+void release_board(char out[40]);               // "osptek-p4c5-rev1", as in the files' names
+segap_from_t release_from(const char *version); // an update that updater.c didn't start: GITHUB and SERVER by a request above, FILE by the page
+// The releases, the newest first: [{ version, name, prerelease, published, url }]. Also for a project's own firmware.
+cJSON *release_all(uint32_t left_ms, esp_err_t *e, segap_why_t *why);
+// A file's address and SHA-256. ESP_ERR_NOT_FOUND: no such release, or it has no file for this device; anything else: it can't be read now.
+#define RELEASE_URL 200
+esp_err_t release_image(const char *version, uint32_t left_ms, char url[RELEASE_URL], char sum[65], segap_why_t *why);
+esp_err_t release_radio(const char *version, const char *chip, uint32_t left_ms, uint32_t *build, char url[RELEASE_URL], char sum[65], segap_why_t *why);
+bool release_holds(const uint8_t *image, size_t n, const char *version, segap_why_t *why);       // whether this image says it is that version
+
 bool release_version_ok(const char *v);         // "1.2.3-4"
 int release_compare(const char *a, const char *b);
+
+// For the tests.
 void release_file(char out[64], const char *version, const char *board, int revision);
 bool release_sum(char *sums, const char *file, char hex[65]);
+uint32_t release_radio_sum(char *sums, const char *chip, char file[48], char hex[65]);      // the highest build for the chip, 0 = none
 int release_read(const char *json, size_t n, cJSON *list);      // adds ours; how many entries there were, -1 = not a list

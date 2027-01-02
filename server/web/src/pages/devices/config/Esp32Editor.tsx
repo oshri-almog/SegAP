@@ -1,12 +1,12 @@
 /*
  * An ESP32 device's own parts (the tab "Hardware"), under the headings of its setup page: the internet sources, the
- * Wi-Fi networks to join, Ethernet, the USB adapter, the main USB-C port, its radio, its place and GPS, the SD card.
+ * Wi-Fi networks to join, Ethernet, the USB adapter, the main USB-C port, its radio, ESP-NOW, its place and GPS, the SD card, updates.
  * A port is LAN when a network names it and WAN when the uplinks do: the pages show that as one choice. Absent keys stay
  * absent (the device's defaults), so nothing is stored that nobody chose. A device from before 0.3 has only the parts it knows.
  */
-import { ActionIcon, Anchor, Button, Collapse, Group, NumberInput, Paper, SegmentedControl, Select, Stack, Text, TextInput } from "@mantine/core";
+import { ActionIcon, Anchor, Button, Collapse, Group, NumberInput, Paper, SegmentedControl, Select, Stack, TagsInput, Text, TextInput } from "@mantine/core";
 import { IconArrowDown, IconArrowUp, IconPlus, IconTrash } from "@tabler/icons-react";
-import { ETH_MODULES, MAX_ESP32_UPLINKS, MAX_ESP32_WIFI, type Esp32Port, type Esp32Settings, type PortAddress, type PortLookResult, type PortRole } from "@segap/shared";
+import { ESPNOW_FIELDS, ETH_MODULES, MAX_ESP32_UPLINKS, MAX_ESPNOW_FIELDS, MAX_ESP32_WIFI, type Esp32Port, type Esp32Settings, type PortAddress, type PortLookResult, type PortRole } from "@segap/shared";
 import { type ReactNode, lazy, useState } from "react";
 import { Hint } from "../../../components/common";
 import { type EspContext, PORT_LABELS, networkOn, noEthernet, pinnedTo, readEsp32, roleOf, setEsp32, setPort, setUplinks, uplinkChoices, uplinkLabel } from "../../../lib/esp32";
@@ -418,10 +418,59 @@ function CardPart(p: Part) {
   );
 }
 
+function EspNowPart(p: Part) {
+  const { e, set, readOnly, esp } = p;
+  const s = e.espnow;
+  return (
+    <Section title="ESP-NOW" hint="A direct radio link between ESP32 and ESP8266 boards, without Wi-Fi. What is heard is on the tab Devices & sensors; the keys are typed on the device's own page.">
+      <Select label="ESP-NOW is" maw={420} allowDeselect={false} readOnly={readOnly} value={s.mode}
+        data={[{ value: "off", label: "Off" }, { value: "gateway", label: "Gateway: hear sensors, buttons and switches" }, { value: "client", label: "Client: send this device's values to another gateway" }]} onChange={(v) => set("espnow.mode", v)} />
+      {s.mode !== "off" && esp.board.bands.includes("5g") && (
+        <Text size="sm" c="orange">ESP-NOW works at 2.4 GHz: the radio stays there, so a Wi-Fi it joins at 5 GHz is joined at 2.4 GHz instead, or not at all.</Text>
+      )}
+      {s.mode === "gateway" && (
+        <Select label="Show" maw={420} allowDeselect={false} readOnly={readOnly} value={s.accept} data={[{ value: "listed", label: "Only the devices I have added" }, { value: "all", label: "Everything in reach" }]} onChange={(v) => set("espnow.accept", v)} />
+      )}
+      {s.mode === "client" && (
+        <>
+          <TextInput label="Send to" description="The gateway's MAC address. Empty: everybody in reach." placeholder="everybody" maw={420} maxLength={17} readOnly={readOnly} value={s.to} onChange={(x) => set("espnow.to", x.currentTarget.value.trim() || undefined)} />
+          <Select label="Format" maw={420} allowDeselect={false} readOnly={readOnly} value={s.format} data={[{ value: "segap", label: "SegAP: encrypted, for another SegAP gateway" }, { value: "json", label: "JSON: readable by anybody near" }]} onChange={(v) => set("espnow.format", v)} />
+          <Num p={p} path="espnow.everyS" label="Every (seconds)" value={s.everyS} min={5} max={3600} />
+          <TagsInput label="Values" description="Empty: online, uplink, uptimeS, clients. A value of the device's own project: project.<name>." placeholder={s.fields.length ? undefined : "online, uplink, uptimeS, clients"} maw={420}
+            readOnly={readOnly} data={[...ESPNOW_FIELDS]} maxTags={MAX_ESPNOW_FIELDS} value={s.fields} onChange={(v) => set("espnow.fields", v.length ? v : undefined)} />
+        </>
+      )}
+      {s.mode !== "off" && (
+        <Fold label="Radio (advanced)">
+          <Num p={p} path="espnow.channel" label="Channel without Wi-Fi" value={s.channel} min={0} max={13} w={260} description="Only while the radio has neither a hotspot nor an uplink: else it is the Wi-Fi's channel. 0: channel 1." />
+          <Flag p={p} path="espnow.longRange" label="Long range" value={s.longRange} description="Espressif's slow mode, for ESP32 boards that use it too." />
+        </Fold>
+      )}
+    </Section>
+  );
+}
+
+function UpdatesPart(p: Part) {
+  const { e, set, readOnly, esp } = p;
+  const u = e.update;
+  return (
+    <Section title="Updates" hint="New firmware for SegAP and its radio, once a day. By hand: Software on the Overview. A version that doesn't work goes back by itself and isn't tried again.">
+      <Select label="New versions install themselves" maw={420} allowDeselect={false} readOnly={readOnly} value={u.auto}
+        data={[{ value: "off", label: "No" }, { value: "github", label: "From GitHub" }, { value: "server", label: "From this management server" }]} onChange={(v) => set("update.auto", v)} />
+      {u.auto === "server" && <Hint>It takes firmware from this server only while "Firmware from the management server" is on at its own page, under System, Updates. That can't be switched on from here.</Hint>}
+      {u.auto === "github" && !u.test && <Text size="sm" c="orange">At present every release for the ESP32 is a test version: without them nothing installs itself from GitHub.</Text>}
+      <Group gap="sm" align="flex-end">
+        <Num p={p} path="update.hour" label="After (hour of the day)" value={u.hour} min={0} max={23} w={220} description={`In this server's time zone${esp.online ? "" : ", while it is connected"}; up to half an hour later.`} />
+      </Group>
+      <Flag p={p} path="update.test" label="Also test versions" value={u.test} />
+    </Section>
+  );
+}
+
 export function Esp32Editor(props: EditorProps & { esp: EspContext }) {
   const { config, onChange, esp } = props;
   const p: Part = { ...props, e: readEsp32(config), set: (path, value) => onChange(setEsp32(config, path, value)) };
-  const { carriers, storage } = esp.board;
+  const { carriers, storage, espnow, updates } = esp.board;
   return (
     <Stack gap="md">
       <Uplinks {...p} />
@@ -434,8 +483,11 @@ export function Esp32Editor(props: EditorProps & { esp: EspContext }) {
         </>
       )}
       <RadioPart {...p} />
+      {espnow && <EspNowPart {...p} />}
+      {updates && !espnow && <Section title="ESP-NOW"><Hint>Sensors over ESP-NOW need new firmware for the radio: see Software on the Overview.</Hint></Section>}
       <LocationPart {...p} />
       {storage && <CardPart {...p} />}
+      {updates && <UpdatesPart {...p} />}
       {!carriers && <Hint>Ethernet modules, USB adapters, the main USB port, GPS and the SD card are set here from SegAP 0.3 on: update this device on its Overview.</Hint>}
     </Stack>
   );

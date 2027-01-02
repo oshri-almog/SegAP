@@ -714,6 +714,35 @@ static void test_esp(void) {
     one("esp32.storage", "{\"enabled\":true,\"logDays\":365}", NULL); one("esp32.storage", "{\"logDays\":0}", "SD card: days must be 1-365"); one("esp32.storage", "{\"track\":\"x\"}", "esp32.storage.track must be true or false");
 }
 
+static void test_now(void) {
+#define NOW(rest) "{\"mode\":\"gateway\"" rest "}"
+    one("esp32.espnow", "{}", NULL); one("esp32.espnow", "null", NULL); one("esp32.espnow", NOW(""), NULL); one("esp32.espnow", "{\"mode\":\"client\",\"to\":\"0e:5e:a1:00:00:51\",\"format\":\"json\",\"everyS\":5,\"fields\":[\"online\",\"lat\",\"project.a_B-9\"]}", NULL);
+    one("esp32.espnow", "{\"mode\":\"on\"}", "ESP-NOW: mode must be off, gateway or client"); one("esp32.espnow", NOW(",\"accept\":\"x\""), "ESP-NOW: accept must be listed or all"); one("esp32.espnow", NOW(",\"accept\":\"all\",\"longRange\":true"), NULL);
+    one("esp32.espnow", NOW(",\"channel\":11"), NULL); one("esp32.espnow", NOW(",\"channel\":14"), "ESP-NOW: channel must be 1-13, or 0 for automatic"); one("esp32.espnow", NOW(",\"channel\":-1"), "ESP-NOW: channel must be 1-13, or 0 for automatic");
+    one("esp32.espnow", NOW(",\"channel\":13"), "Channel 13 needs a country that allows it (esp32.country)"); two("esp32.country", "\"DE\"", "esp32.espnow", NOW(",\"channel\":13"), NULL); two("esp32.country", "\"US\"", "esp32.espnow", NOW(",\"channel\":12"), "Channel 12 needs a country that allows it (esp32.country)");
+    one("esp32.espnow", "{\"to\":\"gateway\"}", "ESP-NOW: 'gateway' is not a MAC address"); one("esp32.espnow", "{\"format\":\"raw\"}", "ESP-NOW: format must be segap or json");
+    one("esp32.espnow", "{\"everyS\":4}", "ESP-NOW: the time between two messages must be 5-3600 seconds"); one("esp32.espnow", "{\"everyS\":3601}", "ESP-NOW: the time between two messages must be 5-3600 seconds"); one("esp32.espnow", "{\"everyS\":3600}", NULL);
+    const char *no[] = { "password", "", "project.", "project.a b", "project.abcdefghijklmnopqrstuvwx", "Online" };
+    for (size_t i = 0; i < sizeof no / sizeof *no; i++) { char v[80], w[120]; snprintf(v, sizeof v, "{\"fields\":[\"%s\"]}", no[i]); snprintf(w, sizeof w, "ESP-NOW: '%s' is not a value this device can send", no[i]); one("esp32.espnow", v, w); }
+    one("esp32.espnow", "{\"fields\":[\"project.abcdefghijklmnopqrstuvw\"]}", NULL);
+#define F4 "\"online\",\"uplink\",\"rssi\",\"clients\""
+    one("esp32.espnow", "{\"fields\":[" F4 "," F4 "," F4 "," F4 "]}", NULL); one("esp32.espnow", "{\"fields\":[" F4 "," F4 "," F4 "," F4 ",\"lat\"]}", "ESP-NOW: at most 16 values");
+    one("esp32.espnow", "{\"mode\":1}", "esp32.espnow.mode must be a text"); one("esp32.espnow", "{\"fields\":[1]}", "esp32.espnow.fields[0] must be a text"); one("esp32.espnow", "[]", "esp32.espnow must be an object");
+    // one radio, one band: whichever is changed first
+    const char *band = "ESP-NOW needs 2.4 GHz: choose 2.4 GHz for the hotspot, or switch ESP-NOW off";
+    able = (cfg_ability_t){ .chip = "ESP32-C5", .band5 = true, .radio_nets = 1, .usb_main = true };
+    two("bands", "[\"5g\"]", "esp32.espnow", NOW(""), band); two("esp32.espnow", NOW(""), "bands", "[\"5g\"]", band); two("bands", "[\"2g\"]", "esp32.espnow", NOW(""), NULL); two("bands", "[\"5g\"]", "esp32.espnow", "{\"mode\":\"off\"}", NULL);
+    cJSON *d = base();                          // the networks are on boards only, or the one on the own radio is off
+    set(d, "bands", "[\"5g\"]"); set(d, "esp32.espnow", NOW("")); set(d, "usbLinks", "[" W1 "]"); set(d, "groups.0.on", "[\"wifi:u1\"]"); check_doc(d, NULL, "ESP-NOW, no network on the own radio");
+    set(d, "groups.1", G2); set(d, "groups.1.on", "[\"radio0\"]"); check_doc(d, NULL, "ESP-NOW, that network is off"); set(d, "groups.1.enabled", "true"); check_doc(d, band, "ESP-NOW, that network is on");
+    cJSON_Delete(d);
+    able = c6; able.no_radio = true;
+    one("esp32.espnow", NOW(""), "ESP-NOW: this device has no radio of its own"); one("esp32.espnow", "{\"mode\":\"off\",\"channel\":3}", NULL);
+    able = c6;
+    one("esp32.update", "{}", NULL); one("esp32.update", "{\"auto\":\"github\",\"hour\":0,\"test\":true}", NULL); one("esp32.update", "{\"auto\":\"server\",\"hour\":23}", NULL); one("esp32.update", "{\"auto\":\"on\"}", "Updates: auto must be off, github or server");
+    one("esp32.update", "{\"hour\":24}", "Updates: hour must be 0-23"); one("esp32.update", "{\"hour\":-1}", "Updates: hour must be 0-23"); one("esp32.update", "{\"test\":1}", "esp32.update.test must be true or false"); one("esp32.update", "{\"hour\":1.5}", "esp32.update.hour must be a whole number");
+}
+
 // The example of the design (2.6) in full: one network everywhere, one on a camera board only
 #define NEW_LINK(id, name, serial, net, halow) "{\"id\":\"" id "\",\"name\":\"" name "\",\"serial\":\"" serial "\",\"mode\":\"PHONE_ROUTER\",\"gateway\":\"10.48." net ".1\"," \
     "\"peerIp\":\"10.48." net ".2\",\"prefix\":24,\"shareBoard\":true,\"tailscale\":true,\"halow\":" halow "}"
@@ -760,7 +789,9 @@ static void test_example(void) {
         { "staticLeases.0.label", "\"Printer\"", CFG_OTHER }, { "profiles.0.radios.wifi:u2.channel", "5", CFG_USB }, { "profiles.0.radios.wifi:u2.on", "true", CFG_OTHER }, { "profiles.1.radios", "{\"wifi:u2\":{\"channel\":5}}", CFG_OTHER },
         { "usbLinks.1.halow", "null", CFG_USB }, { "usbLinks.1.shareBoard", "false", CFG_USB }, { "usbLinks.1.halow.channel", "0", CFG_OTHER }, { "esp32.halowRegion", "\"EU\"", CFG_USB }, { "esp32.uplinkFailbackS", "10", CFG_UPLINKS },
         { "esp32.uplinkCheck", "{\"wifi\":\"gateway\"}", CFG_UPLINKS }, { "esp32.uplinkProbe", "{\"everyS\":4}", CFG_UPLINKS }, { "esp32.uplinkProbe", "{\"everyS\":5}", CFG_OTHER }, { "esp32.eth", "{\"module\":\"auto\"}", CFG_PORTS },
-        { "esp32.usbeth", "{\"mac\":\"0e:5e:a1:00:00:10\"}", CFG_PORTS }, { "esp32.usbPort.offerGateway", "false", CFG_PORTS }, { "esp32.gps.share", "false", CFG_GPS }, { "esp32.storage.logDays", "31", CFG_STORAGE }, { "channel5", "44", CFG_OTHER } };
+        { "esp32.usbeth", "{\"mac\":\"0e:5e:a1:00:00:10\"}", CFG_PORTS }, { "esp32.usbPort.offerGateway", "false", CFG_PORTS }, { "esp32.gps.share", "false", CFG_GPS }, { "esp32.storage.logDays", "31", CFG_STORAGE }, { "channel5", "44", CFG_OTHER },
+        { "esp32.espnow", "{\"mode\":\"gateway\"}", CFG_THINGS }, { "esp32.espnow", "{\"mode\":\"off\",\"fields\":[]}", CFG_OTHER }, { "esp32.espnow", "{\"everyS\":30}", CFG_THINGS }, { "esp32.espnow", "{\"later\":1}", CFG_OTHER },
+        { "esp32.update", "{\"auto\":\"github\"}", CFG_OTHER }, { "esp32.update", "{}", CFG_OTHER } };
     for (size_t i = 0; i < sizeof diffs / sizeof *diffs; i++) {
         cJSON *x = cJSON_Duplicate(s.doc, true);
         set(x, diffs[i].path, diffs[i].json);
@@ -837,6 +868,12 @@ static void test_later(void) {
     assert(change(&s, "channel5", "60", true, NULL) == CFG_REFUSED);    // wrong is wrong
     assert(change(&s, "bands", "[\"2g\"]", true, NULL) == CFG_OK && cJSON_GetArraySize(s.later) == 1 && change(&s, "bands", "[\"5g\"]", true, NULL) == CFG_REFUSED);
     assert(change(&s, "groups.1.enabled", "false", true, NULL) == CFG_OK && !cJSON_GetArraySize(s.later));
+    // ESP-NOW was on, and the radio isn't there any more
+    assert(change(&s, "esp32.espnow", "{\"mode\":\"gateway\"}", false, NULL) == CFG_OK);
+    able.no_radio = true;
+    assert(restart(&s) == CFG_LOADED && cJSON_GetArraySize(s.later) == 1 && change(&s, "esp32.espnow.channel", "3", true, NULL) == CFG_OK && cfg_store_confirm(&s) == CFG_OK);
+    assert(change(&s, "esp32.espnow.mode", "\"off\"", true, NULL) == CFG_OK && change(&s, "esp32.espnow.mode", "\"client\"", true, NULL) == CFG_REFUSED);
+    able = c6;
     able.radio_nets = 8; cfg_store_recheck(&s); able = c6;
     close_store(&s);
 }
@@ -905,7 +942,7 @@ static void test_noise(void) {
     for (int it = 0; it < 4000; it++) {
         cJSON *d = base();
         set(d, "groups.1", G2); set(d, "usbLinks", "[" L1 "]"); set(d, "profiles.1", P2); set(d, "esp32.wifi", "[{\"ssid\":\"A\",\"password\":\"secret-1\"}]");
-        if (it % 4 == 0) { cJSON_Delete(d); d = J(example); set(d, "esp32.usbPort", "{}"); }      // another job for the port would go on trial
+        if (it % 4 == 0) { cJSON_Delete(d); d = J(example); set(d, "esp32.usbPort", "{}"); set(d, "esp32.espnow", "{\"mode\":\"client\",\"fields\":[\"lat\"],\"to\":\"\"}"); set(d, "esp32.update", "{\"auto\":\"github\",\"hour\":4}"); }      // another job for the port would go on trial
         for (int k = rand() % 3; k >= 0; k--) {
             cJSON *o = d;
             for (int depth = rand() % 6; depth > 0 && cJSON_GetArraySize(o); depth--) { cJSON *c = cJSON_GetArrayItem(o, rand() % cJSON_GetArraySize(o)); if (cJSON_IsObject(c) || cJSON_IsArray(c)) o = c; }
@@ -942,7 +979,7 @@ int main(void) {
     setbuf(stdout, NULL);
     srand(1);
     test_rules(); test_outside(); test_text(); test_diff(); test_edits(); test_store(); test_damage(); test_previous();
-    test_on(); test_5ghz(); test_boards(); test_esp(); test_example(); test_names(); test_later(); test_other_versions(); test_noise();
+    test_on(); test_5ghz(); test_boards(); test_esp(); test_now(); test_example(); test_names(); test_later(); test_other_versions(); test_noise();
     set_file(0, NULL, 0); set_file(1, NULL, 0);
     puts("config: all good");
 }

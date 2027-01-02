@@ -5,6 +5,7 @@
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
+import { existsSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -13,7 +14,9 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const modules = path.resolve(process.argv[2] ?? path.join(here, "../../../../mh-pi/server/node_modules"));
 const require = createRequire(path.join(modules, "x.js"));
-const built = await require("esbuild").build({ entryPoints: [path.resolve(process.argv[3] ?? path.join(here, "../../../server/shared/src/protocol.ts"))], bundle: true, write: false,
+const protocol = path.resolve(process.argv[3] ?? path.join(here, "../../../server/shared/src/protocol.ts")), shared = path.dirname(protocol);
+const parts = [protocol, path.join(shared, "updates.ts")].filter((f) => existsSync(f));      // updates.ts: since 0.4
+const built = await require("esbuild").build({ stdin: { contents: parts.map((f) => `export * from ${JSON.stringify(f)};`).join("\n"), resolveDir: shared }, bundle: true, write: false,
   format: "esm", platform: "node", nodePaths: [modules], logLevel: "error" });
 const P = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].text).toString("base64"));
 
@@ -46,6 +49,9 @@ const results = {
   "res.pair": (m, k) => { const { pair, ...rest } = m.data; const got = parse(k + " data", P.usbPairResultSchema, m.data); kept(k, rest, got); check(k, m.ok && (pair === null ? got.pair === null : got.pair.kid.length === 16)); },
   "res.received": (m, k) => check(k, m.ok === false && m.error.code === "invalid" && m.error.details.received === 9),
   "res.tunnel": (m, k) => check(k, m.ok === false && m.error.code === "unavailable" && P.TUNNEL_ERRORS.includes(m.error.details.tunnel)),
+  // updates and sensors: 0.4
+  "res.things": P.thingsSchema ? whole(P.thingsSchema) : ok(z), "res.updates": P.updatesStateSchema ? whole(P.updatesStateSchema) : ok(z),
+  "evt.look": event("updates.look", P.updatesLookSchema ?? z), "evt.wanted": event("updates.wanted", P.updatesWantedSchema ?? z),
   "evt.confirm": event("node.confirm.delivered", P.confirmDeliveredSchema), "evt.switched": event("rc32.config.changed", P.rc32ConfigChangedSchema),
   "tel.batch": (m, k) => check(k, m.items.length === 3 && m.items.every((x, i) => x.t === "tel" && x.seq === 30 + i)),
   "evt": (m, k) => check(k, m.kind !== "config.changed" || (typeof m.data.rev === "string" && m.data.config && typeof m.data.config === "object")),
@@ -54,11 +60,13 @@ const results = {
 const LATER = ["safeMode", "crash", "segments", "ports", "gps", "id", "chip", "fw", "bands", "nets", "totalMB", "on", "where", "owns", "login", "pending", "failed",
   "factoryLogin", "link", "label", "current", "pinned", "rttMs", "sinceS", "routes", "from", "speedKmh", "courseDeg", "hdop", "sats"];
 const LATER_IN = /\.uplinks\.\d+\.state$|\.storage\.(state|error)$/;
+// The same for 0.4
+const LATER_04 = P.routerTelemetrySchema.shape.update ? [] : ["update", "things"];
 // What a schema silently drops or replaces must not be there.
 function kept(name, sent, got) {
   if (sent === null || typeof sent !== "object") return check(name, Object.is(sent, got), `${JSON.stringify(sent)} became ${JSON.stringify(got)}`);
   const later = P.segmentSchema ? [] : LATER;
-  for (const [k, v] of Object.entries(sent)) if (!["enabled", "project", ...later].includes(k) && !(later.length && LATER_IN.test(`${name}.${k}`))) kept(`${name}.${k}`, v, got?.[k]);
+  for (const [k, v] of Object.entries(sent)) if (!["enabled", "project", ...LATER_04, ...later].includes(k) && !(later.length && LATER_IN.test(`${name}.${k}`))) kept(`${name}.${k}`, v, got?.[k]);
 }
 
 const wsl = (...args) => ["wsl.exe", ["-e", process.env.TEST_AGENT ?? "/tmp/test_agent", ...args]];
@@ -79,7 +87,7 @@ for (const line of out.split("\n").filter(Boolean)) {
   results[kind]?.(m, kind);
 }
 console.log("messages checked:", JSON.stringify(counts));
-for (const kind of [...Object.keys(results), "enroll", "hello", "tel", "tel.bare", "tel.rich", "tel.v03"]) check("no message of kind " + kind, counts[kind]);
+for (const kind of [...Object.keys(results), "enroll", "hello", "tel", "tel.bare", "tel.rich", "tel.v03", "tel.v04"]) check("no message of kind " + kind, counts[kind]);
 
 // ---- one session with the real library, permessage-deflate offered as the server does
 const { WebSocketServer } = require("ws");

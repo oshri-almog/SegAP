@@ -1,4 +1,4 @@
-// The board's own firmware: writing a new one, its trial after the restart, and going back.
+// The device's own firmware: writing a new one, its trial after the restart, and going back. And the file for its radio: writing it.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +15,7 @@
 #include "fw_image.h"
 #include "fw_slots.h"
 #include "mbedtls/sha256.h"
+#include "nvs.h"
 #include "text.h"
 
 // secret store, "ota_1 1s 600": the slot of an image that was written; whether the board was online then, "s" = by the server; hold_s
@@ -43,14 +44,20 @@ static struct {
     esp_ota_handle_t handle;
     bool open, by_server;
     uint32_t hold_s;
-    uint8_t head[FW_HEAD];
+    const esp_partition_t *radio;       // "radiofw", NULL = none
+    int want;                           // segap_fw_t, -1 = whatever the file is
+    uint32_t build;                     // the radio's file must have it, 0 = any
+    bool for_radio;                     // what the file is, once its head has been looked at
+    uint8_t head[FW_HEAD];              // the radio's is shorter: HEAD_RADIO
     size_t head_len;
     mbedtls_sha256_context sha;
     int64_t last_ms;
     unsigned session;                   // counts the updates: a download that was stopped must not write into the next one
 } up;
 
-typedef struct { const void *data; size_t len; } piece_t;
+typedef struct { const void *data; size_t len; uint32_t at; } piece_t;       // at: the radio's file only, where in the file
+#define HEAD_RADIO sizeof(radio_image_t)
+_Static_assert(HEAD_RADIO <= FW_HEAD && PIECE % 4096 == 0, "the head's buffer; whole sectors");
 
 static void set(segap_update_state_t state, const char *message) {
     char version[21];
@@ -80,8 +87,23 @@ static esp_err_t f_end(void *arg) {
     return e == ESP_OK ? esp_ota_set_boot_partition(up.part) : e;
 }
 
+static esp_err_t f_radio_begin(void *arg) { return fw_radio_begin(up.radio); }
+static esp_err_t f_radio_write(void *arg) { const piece_t *p = arg; return fw_radio_write(up.radio, p->at, p->data, p->len); }
+static esp_err_t f_radio_read(void *arg) { const piece_t *p = arg; return esp_partition_read(up.radio, p->at, (void *)p->data, p->len); }
+static esp_err_t f_radio_end(void *arg) { return fw_radio_end(up.radio, (const radio_image_t *)up.head); }
+// segap_radio gives a file up after three tries. Somebody who brings it once more wants three others: perhaps only the supply was weak
+static esp_err_t f_radio_again(void *arg) {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("segap_radio", NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    nvs_erase_key(h, "tried");
+    e = nvs_commit(h);
+    nvs_close(h);
+    return e;
+}
+
 static void close_up(void) {
-    if (up.open) segap_flash_run(f_abort, NULL);
+    if (up.open && !up.for_radio) segap_flash_run(f_abort, NULL);       // the radio's half file has no head, and so is none
     up.open = false;
     mbedtls_sha256_free(&up.sha);
 }
@@ -90,7 +112,7 @@ static void close_up(void) {
 static esp_err_t failed(segap_why_t *why, esp_err_t e, const char *text) {
     close_up();
     set(SEGAP_UPDATE_FAILED, text);
-    segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "firmware update failed: %s (%s)", text, esp_err_to_name(e));
+    segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "%s update failed: %s (%s)", up.for_radio ? "radio firmware" : "firmware", text, esp_err_to_name(e));
     return segap_fail(why, e, "%s", text);
 }
 
@@ -100,8 +122,8 @@ static bool loading(void) {
     return s.state == SEGAP_UPDATE_LOADING;
 }
 
-// `work` held.
-static esp_err_t begin(uint32_t size, const char *version, segap_why_t *why) {
+// `work` held. want: segap_fw_t, -1 = the file says what it is.
+static esp_err_t begin(uint32_t size, int want, const char *version, segap_why_t *why) {
     segap_update_status_t s;
     segap_update_status(&s);
     if (s.trial) return segap_fail(why, ESP_ERR_INVALID_STATE, "The running firmware is new and not confirmed yet");
@@ -112,6 +134,9 @@ static esp_err_t begin(uint32_t size, const char *version, segap_why_t *why) {
     up.session++;
     up.by_server = false;
     up.hold_s = 0;
+    up.want = want;
+    up.build = 0;
+    up.for_radio = false;
     up.head_len = 0;
     up.last_ms = core_ms();
     mbedtls_sha256_init(&up.sha);
@@ -119,19 +144,27 @@ static esp_err_t begin(uint32_t size, const char *version, segap_why_t *why) {
     xSemaphoreTake(lock, portMAX_DELAY);
     st.done = 0;
     st.size = size;
+    st.what = want == SEGAP_FW_RADIO ? SEGAP_FW_RADIO : SEGAP_FW_DEVICE;
+    st.build = 0;
     strlcpy(st.version, version ? version : "", sizeof st.version);
     xSemaphoreGive(lock);
     set(SEGAP_UPDATE_LOADING, NULL);
     return ESP_OK;
 }
 
-static esp_err_t write_flash(const uint8_t *data, size_t len) {
+// at: where in the file; of the radio's, what lies between its head and the image is only filling.
+static esp_err_t write_flash(const uint8_t *data, size_t len, uint32_t at) {
+    size_t skip = !up.for_radio || at >= RADIO_IMAGE_AT ? 0 : RADIO_IMAGE_AT - at < len ? RADIO_IMAGE_AT - at : len;
+    data += skip;
+    len -= skip;
+    at += skip;
     while (len) {
-        piece_t p = { data, len < PIECE ? len : PIECE };
-        esp_err_t e = segap_flash_run(f_write, &p);
+        piece_t p = { data, len < PIECE ? len : PIECE, at };
+        esp_err_t e = segap_flash_run(up.for_radio ? f_radio_write : f_write, &p);
         if (e != ESP_OK) return e;
         data += p.len;
         len -= p.len;
+        at += p.len;
         vTaskDelay(pdMS_TO_TICKS(5));       // both cores stand still while flash is written: let the rest of the firmware have its turn
     }
     return ESP_OK;
@@ -158,28 +191,69 @@ static esp_err_t check_head(segap_why_t *why) {
     esp_err_t e = segap_flash_run(f_begin, NULL);
     if (e != ESP_OK) return failed(why, ESP_FAIL, "The flash can't be written");
     up.open = true;
-    return write_flash(up.head, FW_HEAD) == ESP_OK ? ESP_OK : failed(why, ESP_FAIL, "The flash can't be written");
+    return write_flash(up.head, FW_HEAD, 0) == ESP_OK ? ESP_OK : failed(why, ESP_FAIL, "The flash can't be written");
+}
+
+static esp_err_t check_radio(segap_why_t *why) {
+    radio_image_t h;
+    segap_radio_fw_t fw;
+    segap_update_status_t s;
+    char bad[160];
+    memcpy(&h, up.head, sizeof h);
+    segap_radio_fw(&fw);
+    segap_update_status(&s);
+    up.for_radio = true;
+    fw_radio_problem(&h, fw.possible && up.radio ? fw.chip : "", s.size, bad);
+    if (bad[0]) return failed(why, fw.possible ? ESP_ERR_INVALID_ARG : ESP_ERR_NOT_SUPPORTED, bad);
+    if (up.build && h.build != up.build) return failed(why, ESP_ERR_INVALID_ARG, "The file holds another firmware than the one asked for");
+    xSemaphoreTake(lock, portMAX_DELAY);
+    st.what = SEGAP_FW_RADIO;
+    st.build = h.build == RADIO_BUILD_NONE ? 0 : h.build;
+    st.size = RADIO_IMAGE_AT + h.size;
+    strlcpy(st.version, h.version, sizeof st.version);
+    xSemaphoreGive(lock);
+    if (segap_flash_run(f_radio_begin, NULL) != ESP_OK) return failed(why, ESP_FAIL, "The flash can't be written");
+    up.open = true;
+    return ESP_OK;
+}
+
+// How many bytes show what the file is, and then whether it fits.
+static size_t head_need(void) {
+    return up.head_len < sizeof RADIO_MAGIC - 1 ? sizeof RADIO_MAGIC - 1 : memcmp(up.head, RADIO_MAGIC, sizeof RADIO_MAGIC - 1) ? FW_HEAD : HEAD_RADIO;
+}
+
+static esp_err_t look(segap_why_t *why) {
+    bool radio = head_need() == HEAD_RADIO;
+    if (up.want >= 0 && radio != (up.want == SEGAP_FW_RADIO)) return failed(why, ESP_ERR_INVALID_ARG, radio ? "This is a file for the radio" : "This isn't a file for the radio");
+    return radio ? check_radio(why) : check_head(why);
+}
+
+static bool too_long(size_t more) {
+    segap_update_status_t s;
+    segap_update_status(&s);
+    return s.done + more > (s.size ? s.size : up.part->size);
 }
 
 // `work` held.
 static esp_err_t write_piece(const uint8_t *data, size_t len, segap_why_t *why) {
     if (!loading()) return segap_fail(why, ESP_ERR_INVALID_STATE, "No update is under way");
     up.last_ms = core_ms();
-    segap_update_status_t s;
-    segap_update_status(&s);
-    if (s.done + len > (s.size ? s.size : up.part->size)) return failed(why, ESP_ERR_INVALID_ARG, "The file is larger than announced");
+    if (too_long(len)) return failed(why, ESP_ERR_INVALID_ARG, "The file is larger than announced");
     mbedtls_sha256_update(&up.sha, data, len);
     size_t total = len;
-    if (up.head_len < FW_HEAD) {
-        size_t n = FW_HEAD - up.head_len < len ? FW_HEAD - up.head_len : len;
+    while (len && up.head_len < head_need()) {
+        size_t n = head_need() - up.head_len < len ? head_need() - up.head_len : len;
         memcpy(up.head + up.head_len, data, n);
         up.head_len += n;
         data += n;
         len -= n;
-        esp_err_t e = up.head_len == FW_HEAD ? check_head(why) : ESP_OK;
+        esp_err_t e = up.head_len == head_need() ? look(why) : ESP_OK;
         if (e != ESP_OK) return e;
     }
-    if (len && write_flash(data, len) != ESP_OK) return failed(why, ESP_FAIL, "The flash can't be written");
+    if (too_long(total)) return failed(why, ESP_ERR_INVALID_ARG, "The file is larger than announced");      // the radio's head has told its size
+    segap_update_status_t s;
+    segap_update_status(&s);
+    if (len && write_flash(data, len, s.done + total - len) != ESP_OK) return failed(why, ESP_FAIL, "The flash can't be written");
     xSemaphoreTake(lock, portMAX_DELAY);
     st.done += total;
     xSemaphoreGive(lock);
@@ -194,6 +268,37 @@ static bool hash_ok(const char *want) {
     return !want || !strcasecmp(want, text);
 }
 
+// What the flash holds now must be an image for the head's chip with the head's SHA-256.
+static bool radio_image_ok(const radio_image_t *h) {
+    uint8_t *buf = core_psram(PIECE), sum[32];
+    bool ok = buf != NULL;
+    mbedtls_sha256_context c;
+    mbedtls_sha256_init(&c);
+    mbedtls_sha256_starts(&c, 0);
+    for (uint32_t at = 0; at < h->size && ok; at += PIECE) {
+        piece_t p = { buf, h->size - at < PIECE ? h->size - at : PIECE, RADIO_IMAGE_AT + at };
+        ok = segap_flash_run(f_radio_read, &p) == ESP_OK && (at || (buf[0] == 0xE9 && (uint32_t)(buf[12] | buf[13] << 8) == h->chip));
+        if (ok) mbedtls_sha256_update(&c, buf, p.len);
+    }
+    mbedtls_sha256_finish(&c, sum);
+    mbedtls_sha256_free(&c);
+    free(buf);
+    return ok && !memcmp(sum, h->sha256, 32);
+}
+
+// `work` held, the file is complete.
+static esp_err_t end_radio(segap_why_t *why) {
+    radio_image_t h;
+    memcpy(&h, up.head, sizeof h);
+    if (!radio_image_ok(&h)) return failed(why, ESP_ERR_INVALID_ARG, "The file for the radio is damaged");
+    if (segap_flash_run(f_radio_end, NULL) != ESP_OK) return failed(why, ESP_FAIL, "The flash can't be written");
+    if (up.want < 0) segap_flash_run(f_radio_again, NULL);      // from the page. What comes by itself must not go in circles
+    close_up();
+    set(SEGAP_UPDATE_READY, NULL);
+    segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "firmware %s for the radio is written: the radio gets it with the next restart", h.version);
+    return ESP_OK;
+}
+
 // `work` held.
 static esp_err_t end(const char *sha256, segap_why_t *why) {
     if (!loading()) return segap_fail(why, ESP_ERR_INVALID_STATE, "No update is under way");
@@ -201,6 +306,7 @@ static esp_err_t end(const char *sha256, segap_why_t *why) {
     segap_update_status(&s);
     if (!up.open || (s.size && s.done != s.size)) return failed(why, ESP_ERR_INVALID_ARG, "The file is not complete");
     if (!hash_ok(sha256)) return failed(why, ESP_ERR_INVALID_ARG, "The file is damaged: its SHA-256 is not the announced one");
+    if (up.for_radio) return end_radio(why);
     up.open = false;                            // esp_ota_end releases it in any case
     esp_err_t e = segap_flash_run(f_end, NULL);
     if (e != ESP_OK) return failed(why, e == ESP_ERR_OTA_VALIDATE_FAILED ? ESP_ERR_INVALID_ARG : ESP_FAIL, "The firmware image is damaged");
@@ -220,7 +326,7 @@ static esp_err_t end(const char *sha256, segap_why_t *why) {
     xSemaphoreGive(work); \
     return e_; } while (0)
 
-esp_err_t segap_update_begin(uint32_t size, segap_why_t *why) { LOCKED(begin(size, NULL, why)); }
+esp_err_t segap_update_begin(uint32_t size, segap_why_t *why) { LOCKED(begin(size, -1, NULL, why)); }
 esp_err_t segap_update_write(const void *data, size_t len, segap_why_t *why) { LOCKED(write_piece(data, len, why)); }
 esp_err_t segap_update_end(const char *sha256, segap_why_t *why) { LOCKED(end(sha256, why)); }
 void segap_update_abort(void) {
@@ -234,8 +340,8 @@ void segap_update_abort(void) {
 }
 
 // `work` held.
-static esp_err_t from_memory(const uint8_t *image, size_t size, const char *sha256, uint32_t hold_s, segap_why_t *why) {
-    esp_err_t e = begin(size, NULL, why);
+static esp_err_t from_memory(segap_fw_t what, const uint8_t *image, size_t size, const char *sha256, uint32_t hold_s, segap_why_t *why) {
+    esp_err_t e = begin(size, what, NULL, why);
     if (e != ESP_OK) return e;
     up.by_server = true;
     up.hold_s = hold_s;
@@ -245,16 +351,30 @@ static esp_err_t from_memory(const uint8_t *image, size_t size, const char *sha2
 
 static bool sha_text_ok(const char *s) { return s && strlen(s) == 64 && strspn(s, "0123456789abcdefABCDEF") == 64; }
 
-static esp_err_t install(const void *image, size_t size, const char *sha256, uint32_t hold_s, segap_why_t *why) {
-    LOCKED(from_memory(image, size, sha256, hold_s, why));
+static esp_err_t install(segap_fw_t what, const void *image, size_t size, const char *sha256, uint32_t hold_s, segap_why_t *why) {
+    LOCKED(from_memory(what, image, size, sha256, hold_s, why));
 }
 
 esp_err_t segap_update_image(const void *image, size_t size, const char *sha256, uint32_t hold_s, segap_why_t *why) {
     if (!image || size < FW_HEAD || !sha_text_ok(sha256)) return segap_fail(why, ESP_ERR_INVALID_ARG, "The image needs its SHA-256");
     if (hold_s > HOLD_MAX_S) return segap_fail(why, ESP_ERR_INVALID_ARG, "The trial can be held for at most %d minutes", HOLD_MAX_S / 60);
-    esp_err_t e = install(image, size, sha256, hold_s, why);
+    esp_err_t e = install(SEGAP_FW_DEVICE, image, size, sha256, hold_s, why);
     if (e == ESP_OK) segap_restart("firmware update", 1500);
     return e;
+}
+
+esp_err_t segap_update_radio(const void *file, size_t size, const char *sha256, segap_why_t *why) {
+    if (!file || size < HEAD_RADIO || !sha_text_ok(sha256)) return segap_fail(why, ESP_ERR_INVALID_ARG, "The file needs its SHA-256");
+    esp_err_t e = install(SEGAP_FW_RADIO, file, size, sha256, 0, why);
+    if (e == ESP_OK) segap_restart("firmware for the radio", 1500);
+    return e;
+}
+
+static bool enrolled_now(void) {
+    char token[256];
+    bool yes = segap_secret_get(SEGAP_SECRET_SERVER, token, sizeof token) != ESP_ERR_NOT_FOUND;     // unreadable: assume it
+    sg_wipe(token, sizeof token);
+    return yes;
 }
 
 // ---------------------------------------------------------------- loading over HTTPS
@@ -317,7 +437,7 @@ static void fetch_task(void *arg) {
     fetch_t *f = arg;
     segap_why_t why = { "There is not enough memory for the download" };
     esp_err_t e = load(f, &why);
-    if (e == ESP_OK) segap_restart("firmware update", 1500);
+    if (e == ESP_OK) segap_restart(up.for_radio ? "firmware for the radio" : "firmware update", 1500);
     else {
         xSemaphoreTake(work, portMAX_DELAY);
         if (loading() && f->session == up.session) failed(NULL, e, why.text);      // else write or end said it already
@@ -328,19 +448,20 @@ static void fetch_task(void *arg) {
     vTaskDeleteWithCaps(NULL);
 }
 
-esp_err_t segap_update_fetch(const char *url, const char *version, const char *sha256, segap_why_t *why) {
+static esp_err_t fetch(const char *url, segap_fw_t what, const char *version, uint32_t build, const char *sha256, segap_why_t *why) {
     if (!url || strncasecmp(url, "https://", 8) || strlen(url) > 1024) return segap_fail(why, ESP_ERR_INVALID_ARG, "The download needs an https address");
     if (!sha_text_ok(sha256)) return segap_fail(why, ESP_ERR_INVALID_ARG, "The download needs its SHA-256");
     if (version && *version && !sg_version_ok(version)) return segap_fail(why, ESP_ERR_INVALID_ARG, "The version must look like 1.2.3-4");
     if (!work || xSemaphoreTake(work, 0) != pdTRUE) return segap_fail(why, ESP_ERR_INVALID_STATE, "Another update is under way");
     fetch_t *f = calloc(1, sizeof *f);
     char *copy = strdup(url);
-    esp_err_t e = f && copy ? begin(0, version, why) : segap_fail(why, ESP_ERR_NO_MEM, "Out of memory");
+    esp_err_t e = f && copy ? begin(0, what, version, why) : segap_fail(why, ESP_ERR_NO_MEM, "Out of memory");
     if (e == ESP_OK) {
         f->url = copy;
         strcpy(f->sha256, sha256);
         f->session = up.session;
-        up.by_server = true;
+        up.by_server = enrolled_now();      // only then can the server be what the trial waits for
+        up.build = build;
         // PSRAM will do for the stack: segap_update_write hands the flash work to sg_flash
         if (core_task(fetch_task, "sg_fetch", 10240, f, 4, false, NULL) != ESP_OK) e = failed(why, ESP_ERR_NO_MEM, "Out of memory");
     }
@@ -348,6 +469,9 @@ esp_err_t segap_update_fetch(const char *url, const char *version, const char *s
     if (e != ESP_OK) { free(copy); free(f); }
     return e;
 }
+
+esp_err_t segap_update_fetch(const char *url, const char *version, const char *sha256, segap_why_t *why) { return fetch(url, SEGAP_FW_DEVICE, version, 0, sha256, why); }
+esp_err_t segap_update_fetch_radio(const char *url, uint32_t build, const char *sha256, segap_why_t *why) { return fetch(url, SEGAP_FW_RADIO, NULL, build, sha256, why); }
 
 // ---------------------------------------------------------------- after the restart
 
@@ -385,11 +509,13 @@ static void read_tried(void) {
     else st.hold_s = trial.hold_s;
 }
 
-static bool enrolled_now(void) {
-    char token[256];
-    bool yes = segap_secret_get(SEGAP_SECRET_SERVER, token, sizeof token) != ESP_ERR_NOT_FOUND;     // unreadable: assume it
-    sg_wipe(token, sizeof token);
-    return yes;
+// The guard's word about a firmware that had been confirmed: its trial says nothing any more.
+static void read_crashed(void) {
+    guard_rec_t *r = core_psram(sizeof *r);
+    if (!r) return;
+    core_guard_get(r);
+    if (strcmp(r->given_up, segap_ident()->version)) strlcpy(st.crashed, r->given_up, sizeof st.crashed);
+    free(r);
 }
 
 void segap_update_start(void) {
@@ -397,10 +523,12 @@ void segap_update_start(void) {
     SemaphoreHandle_t w = xSemaphoreCreateMutex();
     if (!lock || !w) return;
     up.part = esp_ota_get_next_update_partition(NULL);
+    up.radio = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x40, "radiofw");
     segap_flash_run(f_state, &st.trial);
     trial.manual = segap_ident()->flags & SEGAP_FLAG_MANUAL_CONFIRM;
     trial.enrolled = enrolled_now();
     read_tried();
+    read_crashed();
     if (st.trial) {
         if (trial.hold_s) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "this firmware is new: it goes back in %lu minutes unless the server keeps it", (unsigned long)(trial.hold_s / 60));
         else segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "this firmware is new: it counts after %d s %s", TRIAL_PROVEN_S, trial.enrolled ? "with the server" : "online");

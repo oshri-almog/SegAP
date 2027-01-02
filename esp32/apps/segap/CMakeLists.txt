@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 # The firmware's version, "1.2.3-4": main.c passes it on, updates compare it with the version asked for. The project's name
 # counts too: an update is accepted only from an image with the same one.
-set(PROJECT_VER "0.3.0-1")
+set(PROJECT_VER "0.4.0-1")
 # For tests, and only when asked for: another version of the same code (-DSEGAP_VERSION=0.2.1-2), or an image that is bad on purpose
 # (-DSEGAP_BAD=A, B or C: main/bad.c) and can't be taken for a good one. Both stay in the build's cache: -USEGAP_BAD -USEGAP_VERSION.
 set(SEGAP_BAD "" CACHE STRING "A, B or C: a firmware that fails on purpose")

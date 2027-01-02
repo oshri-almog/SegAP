@@ -2,7 +2,7 @@
 // into one function before the page's own script. `make` and `clone` come from device.js.
 // Nothing leaves the browser. What a visitor changes stands in sessionStorage: it survives a reload and ends with the tab.
 "use strict";
-const KEY = "segap-p4-demo-1", HLR = "https://oshri-almog.github.io/HaLowRouter/demo/", PLACE = { lat: 52.5163, lon: 13.3777 };      // the Brandenburg Gate
+const KEY = "segap-p4-demo-2", HLR = "https://oshri-almog.github.io/HaLowRouter/demo/", PLACE = { lat: 52.5163, lon: 13.3777 };      // the Brandenburg Gate
 const byId = id => document.getElementById(id), sleep = ms => new Promise(r => setTimeout(r, ms)), DAY = 86400000;
 let device, my;       // my: { scenario, cookie, began, cut, own: the visitor chose a password, gps: since when the receiver is on, gone: deleted files, events }
 
@@ -149,6 +149,12 @@ const scanned = a => { if (a.body.networks) a.body.networks.forEach(n => { n.ssi
 const AFTER = {
   "GET status": a => { lively(a.body); return a; },
   "GET uplinks": a => { a.body.uplinks = lively(status()).uplinks; return a; },
+  "GET things": a => { const t = (Date.now() - my.began) / 1000; a.body.services[0].heard += Math.floor(t / 4); a.body.devices.forEach((d, i) => {
+    if (d.name.startsWith("<")) d.name = "Gate";
+    if (d.silent || d.lastS === null) return;
+    d.rssi += wave(i, 3, 29); d.heard += Math.floor(t / 20); d.lastS = Math.floor(t + i * 7) % 20;
+    for (const v of d.values) { v.ageS = Math.min(v.ageS, d.lastS); if (v.unit === "\u00b0C") v.value = Math.round(10 * v.value + wave(1, 6, 90)) / 10; if (v.unit === "%") v.value += wave(2, 3, 120); if (v.unit === "W") v.value = d.values[0].value ? 310 + wave(3, 9, 17) : 0; }
+  }); return a; },
   "GET map": a => { livelyMap(a.body); return a; },
   "GET wifi/scan": scanned, "POST wifi/scan": scanned,
   "POST console": (a, b) => { a.body.output = "> " + b.line + "\n" + typed(b.line) + "\n"; return a; },

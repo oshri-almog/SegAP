@@ -6,8 +6,10 @@
  * This is the store the mock backend (backend.ts) reads and writes, and the simulation (live.ts) moves.
  */
 import type {
-  AuditEntry, DeviceSummary, Enrollment, FirmwareImage, JobKind, PositionSource, RouterRadioTelemetry, RouterTelemetry, Settings, Site, UplinkTelemetry, User,
+  AuditEntry, DeviceSummary, Enrollment, FirmwareImage, JobKind, PositionSource, RouterRadioTelemetry, RouterTelemetry, SegapImagesAnswer, Settings, Site, UplinkTelemetry,
+  User,
 } from "@segap/shared";
+import { demoSegapImages } from "./updates";
 import { type Esp32Model, p4Config, p4Device, p4UnitConfigs, p4Units } from "./esp32";
 import { clientMacOf, hash32, macOf, offset, revOf } from "./random";
 
@@ -227,6 +229,8 @@ export interface World {
   nextAudit: number;
   /** Firmware images on the server (fictional: no bytes; uploads, imports and installs are refused in the demo). */
   images: FirmwareImage[];
+  /** Firmware for ESP32 devices on the server (fictional too), and what it offers. */
+  segap: SegapImagesAnswer;
   /** The running job a unit is in (the backend's jobs, jobs.ts), for NodeSummary.job. */
   jobOf?: (unitId: string) => { id: string; kind: JobKind; state: "running" | "done" | "failed" | "cancelled" } | null;
 }
@@ -524,6 +528,7 @@ export function createWorld(now: number = Date.now()): World {
     nextRow: 101,
     nextAudit: 1,
     images: demoImages(now, olga),
+    segap: demoSegapImages(now, olga),
   };
 
   /* ------------------------------------------------ phones */

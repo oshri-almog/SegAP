@@ -21,6 +21,7 @@
 #include "enroll.h"
 #include "get.h"
 #include "http.h"
+#include "lane_wire.h"
 #include "link.h"
 #include "ops.h"
 #include "pc.h"
@@ -31,6 +32,7 @@
 #include "telbuf.h"
 #include "text.h"
 #include "ts_rules.h"
+#include "updater.h"
 #include "ws.h"
 
 #define NOW 1798500000000LL
@@ -281,6 +283,7 @@ bool segap_usb_way(esp_ip4_addr_t ip, segap_usb_board_t *out, esp_netif_t **n) {
 }
 esp_err_t esp_netif_get_netif_impl_name(esp_netif_t *n, char *name) { assert(n == &netif); strcpy(name, "us0"); return ESP_OK; }
 #include "fake_03.h"
+#include "fake_04.h"
 // The board's console: what it answers, line by line; what it was asked.
 static atomic_bool held;
 static struct { const char *begins; esp_err_t e; const char *answer; } con[8];
@@ -2271,6 +2274,101 @@ static void test_ops_03(void) {
     no_rig();
 }
 
+// What came with 0.4: sensors and switches, updates
+static void test_ops_04(void) {
+    static const struct { const char *op; op_lane_t lane; } lanes[] = { { "updates.offer", OP_NOW }, { "updates.get", OP_NOW }, { "updates.check", OP_NOW },
+        { "updates.install", OP_NOW }, { "updates.image", OP_UPLOAD }, { "things.list", OP_NOW }, { "things.pair", OP_NOW }, { "things.add", OP_CHANGE },
+        { "things.set", OP_CHANGE }, { "things.send", OP_CHANGE }, { "things.forget", OP_CHANGE }, { "things.key", OP_NOW } };
+    for (size_t i = 0; i < sizeof lanes / sizeof *lanes; i++) {
+        request_t r = { 0 };
+        strcpy(r.op, lanes[i].op);
+        assert(ops_lane(&r) == lanes[i].lane);
+    }
+    default_config();
+    rig();
+    // the list: no frames, and of a position only what may leave this device
+    things_text = THINGS(SENSOR("n:0e5ea1000051", "{\"name\":\"temp\",\"value\":21.5,\"unit\":\"\",\"ageS\":12},{\"name\":\"lat\",\"value\":32.1234567,\"unit\":\"\",\"ageS\":1},{\"name\":\"lon\",\"value\":34.7654321,\"unit\":\"\",\"ageS\":1}") ","
+        SENSOR("n:0e5ea1000052", "{\"name\":\"lat\",\"value\":\"32.1234567\",\"unit\":\"\",\"ageS\":1}"));
+    expect("things.list", "{}", "\"data\":{\"services\":[" SERVICE "],\"devices\":[{\"id\":\"n:0e5ea1000051\"");
+    assert(things_asked == SEGAP_THINGS);
+    expect("things.list", "{}", "{\"name\":\"lat\",\"value\":32.1234567,");
+    for (int i = 0; i < 4; i++) {
+        op_result_t o;
+        plan_now.gps.precision_m = i == 1 ? 1000 : 0;
+        plan_now.gps.share = i != 2;
+        tel_live_places(i != 3);
+        char *t = run_op("things.list", "{}", &o);
+        assert(has(t, "\"ok\":true") && has(t, "\"more\":false") && !has(t, "\"raw\":\"") && has(t, "\"temp\",\"value\":21.5"));
+        assert(has(t, "32.1234567") == !i && has(t, "34.7654321") == !i && has(t, "\"name\":\"lon\"") == (i < 2));
+        free(t);
+    }
+    tel_live_places(true);
+    plan_now.gps.share = true;
+    // in the reports: fewer, and without their values while nobody looks; not at all in those for later
+    char *t = tel_message(1, true);
+    assert(things_asked == 64 && has(t, "\"things\":{\"services\":[" SERVICE "],\"devices\":[{") && has(t, "\"temp\",\"value\":21.5") && !has(t, "\"raw\":\"") && !has(t, "\"more\""));
+    free(t);
+    t = tel_message(1, false);
+    assert(things_asked == -32 && has(t, "\"things\":{") && has(t, "n:0e5ea1000052") && !has(t, "\"values\""));
+    free(t);
+    things_asked = 0;
+    t = tel_message_kept(7);
+    assert(!things_asked && !has(t, "\"things\"") && has(t, "\"t\":\"tel\",\"seq\":7}") && has(t, "\"update\":{\"board\":\"osptek-p4c5-rev1\",\"radio\":{\"chip\":\"esp32c5\""));
+    free(t);
+    things_text = "{\"services\":[],\"devices\":[],\"more\":false}";
+    tel_has("\"things\"", false);
+    tel_has("\"newer\":\"0.4.1-1\"", true);
+
+    static const char *const ops[] = { "pair", "add", "set", "send", "forget" };
+    for (int i = 0; i < 5; i++) {
+        char op[20], want[60];
+        snprintf(op, sizeof op, "things.%s", ops[i]);
+        snprintf(want, sizeof want, "%s {\"id\":\"n:0e5ea1000051\"}", ops[i]);
+        expect(op, "{\"id\":\"n:0e5ea1000051\"}", "\"ok\":true,\"data\":{}");
+        assert(!strcmp(things_done, want));
+    }
+    next_error = ESP_ERR_NOT_ALLOWED;
+    strcpy(next_why, "Allow switching at the device itself");
+    expect("things.set", "{\"id\":\"n:0e5ea1000051\",\"send\":true}", "\"code\":\"forbidden\",\"message\":\"Allow switching at the device itself\"");
+    next_error = ESP_ERR_TIMEOUT;
+    expect("things.send", "{}", "\"code\":\"timeout\"");
+    *things_done = 0;                               // no request carries a key
+    expect("things.key", "{\"id\":\"n:0e5ea1000051\",\"key\":\"00112233445566778899aabbccddeeff\"}", "\"code\":\"unknown_op\"");
+    assert(!*things_done);
+
+    expect("updates.get", "{}", "\"data\":{\"running\":{\"version\":\"0.4.0-1\"");
+    expect("updates.check", "{\"source\":\"github\"}", "\"ok\":true,\"data\":{}");
+    assert(looked == SEGAP_FROM_GITHUB);
+    expect("updates.check", "{\"source\":\"server\"}", "\"ok\":true");
+    assert(looked == SEGAP_FROM_SERVER);
+    looked = -1;
+    static const char *const no_source[] = { "{}", "{\"source\":\"file\"}", "{\"source\":1}", "{\"source\":\"\"}" };
+    for (int i = 0; i < 4; i++) {
+        expect("updates.check", no_source[i], "\"code\":\"invalid\",\"message\":\"source must be github or server\"");
+        expect("updates.install", no_source[i], "\"code\":\"invalid\",\"message\":\"source must be github or server\"");
+    }
+    assert(looked == -1 && !picks);
+    expect("updates.install", "{\"source\":\"github\",\"what\":\"device\",\"version\":\"0.4.1-1\"}", "\"ok\":true,\"data\":{}");
+    assert(picks == 1 && picked.by_server && picked.from == SEGAP_FROM_GITHUB && picked.what == SEGAP_FW_DEVICE && !strcmp(picked.version, "0.4.1-1"));
+    expect("updates.install", "{\"source\":\"github\",\"what\":\"radio\",\"version\":null}", "\"ok\":true");
+    assert(picks == 2 && picked.by_server && picked.what == SEGAP_FW_RADIO && !picked.version[0]);
+    expect("updates.install", "{\"source\":\"server\",\"what\":\"device\"}", "\"code\":\"forbidden\"");
+    server_fw = true;
+    expect("updates.install", "{\"source\":\"server\",\"what\":\"device\"}", "\"ok\":true");
+    server_fw = false;
+    assert(picks == 4 && picked.from == SEGAP_FROM_SERVER);
+    static const char *const odd[] = { "{\"source\":\"github\"}", "{\"source\":\"github\",\"what\":\"r\"}", "{\"source\":\"github\",\"what\":\"device\",\"version\":7}",
+        "{\"source\":\"github\",\"what\":\"device\",\"version\":\"0.4.1-1000000000000000\"}", "{\"source\":\"github\",\"what\":\"radio\",\"version\":\"0.4.1-1\"}" };
+    for (int i = 0; i < 5; i++) expect("updates.install", odd[i], "\"code\":\"invalid\"");
+    assert(picks == 4);
+    expect("updates.offer", "{\"device\":null,\"radio\":null,\"utcOffsetMin\":120}", "\"ok\":true,\"data\":{}");
+    assert(has(upd_offer, "\"utcOffsetMin\":120"));
+    next_error = ESP_ERR_NOT_ALLOWED;
+    strcpy(next_why, "This device hasn't asked for that");
+    expect("updates.image", "{\"what\":\"radio\"}", "\"code\":\"forbidden\",\"message\":\"This device hasn't asked for that\"");
+    no_rig();
+}
+
 static char *a_report(int i, size_t pad) {
     char *t = malloc(pad + 100);
     int k = sprintf(t, "{\"t\":\"tel\",\"seq\":%d,\"time\":%lld,\"pad\":\"", i, (long long)NOW + i * TELBUF_WINDOW_MS);
@@ -2366,17 +2464,21 @@ static void test_caps(void) {
     char *yes = proto_hello(&ident, "m", "r", NOW, PROTO_CAN_HOLD_IMAGES | PROTO_CAN_REMOTE), *no_room = proto_hello(&ident, "m", "r", NOW, PROTO_CAN_REMOTE), *off = proto_hello(&ident, "m", "r", NOW, 3);
     assert(has(yes, "\"diag.console\"") && has(yes, "\"segapd.install\"") && has(no_room, "\"diag.console\"") && !has(no_room, "\"segapd.install\"") && !has(off, "\"diag.console\"") && !has(off, "\"segapd.install\""));
     assert(has(off, "\"diag.coredump\"") && has(off, "\"segapd.trial\""));
-    static const char *const now[] = { "net.carriers", "uplink.use", "rc32.login.ask", "usb.apply", "gps" }, *const maybe[] = { "radio.5g", "radio.multinet", "ts.routes", "storage" };
+    static const char *const now[] = { "net.carriers", "uplink.use", "rc32.login.ask", "usb.apply", "gps" }, *const maybe[] = { "radio.5g", "radio.multinet", "ts.routes", "storage", "espnow", "things" };
     char *full = proto_hello(&ident, "m", "r", NOW, 0xFF), word[30];
     for (int i = 0; i < 5; i++) { snprintf(word, sizeof word, "\"%s\"", now[i]); assert(has(off, word)); }
-    for (int i = 0; i < 4; i++) { snprintf(word, sizeof word, "\"%s\"", maybe[i]); assert(!has(off, word) && has(full, word)); }
+    assert(has(off, "\"updates\""));
+    for (int i = 0; i < 6; i++) { snprintf(word, sizeof word, "\"%s\"", maybe[i]); assert(!has(off, word) && has(full, word)); }
     free(full);
     welcome_t w;
     cJSON *m = cJSON_Parse("{\"t\":\"welcome\",\"name\":\"x\"}");
-    assert(proto_welcome(m, &w) && w.live_places && !w.answers_logins);
+    assert(proto_welcome(m, &w) && w.live_places && !w.answers_logins && !w.has_updates);
     cJSON_Delete(m);
     m = cJSON_Parse("{\"t\":\"welcome\",\"telemetry\":{\"location\":false},\"server\":{\"version\":\"1\",\"features\":[5,\"segments\",\"login.ask\"]}}");
-    assert(proto_welcome(m, &w) && !w.live_places && w.answers_logins);
+    assert(proto_welcome(m, &w) && !w.live_places && w.answers_logins && !w.has_updates);
+    cJSON_Delete(m);
+    m = cJSON_Parse("{\"t\":\"welcome\",\"server\":{\"version\":\"1\",\"features\":[\"updates\",null,\"updates2\"]}}");
+    assert(proto_welcome(m, &w) && !w.answers_logins && w.has_updates);
     cJSON_Delete(m);
     free(yes); free(no_room); free(off);
     char *all = proto_hello(&ident, "m", "r", NOW, PROTO_CAN_HOLD_IMAGES | PROTO_CAN_UPGRADE), *few = proto_hello(&ident, "m", "r", NOW, 0);
@@ -2456,6 +2558,22 @@ static void print_messages(void) {
     print_op("res.gps", "gps.look", "{}");
     print_op("res", "uplink.use", "{\"name\":\"usb.u1\"}");
     print_op("res", "rc32.login.none", "{\"serial\":\"0E5EA100DD60\",\"code\":\"click\",\"message\":\"An admin has been asked\"}");
+    things_text = THINGS(SENSOR("n:0e5ea1000051", "{\"name\":\"temp\",\"value\":21.5,\"unit\":\"\xC2\xB0" "C\",\"ageS\":12},{\"name\":\"door\",\"value\":true,\"unit\":\"\",\"ageS\":3},{\"name\":\"mode\",\"value\":\"eco\",\"unit\":\"\",\"ageS\":3}"));
+    print("tel.v04", tel_message(49, true));
+    print("tel.v04", tel_message(49, false));
+    print_op("res.things", "things.list", "{}");
+    print_op("res.updates", "updates.get", "{}");
+    print_op("res", "updates.offer", "{}");
+    print_op("res", "updates.install", "{\"source\":\"github\",\"what\":\"radio\"}");
+    print_op("res.error", "updates.install", "{\"source\":\"server\",\"what\":\"radio\"}");
+    for (int i = 1; i <= 2; i++) {
+        char kind[32];
+        cJSON *data;
+        upd_events = i;
+        assert(updater_event(kind, &data));
+        print(i == 1 ? "evt.look" : "evt.wanted", proto_event(kind, NOW, data));
+    }
+    things_text = "{\"services\":[],\"devices\":[],\"more\":false}";
     put_text("logs/a.log", "hello");
     put_text("logs/b.log", "you");
     cJSON *wanted = cJSON_CreateObject();       // as agent.c makes it
@@ -2696,6 +2814,7 @@ int main(int argc, char **argv) {
         test_reports();
         test_places();
         test_ops_03();
+        test_ops_04();
         test_card();
         test_session();
         test_noise();

@@ -6,8 +6,8 @@
 const fs = require("fs"), os = require("os"), path = require("path"), { spawn } = require("child_process");
 const mock = require("../../components/segap_web/dev/mock.js"), { KEYS, ROWS, MORE } = require("./keys.js");
 const PATHS = [process.env.BROWSER, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"];
-const VISITS = process.env.VISITS === "0" ? [] : ["status", "map", "networks", "networks/g1", "networks/new", "hotspot", "hotspot/p1", "usb", "usb/u1", "usb/u2", "usb/u4", "usb/u2/manage", "ethernet", "uplinks", "fixed", "location", "tailscale", "server", "system", "card", "logs", "more"];
-const FIELDS = ["networks", "networks/g1", "networks/g2", "hotspot", "hotspot/p1", "hotspot/p2", "usb", "usb/u1", "usb/u2", "usb/u3", "usb/u4", "ethernet", "uplinks", "fixed", "fixed/0E%3A5E%3AA1%3A00%3A01%3A01", "location", "card"];
+const VISITS = process.env.VISITS === "0" ? [] : ["status", "map", "networks", "networks/g1", "networks/new", "hotspot", "hotspot/p1", "usb", "usb/u1", "usb/u2", "usb/u4", "usb/u2/manage", "ethernet", "uplinks", "things", "things/n%3A0e5ea1000051", "things/n%3A0e5ea1000053", "fixed", "location", "tailscale", "server", "system", "card", "logs", "more"];
+const FIELDS = ["networks", "networks/g1", "networks/g2", "hotspot", "hotspot/p1", "hotspot/p2", "usb", "usb/u1", "usb/u2", "usb/u3", "usb/u4", "ethernet", "uplinks", "fixed", "fixed/0E%3A5E%3AA1%3A00%3A01%3A01", "location", "card", "things", "system"];
 const pause = ms => new Promise(r => setTimeout(r, ms));
 
 async function main() {
@@ -47,7 +47,7 @@ async function main() {
     const done = new Set(), texts = () => run(`[...document.querySelectorAll("#app h2, #app h3, #app button, #page a, #page summary, #page label, #page legend, #page b")].map(e => e.textContent)`).then(all => t => all.some(x => x === t || x.startsWith(t)));
     await enter(url, "fields");
     await run(fs.readFileSync(path.join(__dirname, "inpage.js"), "utf8") + "; 0");
-    for (const page of [...FIELDS, "c5 hotspot/p1", "c5 ethernet", "c5 usb", "many usb"]) {
+    for (const page of [...FIELDS, "c5 hotspot/p1", "c5 ethernet", "c5 usb", "many usb", "many things"]) {
       where = "fields #/" + page;
       const [other, there] = page.split(" ");
       if (there && other !== loaded) { stop(server); [server, url] = await start(loaded = other); await enter(url, other); await run(fs.readFileSync(path.join(__dirname, "inpage.js"), "utf8") + "; 0"); }
@@ -118,7 +118,43 @@ async function main() {
         if (h?.mode !== "sta" || h.ssid !== "Field" || h.bases[0] !== "0E:5E:A1:00:00:77") out.push("saved: " + JSON.stringify(h));
       }
       return out; })()`);
-    [...qr, ...scan].forEach(x => bad.push("flow: " + x));
+    // A sensor: found, added with a key; a switch. Then automatic updates from the server with its switch, and an install up to the restart
+    await visit("things");
+    const sensor = await run(`(async () => { ${helpers}
+      press("Add a device");
+      if (!await until(() => /new, /.test(page().textContent))) return ["the new sensor doesn't appear"];
+      [...page().querySelectorAll("a.button")].find(a => a.textContent === "Add").click();
+      if (!await until(() => /Add this device/.test(page().textContent))) return ["no form for it"];
+      type(page().querySelector("[name=name]"), "Cellar"); type(page().querySelector("[name=fields]"), "temp:f32"); type(page().querySelector("[name=everyMin]"), "15");
+      page().querySelector("[name=format]").form.requestSubmit();
+      if (!await until(() => /Save device/.test(page().textContent))) out.push("not added: " + page().textContent.slice(-200));
+      let d = (await api("GET", "things")).devices.find(x => x.name === "Cellar");
+      if (!d?.listed || d.fields !== "temp:f32" || d.everyMin !== 15) out.push("stored: " + JSON.stringify(d));
+      location.hash = "#/things/n%3A0e5ea1000052";
+      if (!await until(() => /Forget this device/.test(page().textContent) && /Pump/.test(page().textContent))) return [...out, "no page for the pump"];
+      press("Make a new key");
+      const key = page().querySelector("[name=key]");
+      if (!/^[0-9a-f]{32}$/.test(key.value) || key.type !== "text") out.push("no key to see: " + key.type);
+      key.form.requestSubmit();
+      if (!await until(() => /The key is stored/.test(page().textContent))) out.push("the key isn't stored");
+      [...page().querySelectorAll("button")].find(b => b.ariaLabel === "on on").click();
+      if (!await until(() => /on: on/.test(page().textContent))) out.push("the pump isn't on");
+      return out; })()`);
+    await visit("system");
+    const update = await run(`(async () => { ${helpers}
+      await api("POST", "remote", { on: false }); await pause(100);
+      const auto = page().querySelector("[name='esp32.update.auto']");
+      say($("said"), ""); auto.value = '"server"'; auto.dispatchEvent(new Event("change", { bubbles: true })); auto.form.requestSubmit();
+      if (!await until(() => /Saved/.test($("said").textContent))) out.push("automatic isn't saved: " + auto.form.textContent.slice(-90));
+      const u = await api("GET", "updates");
+      if (u.auto.mode !== "server" || !u.server.allowed) out.push("automatic: " + JSON.stringify(u.auto) + u.server.allowed);
+      await pause(300);
+      const b = [...page().querySelectorAll("button")].find(x => /^Install 0.4.1-1 from GitHub/.test(x.ariaLabel));
+      b.click();
+      if (!await until(() => /Loading SegAP 0.4.1-1, \\d+ %/.test(page().textContent))) out.push("no progress");
+      if (!await until(() => view === "wait")) out.push("no restart");
+      return out; })()`);
+    [...qr, ...scan, ...sensor, ...update].forEach(x => bad.push("flow: " + x));
     stop(server);
     // A new device: the first password, then the next step
     [server, url] = await start("new");
@@ -138,7 +174,7 @@ async function main() {
     for (const width of [320, 1100]) {
       await send("Emulation.setDeviceMetricsOverride", { width, height: width < 900 ? 640 : 900, deviceScaleFactor: 1, mobile: width < 900 });
       await enter(url, scenario);
-      for (const page of only || VISITS.filter(v => scenario !== "trouble" || !/^usb.u[14]$/.test(v))) {
+      for (const page of only || VISITS.filter(v => scenario !== "trouble" || !/^(usb.u[14]$|things.)/.test(v))) {
         where = `${scenario} ${width} #/${page}`;
         await visit(page);
         const r = await run(`(() => { const out = []; for (const e of document.querySelectorAll("body *")) { const b = e.getBoundingClientRect(); if (b.width && b.right > innerWidth + 1 && !e.closest(".m-scroll, pre")) out.push(e.tagName + "." + (e.className.baseVal ?? e.className) + " " + Math.round(b.right)); }

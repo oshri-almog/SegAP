@@ -45,7 +45,7 @@ static int restarts;
 void segap_restart(const char *why, uint32_t delay_ms) { (void)why; (void)delay_ms; restarts++; }
 static segap_ident_t ident = { .mac = { 0x0E, 0x5E, 0xA1, 0, 0, 2 }, .suffix = "0002" };
 const segap_ident_t *segap_ident(void) { return &ident; }
-static const segap_board_t the_board = { .id = "test", .usb_main = true, .eth_spi = { 20, 21, 22, 23, 51, -1 }, .gps = { 32, 33, NULL }, .sd = { .clk = -1 } };
+static const segap_board_t the_board = { .id = "test", .radio = true, .usb_main = true, .eth_spi = { 20, 21, 22, 23, 51, -1 }, .gps = { 32, 33, NULL }, .sd = { .clk = -1 } };
 const segap_board_t *segap_board(void) { return &the_board; }
 bool segap_pin_ok(int gpio, bool output, segap_why_t *why) { (void)output; if (gpio == 24) snprintf(why->text, sizeof why->text, "it is wired to the USB port"); return gpio != 24; }
 static segap_uplink_t uplink;
@@ -191,6 +191,19 @@ static void test_server(void) {
     assert(change("esp32.gps", "{\"mode\":\"auto\"}", SEGAP_BY_SERVER) == ESP_OK && segap_cfg_trial_left() == 120 && !segap_cfg_steps());       // GPS: on trial, nobody to wait for
     segap_cfg_confirm(); seconds(1);
     assert(!segap_cfg_trial_left());
+    // ESP-NOW: on trial, and the time stands still until it runs or has said why not. When updates come: no trial
+    segap_cfg_follower(SEGAP_STEP_RADIO);
+    assert(change("esp32.espnow", "{\"mode\":\"gateway\"}", SEGAP_BY_SERVER) == ESP_OK && segap_cfg_steps() == SEGAP_STEP_RADIO);
+    seconds(60);
+    assert(segap_cfg_trial_left() == 120);
+    segap_cfg_step_done(SEGAP_STEP_RADIO, number() - 1);
+    assert(segap_cfg_steps() == SEGAP_STEP_RADIO);
+    follow(SEGAP_STEP_RADIO); segap_cfg_confirm(); seconds(1);
+    assert(!segap_cfg_steps() && !segap_cfg_trial_left());
+    assert(change("esp32.update", "{\"auto\":\"github\"}", SEGAP_BY_SERVER) == ESP_OK && !segap_cfg_trial_left() && !segap_cfg_steps());
+    segap_plan_t *p = segap_plan_get();
+    assert(p->espnow.mode == SEGAP_NOW_GATEWAY && p->update.mode == SEGAP_UPDATE_FROM_GITHUB && p->update.hour == 4);
+    segap_plan_free(p);
 }
 
 static void test_page(void) {

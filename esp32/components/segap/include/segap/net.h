@@ -55,7 +55,7 @@ void segap_net_uplink_remove(esp_netif_t *netif);
 bool segap_net_clash(esp_ip4_addr_t ip, esp_ip4_addr_t mask, const esp_netif_t *own, segap_why_t *why);
 
 // Until the network runs with this configuration revision (or a later one), or can't (then false, reason in the hotspot's
-// state or an uplink's problem). False also when the time is over. True when the steps NET, BOARDS and TAILNET (segap/config.h)
+// state or an uplink's problem). False also when the time is over. True when the steps NET, BOARDS, TAILNET and RADIO (segap/config.h)
 // are closed for the newest plan: only then an answer of the server proves that the change didn't cut the device off. RESTART
 // doesn't count, so that the server gets its answer before the restart. [waits: timeout_ms]
 bool segap_net_wait_applied(const char *rev, uint32_t timeout_ms);

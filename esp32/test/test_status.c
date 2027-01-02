@@ -148,7 +148,51 @@ void segap_store_mount(void) { looks++; }
 void segap_ts_status(segap_ts_status_t *s) { memset(s, 0, sizeof *s); }
 void segap_ts_server_text(char *out, size_t n) { strlcpy(out, "relay 4", n); }
 void segap_agent_status(segap_agent_status_t *s) { memset(s, 0, sizeof *s); }
-void segap_update_status(segap_update_status_t *s) { memset(s, 0, sizeof *s); }
+void segap_update_status(segap_update_status_t *s) { memset(s, 0, sizeof *s); if (what == RIG) { s->what = SEGAP_FW_RADIO; s->build = 2; } }
+
+// ---------------------------------------------------------------- the radio, sensors, updates
+
+static bool lane_up;
+void segap_lane_status(segap_lane_status_t *s) {
+    memset(s, 0, sizeof *s);
+    s->state = what == EMPTY ? SEGAP_LANE_NO_RADIO : what == RIG ? SEGAP_LANE_UP : SEGAP_LANE_OLD;
+    if (what == RIG) { s->abilities = LANE_CAN_ESPNOW; s->known = true; s->heap_free = 66000; s->chip_revision = 102; s->flash_size = 4 << 20; s->echo_us = 812; s->wifi_channel = 6; }
+}
+bool segap_lane_can(uint8_t a) { assert(a == LANE_CAN_ESPNOW); return lane_up; }
+void segap_radio_fw(segap_radio_fw_t *f) {
+    memset(f, 0, sizeof *f);
+    if (what == EMPTY) return;
+    f->possible = true; f->wanted = 1; f->running = what == RIG; f->stored = 1; f->needed = what == FULL;
+    ALL(f->problem);
+}
+static uint32_t echo_bytes, echo_count;
+esp_err_t segap_lane_echo(uint32_t bytes, uint32_t count, segap_lane_echo_t *o, segap_why_t *w) {
+    echo_bytes = bytes; echo_count = count;
+    if (what == FULL) return segap_fail(w, ESP_ERR_NOT_SUPPORTED, "no");
+    *o = (segap_lane_echo_t){ count, count - 1, 0, 600, 812, 2000 };
+    return ESP_OK;
+}
+cJSON *segap_things_json(size_t max, bool values) {
+    if (what == EMPTY) return NULL;
+    cJSON *t = cJSON_Parse(what == RIG ?
+        "{\"services\":[{\"via\":\"zigbee\",\"mode\":\"x\"},{\"via\":\"espnow\",\"title\":\"ESP-NOW\",\"mode\":\"gateway\",\"state\":\"running\",\"why\":null,\"mac\":\"0e:5e:a1:00:00:01\",\"channel\":6,\"heard\":1200}],\"devices\":["
+        "{\"id\":\"n:0e5ea1000051\",\"name\":\"Garden\",\"listed\":true,\"format\":\"segap\",\"silent\":true,\"rssi\":-61,\"lastS\":1200,\"values\":[{\"name\":\"temp\",\"value\":21.5,\"unit\":\"C\",\"ageS\":1200},{\"name\":\"open\",\"value\":true,\"unit\":\"\",\"ageS\":2},{\"name\":\"mode\",\"value\":\"eco\",\"ageS\":2}]},"
+        "{\"id\":\"n:0e5ea1000052\",\"name\":\"\",\"listed\":false,\"format\":\"raw\",\"silent\":false}],\"more\":false}" :
+        "{\"services\":[{\"via\":\"espnow\",\"mode\":\"gateway\",\"state\":\"radio_old\",\"why\":\"The radio needs new firmware: System, Updates\"}],\"devices\":[]}");
+    assert(t);
+    return t;
+}
+static segap_updates_pick_t picked;
+static int checked = -1;
+esp_err_t segap_updates_install(const segap_updates_pick_t *p, segap_why_t *w) { picked = *p; return p->from == SEGAP_FROM_SERVER ? segap_fail(w, ESP_ERR_NOT_ALLOWED, "no") : ESP_OK; }
+esp_err_t segap_updates_check(segap_from_t f, segap_why_t *w) { checked = f; return ESP_OK; }
+cJSON *segap_updates_json(bool all) {
+    if (what == EMPTY) return NULL;
+    return cJSON_Parse(!all ? "{\"auto\":\"off\",\"newer\":null}" : what == FULL ? "{}" :
+        "{\"running\":{\"version\":\"0.4.0-1\",\"trial\":true},\"now\":{\"state\":\"LOADING\",\"version\":\"0.4.1-1\",\"message\":\"\",\"done\":1024,\"size\":2048},\"github\":{\"checkedAt\":1,\"newer\":\"0.4.1-1\",\"error\":null},"
+        "\"server\":{\"checkedAt\":null,\"device\":null,\"error\":\"This management server can't hand out firmware\"},\"auto\":{\"mode\":\"github\",\"hour\":4,\"zone\":\"utc\",\"test\":false,\"blocked\":null},"
+        "\"last\":{\"what\":\"device\",\"from\":\"0.3.0-1\",\"to\":\"0.4.0-1\",\"ok\":true,\"message\":\"\"}}");
+}
 
 // ---------------------------------------------------------------- tests
 
@@ -173,7 +217,7 @@ static cJSON *status(void) {
     cJSON_Delete(again_);
     // everything of 0.2 and of 0.3 is always there
     static const char *const keys[] = { "product", "version", "model", "name", "uptimeS", "timeMs", "safeMode", "lastStart", "remote", "crash", "online", "uplink", "uplinks", "radio", "hotspot",
-        "segments", "ports", "usbPort", "ethernet", "boards", "notOn", "location", "gps", "card", "tailscale", "server", "config", "update", "memory", "warnings" };
+        "segments", "ports", "usbPort", "ethernet", "boards", "notOn", "location", "gps", "card", "tailscale", "server", "config", "update", "updates", "things", "memory", "warnings" };
     for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) if (!cJSON_HasObjectItem(s, keys[i])) { puts(keys[i]); abort(); }
     free(t);
     return s;
@@ -184,16 +228,22 @@ static void test_json(void) {
     cJSON *s = status();
     want(s, "location", "null"); want(s, "uplinks", "[]"); want(s, "segments", "[]"); want(s, "ports", "[]"); want(s, "boards", "[]"); want(s, "warnings", "[]");
     want(s, "notOn", "[\"usbPort\",\"eth\",\"gps\",\"storage\"]"); want(s, "card.state", "\"OFF\""); want(s, "config.trialBy", "null"); want(s, "radio.chip", "null"); want(s, "usbPort.state", "\"CONSOLE\""); want(s, "ethernet.state", "\"OFF\""); want(s, "ethernet.model", "null");
+    want(s, "radio.fw", "{\"possible\":false,\"running\":0,\"stored\":0,\"wanted\":0,\"needed\":false,\"problem\":null,\"lane\":\"NO_RADIO\"}"); want(s, "things", "{\"espnow\":{\"mode\":\"off\",\"state\":\"off\",\"why\":null},\"devices\":0,\"silent\":0}");
+    want(s, "updates", "null"); want(s, "update.what", "\"device\""); want(s, "update.build", "0");
     cJSON_Delete(s);
+    lane_up = true;
+    s = status(); want(s, "notOn", "[\"usbPort\",\"eth\",\"gps\",\"storage\",\"espnow\"]"); cJSON_Delete(s);
     what = RIG;
-    trial = 60; trial_by = SEGAP_BY_PAGE_TRIAL; steps = SEGAP_STEP_NET | SEGAP_STEP_RESTART;
-    plan.usbport.use = SEGAP_PORT_BOARDS; strcpy(plan.eth.module, "w5500"); plan.gps.mode = SEGAP_GPS_AUTO; plan.storage.enabled = true;
+    trial = 60; trial_by = SEGAP_BY_PAGE_TRIAL; steps = SEGAP_STEP_NET | SEGAP_STEP_RESTART | SEGAP_STEP_RADIO;
+    plan.usbport.use = SEGAP_PORT_BOARDS; strcpy(plan.eth.module, "w5500"); plan.gps.mode = SEGAP_GPS_AUTO; plan.storage.enabled = true; plan.espnow.mode = SEGAP_NOW_GATEWAY;
     s = status();
     want(s, "uplinks.0.name", "\"usb:u1\""); want(s, "uplinks.0.state", "\"ACTIVE\""); want(s, "uplinks.0.rttMs", "31"); want(s, "uplinks.1.rttMs", "null"); want(s, "uplinks.0.rx", "5000000000");
     want(s, "uplinks.0.label", "\"XIAO\""); want(s, "uplinks.0.sinceS", "840"); want(s, "radio.bands", "[\"2g\"]"); want(s, "segments.1.prefix", "26"); want(s, "segments.0.band", "\"2g\"");
     assert(!at(s, "segments.2.band") && !at(s, "uplinks.0.fault"));
     want(s, "ports.0.role", "\"LAN\""); want(s, "boards.0.can", "[\"wifi\",\"ap\"]"); want(s, "boards.0.owns", "[\"usb\",\"wifi\"]"); want(s, "boards.0.login", "\"ASKED\""); want(s, "boards.0.halow.mode", "\"ap\"");
-    want(s, "notOn", "[]"); want(s, "location.source", "\"board\""); want(s, "config.trialBy", "\"PAGE\""); want(s, "config.steps", "[\"NET\",\"RESTART\"]");
+    want(s, "notOn", "[]"); want(s, "location.source", "\"board\""); want(s, "config.trialBy", "\"PAGE\""); want(s, "config.steps", "[\"NET\",\"RESTART\",\"RADIO\"]");
+    want(s, "radio.fw.lane", "\"UP\""); want(s, "radio.fw.running", "1"); want(s, "things", "{\"espnow\":{\"mode\":\"gateway\",\"state\":\"running\",\"why\":null},\"devices\":1,\"silent\":1}");
+    want(s, "update.what", "\"radio\""); want(s, "update.build", "2"); want(s, "updates.auto", "\"off\""); assert(!warned(s, "ESP-NOW"));
     assert(warned(s, "RC32 A: wrong HaLow password") && warned(s, "RC32 A, Wi-Fi: RC32 A didn't") && warned(s, "RC32 A, HaLow: ") && warned(s, "Ethernet: There is a router") && warned(s, "Uplink Wi-Fi: No answer")
         && warned(s, "USB port: Something on port 2"));
     cJSON_Delete(s);
@@ -211,10 +261,12 @@ static void test_json(void) {
     s = status();
     assert(cJSON_GetArraySize(at(s, "segments")) == SEGAP_SEGS && cJSON_GetArraySize(at(s, "uplinks")) == SEGAP_UPLINKS && cJSON_GetArraySize(at(s, "boards.0.owns")) == 4);
     assert(warned(s, "The SD card stays off") && warned(s, "Safe mode 2") && warned(s, "GPS: no receiver") && warned(s, "Ethernet module: none was found"));
+    assert(warned(s, "ESP-NOW: The radio needs new firmware") && warned(s, "The radio's firmware: \"\"")); want(s, "radio.fw.needed", "true"); want(s, "radio.fw.lane", "\"OLD\"");
     cJSON_Delete(s);
     // a device nobody has tried: nothing to switch on
     memset(&plan, 0, sizeof plan);
     board_id = "waveshare-p4-nano";
+    lane_up = false;
     s = status();
     want(s, "notOn", "[]");
     cJSON_Delete(s);
@@ -247,7 +299,7 @@ static void test_commands(void) {
         for (int k = 0; k < SEGAP_LINKS; k++) { plan.link[k].n_behind = 8; FULLEST(plan.link[k].name); FULLEST(plan.link[k].halow.ssid); strcpy(plan.link[k].halow.password, "secret-halow"); }
         for (int k = 0; k < SEGAP_NETS; k++) { FULLEST(plan.net[k].name); strcpy(plan.net[k].password, "secret-net"); }
         strcpy(plan.wifi[0].password, "secret-wifi");
-        say(core_cmd_net, "net"); say(core_cmd_usb, "usb"); say(core_cmd_ports, "ports"); say(core_cmd_uplink, "uplink"); say(core_cmd_settings, "settings"); say(core_cmd_pins, "pins"); say(core_cmd_card, "card");
+        say(core_cmd_net, "net"); say(core_cmd_usb, "usb"); say(core_cmd_ports, "ports"); say(core_cmd_uplink, "uplink"); say(core_cmd_settings, "settings"); say(core_cmd_pins, "pins"); say(core_cmd_card, "card"); say(core_cmd_radio, "radio"); say(core_cmd_things, "things"); say(core_cmd_update, "update");
         assert(!strstr(say(core_cmd_plan, "plan"), "secret") && *out);
         if (no_plan) break;
     }
@@ -269,11 +321,27 @@ static void test_commands(void) {
     SAYS(core_cmd_settings, "settings keep", "Kept"); SAYS(core_cmd_settings, "settings undo", "Nothing is on trial"); assert(undone == 1);
     SAYS(core_cmd_card, "card list", "a.log"); SAYS(core_cmd_card, "card list x", "can't be read"); SAYS(core_cmd_card, "card eject", "ESP_FAIL"); SAYS(core_cmd_card, "card mount", "Looking");
     SAYS(core_cmd_ports, "ports look", "Looking"); assert(looks == 2);
+    SAYS(core_cmd_radio, "radio", "firmware 2.13.1, build 1 (stored 1, wanted 1)\n"); SAYS(core_cmd_radio, "radio", "up, with ESP-NOW; "); SAYS(core_cmd_radio, "radio", "64 KB free"); SAYS(core_cmd_radio, "radio", "chip v1.2, 4 MB");
+    SAYS(core_cmd_radio, "radio echo", "99 of 100 messages of 50 bytes"); SAYS(core_cmd_radio, "radio echo 1400 20", "812 on average"); assert(echo_bytes == 1400 && echo_count == 20);
+    const char *const bad[] = { "radio x", "radio echo 0", "radio echo 1501", "radio echo 50 1001", "radio echo 50 -1", "radio echo 1 1 1", "radio load x" };
+    echo_bytes = 0;
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) { say(core_cmd_radio, bad[i]); assert(used && !echo_bytes); }
+    SAYS(core_cmd_radio, "radio load", "being loaded"); assert(picked.what == SEGAP_FW_RADIO && picked.from == SEGAP_FROM_GITHUB && !picked.by_server && !picked.version[0]);
+    SAYS(core_cmd_things, "things", "ESP-NOW: gateway, running; address 0e:5e:a1:00:00:01, channel 6"); SAYS(core_cmd_things, "things", "\"Garden\" segap, -61 dBm, heard 1200 s ago, SILENT"); SAYS(core_cmd_things, "things", "temp = 21.5 C"); SAYS(core_cmd_things, "things", "open = yes");
+    SAYS(core_cmd_things, "things", "mode = eco"); SAYS(core_cmd_things, "things", "not in the list");
+    SAYS(core_cmd_update, "update", "firmware 0.4.0-1, on trial"); SAYS(core_cmd_update, "update", "(1 of 2 KB)"); SAYS(core_cmd_update, "update", "GitHub: has 0.4.1-1\n"); SAYS(core_cmd_update, "update", "management server: not asked yet; This"); SAYS(core_cmd_update, "update", "at 4 o'clock (utc), no test versions\n");
+    SAYS(core_cmd_update, "update", "last: device from 0.3.0-1 to 0.4.0-1: ok");
+    SAYS(core_cmd_update, "update check", "Looking"); assert(checked == SEGAP_FROM_GITHUB); SAYS(core_cmd_update, "update check server", "Looking"); assert(checked == SEGAP_FROM_SERVER);
+    SAYS(core_cmd_update, "update install", "being loaded"); assert(picked.what == SEGAP_FW_DEVICE && picked.from == SEGAP_FROM_GITHUB); SAYS(core_cmd_update, "update install server", "no"); assert(picked.from == SEGAP_FROM_SERVER);
+    const char *const bad2[] = { "update x", "update check x", "update install github now" };
+    checked = -1;
+    for (size_t i = 0; i < sizeof bad2 / sizeof *bad2; i++) { say(core_cmd_update, bad2[i]); assert(used && checked == -1); }
     SAYS(core_cmd_pins, "pins", "GPIO32 GPS\n"); SAYS(core_cmd_pins, "pins", "GPIO4  free\n");
     free(out);
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
     test_json(); test_commands();
     puts("status: all good");
 }

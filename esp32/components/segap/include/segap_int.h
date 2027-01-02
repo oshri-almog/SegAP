@@ -1,7 +1,10 @@
 // The contract between SegAP's components. A project uses only segap.h.
 //
 // WHO IMPLEMENTS WHAT
-//   segap/core.h board.h log.h config.h update.h plan.h   component segap
+//   segap/core.h board.h log.h config.h update.h plan.h   component segap; the second half of update.h (segap_updates_*): segap_agent
+//   segap/lane.h     segap_lane    our own messages to the radio's firmware (esp32/radio), and which firmware it has
+//   segap/things.h   segap_things  the list of sensors and switches around this device
+//   segap/espnow.h   segap_espnow  ESP-NOW, a service of segap/things.h
 //   segap/net.h      segap_net     uplinks, hotspot, ports, routing, DNS, time; the only caller of esp_wifi_* and segap_radio
 //   segap/usb.h      segap_usb     the USB host, HaLow boards: network, console, API polling, logins; USB Ethernet adapters
 //   segap/eth.h      segap_eth     Ethernet: a PHY on the board or a module on the header
@@ -46,10 +49,11 @@
 //
 // START. segap_start() starts the supervisor, copies the config and creates the task "segap" (internal stack), which in this order: judges
 // the last start, sets cJSON's hooks, the log, sg_flash and NVS, LittleFS at /sg, a wanted reset, the firmware's trial, the config store,
-// the event task, esp_netif and the default event loop, then segap_net_start, segap_usbport_start, segap_usb_start, segap_eth_start,
-// segap_ts_start, segap_agent_start, segap_web_start, the console, segap_gps_start, segap_store_start. A component that fails to start is
+// the event task, esp_netif and the default event loop, then segap_net_start, segap_lane_start, segap_usbport_start, segap_usb_start, segap_eth_start,
+// segap_ts_start, segap_agent_start, segap_updates_start, segap_web_start, the console, segap_gps_start, segap_store_start, segap_things_start,
+// segap_espnow_start. A component that fails to start is
 // logged and the others go on; one that never returns restarts the board after 120 s. Afterwards the task looks after the trial times,
-// LED and button. Each start function asks segap_safe_allows() for its own name, each optional driver (eth, usbport, gps, card) calls
+// LED and button. Each start function asks segap_safe_allows() for its own name, each optional driver (eth, usbport, gps, card, lane, espnow) calls
 // segap_starting() first.
 //
 // TASKS (stack KB, memory, priority). Internal memory is short: about 236 KB are free with Wi-Fi started.
@@ -63,25 +67,31 @@
 //   the SPI module's own (w5500_tsk ...) 4 int 15 | sg_port 4 int 10 (the main port as a network adapter)
 //   sg_card 8 PSRAM 3 (the agent's reports and images on the SD card: it may wait for seconds)
 //   sg_gps 6 PSRAM 4 (always: also reads the boards' positions, tells a change, writes the track) | sg_store 6 int 2 (while esp32.storage.enabled)
+//   sg_lane 4 PSRAM 9 (sends to the radio; only once it has announced the lane) | sg_espnow 8 PSRAM 5 (only while esp32.espnow.mode isn't off)
+//   sg_things 4 PSRAM 3 (writes the list of devices; only after its first change)
+//   sg_updates 12 PSRAM 3 (looks for updates; TLS)
 //   the supervisor is a callback of esp_timer: it only looks, notes, and restarts without handlers
 //   sg_enroll 12 PSRAM 4 (only while enrolling) | httpd 10 PSRAM 5 | sg_web 8 PSRAM 4 (scan, upload)
 //   supervisor: a callback of esp_timer, once a second. sg_test 4 PSRAM 3 only for the console's crash tests.
 //   None is bound to a core. Internal stacks are asked for with MALLOC_CAP_DMA: plain xTaskCreate may take the slow LP memory.
 //   MicroLink's, while Tailscale runs: net_io 8 PSRAM 7, derp_tx 14 PSRAM 5 (core 0); coord 12 PSRAM 5, wg_mgr 8 int 7 (core 1).
 //
-// STORAGE. LittleFS /sg: config.a, config.b, config.new (config store only), log.prev. NVS namespaces: segap (secrets), segap_guard,
-// segap_radio, segap_net (addresses of devices, channels), segap_usb, segap_ts, segap_agent, segap_web, segap_plan; the library's: microlink, ml_peers, ml_wg.
+// STORAGE. LittleFS /sg: config.a, config.b, config.new (config store only), log.prev, things.json (segap_things). NVS namespaces: segap (secrets), segap_guard,
+// segap_radio, segap_net (addresses of devices, channels), segap_usb, segap_ts, segap_agent, segap_web, segap_plan, segap_now (ESP-NOW's keys and counters); the library's: microlink, ml_peers, ml_wg.
 #pragma once
 #include "segap/agent.h"
 #include "segap/board.h"
 #include "segap/config.h"
 #include "segap/core.h"
+#include "segap/espnow.h"
 #include "segap/eth.h"
 #include "segap/gps.h"
+#include "segap/lane.h"
 #include "segap/log.h"
 #include "segap/net.h"
 #include "segap/plan.h"
 #include "segap/store.h"
+#include "segap/things.h"
 #include "segap/ts.h"
 #include "segap/update.h"
 #include "segap/usb.h"

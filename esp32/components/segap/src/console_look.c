@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core_int.h"
+#include "lane_wire.h"
 #include "pin_rules.h"
 
 static const char *const up_words[] = { "down", "checking", "standby", "in use", "failed", "refused" };
@@ -13,6 +14,8 @@ static const char *const port_words[] = { "console", "console, because a compute
 static const char *const eth_words[] = { "off", "looking for the module", "no module found", "running", "the module doesn't answer any more" };
 static const char *const card_words[] = { "switched off", "no card", "ready", "can't be read", "exFAT: format it as FAT32", "full", "write-protected", "ejected" };
 static const char *const halow_words[] = { "as the board has it", "off", "client", "access point", "mesh gateway", "mesh point" };
+static const char *const radio_words[] = { "none", "starting", "gets new firmware", "up", "doesn't work" };
+static const char *const lane_words[] = { "off", "no radio", "the radio is starting", "the radio's firmware is too old for it: only Wi-Fi works", "up", "the radio doesn't answer on it" };
 static const char *const faults[] = { "none", "link", "gateway", "internet" };
 #define WORD(list, i) ((size_t)(i) < sizeof list / sizeof *list ? list[i] : "?")
 
@@ -124,6 +127,9 @@ void core_cmd_plan(int n, char **w) {
     printf("uplinks");
     for (int i = 0; i < p->n_uplink; i++) printf("%s %s%s", i ? "," : "", p->uplink[i].name, p->uplink[i].gateway_check ? " (checks the gateway only)" : "");
     printf("; back after %u s; %d Wi-Fi networks; %d blocked, %d fixed addresses\n", p->failback_s, p->n_wifi, p->n_blocked, p->n_fixed);
+    if (p->espnow.mode == SEGAP_NOW_GATEWAY) printf("ESP-NOW gateway, hears %s%s\n", p->espnow.accept_all ? "everybody" : "the devices of the list", p->espnow.long_range ? ", long range too" : "");
+    if (p->espnow.mode == SEGAP_NOW_CLIENT) printf("ESP-NOW client, sends %u values every %u s as %s\n", p->espnow.n_fields ? p->espnow.n_fields : 4, p->espnow.every_s, p->espnow.format == SEGAP_NOW_AS_JSON ? "json" : "segap");
+    if (p->update.mode != SEGAP_UPDATE_BY_HAND) printf("updates by themselves from %s, at %u o'clock\n", p->update.mode == SEGAP_UPDATE_FROM_GITHUB ? "GitHub" : "the management server", p->update.hour);
     segap_plan_free(p);
 }
 
@@ -212,7 +218,7 @@ void core_cmd_usb(int n, char **w) {
 
 void core_cmd_settings(int n, char **w) {
     static const struct { uint32_t bit; const char *what; } steps[] = { { SEGAP_STEP_NET, "the network" }, { SEGAP_STEP_BOARDS, "the HaLow boards" },
-        { SEGAP_STEP_TAILNET, "Tailscale" }, { SEGAP_STEP_RESTART, "the restart" } };
+        { SEGAP_STEP_TAILNET, "Tailscale" }, { SEGAP_STEP_RESTART, "the restart" }, { SEGAP_STEP_RADIO, "ESP-NOW" } };
     if (n == 2 && is(n, w, 1, "keep")) {
         esp_err_t e = segap_cfg_keep();
         printf(e == ESP_OK ? "Kept.\n" : e == ESP_ERR_INVALID_STATE ? "Not yet: the change is still being carried out.\n" : "Nothing is on trial.\n");
@@ -267,4 +273,106 @@ void core_cmd_card(int n, char **w) {
     printf("SD card: %s", WORD(card_words, s.state));
     if (s.total_mb) printf(", \"%s\", %lu of %lu MB free", s.name, (unsigned long)s.free_mb, (unsigned long)s.total_mb);
     printf("%s%s\n", s.error[0] ? ": " : "", s.error);
+}
+
+// ---------------------------------------------------------------- the radio, sensors, updates
+
+static void echo(int n, char **w) {
+    int bytes = n > 2 ? atoi(w[2]) : 50, count = n > 3 ? atoi(w[3]) : 100;
+    if (n > 4 || bytes < 1 || bytes > LANE_BODY_MAX || count < 1 || count > 1000) { core_usage("radio"); return; }
+    segap_lane_echo_t r = { 0 };
+    segap_why_t why = { "" };
+    esp_err_t e = segap_lane_echo((uint32_t)bytes, (uint32_t)count, &r, &why);
+    if (e != ESP_OK) { said(e, &why, ""); return; }
+    printf("%lu of %lu messages of %d bytes came back, %lu of them damaged", (unsigned long)r.received, (unsigned long)r.sent, bytes, (unsigned long)r.damaged);
+    if (r.received) printf("; %lu us at least, %lu on average, %lu at most", (unsigned long)r.min_us, (unsigned long)r.avg_us, (unsigned long)r.max_us);
+    printf("\n");
+}
+
+void core_cmd_radio(int n, char **w) {
+    segap_why_t why = { "" };
+    if (n == 2 && is(n, w, 1, "load")) {
+        const segap_updates_pick_t p = { .from = SEGAP_FROM_GITHUB, .what = SEGAP_FW_RADIO };
+        said(segap_updates_install(&p, &why), &why, "The radio's firmware is being loaded, then the device restarts. \"update\" shows how far it is.");
+        return;
+    }
+    if (is(n, w, 1, "echo")) { echo(n, w); return; }
+    if (n != 1) { core_usage("radio"); return; }
+    segap_radio_t r = { 0 };
+    segap_radio_fw_t f = { 0 };
+    segap_lane_status_t l = { 0 };
+    segap_radio_state_t s = segap_net_radio_info(&r, &why);
+    segap_radio_fw(&f);
+    segap_lane_status(&l);
+    printf("radio %s: %s%s%s\n", r.chip_name[0] ? r.chip_name : "unknown", WORD(radio_words, s), why.text[0] ? ": " : "", why.text);
+    printf("firmware %s, build %lu (stored %lu, wanted %lu)%s%s%s\n", r.version[0] ? r.version : "unknown", (unsigned long)f.running, (unsigned long)f.stored, (unsigned long)f.wanted,
+           f.needed ? ": it needs newer firmware, type \"radio load\"" : "", f.problem[0] ? "; " : "", f.problem);
+    printf("link for other functions: %s%s; %lu sent, %lu received, lost %lu out, %lu in; the radio has started %lu times%s", WORD(lane_words, l.state), l.abilities & LANE_CAN_ESPNOW ? ", with ESP-NOW" : "",
+           (unsigned long)l.sent, (unsigned long)l.received, (unsigned long)l.lost_out, (unsigned long)l.lost_in, (unsigned long)l.starts, l.echo_us ? "" : "\n");
+    if (l.echo_us) printf("; last answer after %lu us\n", (unsigned long)l.echo_us);
+    if (!l.known) return;
+    printf("its memory: %lu KB free, lowest %lu, largest block %lu; chip v%u.%u, %lu MB flash, channel %u, up %lu s; lost there %lu in, %lu out\n", (unsigned long)l.heap_free / 1024, (unsigned long)l.heap_lowest / 1024,
+           (unsigned long)l.heap_block / 1024, l.chip_revision / 100, l.chip_revision % 100, (unsigned long)(l.flash_size >> 20), l.wifi_channel, (unsigned long)l.uptime_s, (unsigned long)l.radio_lost_in, (unsigned long)l.radio_lost_out);
+}
+
+static const cJSON *get(const cJSON *o, const char *key) { return cJSON_GetObjectItemCaseSensitive(o, key); }
+static const char *str(const cJSON *o, const char *key) { const char *t = cJSON_GetStringValue(get(o, key)); return t ? t : ""; }
+static double num(const cJSON *o, const char *key) { const cJSON *v = get(o, key); return cJSON_IsNumber(v) ? v->valuedouble : 0; }
+
+void core_cmd_things(int n, char **w) {
+    if (n != 1) { core_usage("things"); return; }
+    cJSON *t = segap_things_json(SEGAP_THINGS, true);
+    const cJSON *x, *v;
+    cJSON_ArrayForEach(x, get(t, "services")) {
+        printf("%s: %s, %s%s%s", str(x, "title"), str(x, "mode"), str(x, "state"), *str(x, "why") ? ": " : "", str(x, "why"));
+        if (*str(x, "mac")) printf("; address %s, channel %.0f; heard %.0f, sent %.0f, failed %.0f", str(x, "mac"), num(x, "channel"), num(x, "heard"), num(x, "sent"), num(x, "failed"));
+        printf("\n");
+    }
+    cJSON_ArrayForEach(x, get(t, "devices")) {
+        printf("  %s \"%s\" %s%s, %.0f dBm, heard %.0f s ago%s%s%s\n", str(x, "id"), str(x, "name"), str(x, "format"), cJSON_IsTrue(get(x, "listed")) ? "" : ", not in the list", num(x, "rssi"), num(x, "lastS"),
+               cJSON_IsTrue(get(x, "silent")) ? ", SILENT" : "", *str(x, "why") ? ": " : "", str(x, "why"));
+        cJSON_ArrayForEach(v, get(x, "values")) {
+            const cJSON *value = get(v, "value");
+            printf("    %s = ", str(v, "name"));
+            if (cJSON_IsNumber(value)) printf("%.10g", value->valuedouble);
+            else printf("%s", cJSON_IsBool(value) ? cJSON_IsTrue(value) ? "yes" : "no" : str(v, "value"));
+            printf(" %s (%.0f s)\n", str(v, "unit"), num(v, "ageS"));
+        }
+    }
+    if (!cJSON_GetArraySize(get(t, "devices"))) printf("No device.\n");
+    cJSON_Delete(t);
+}
+
+static void show_source(const cJSON *u, const char *key, const char *title) {
+    const cJSON *s = get(u, key), *offer = get(s, "device");        // GitHub tells it in "newer", the server in its offer
+    if (!cJSON_IsObject(s)) return;
+    const char *newer = cJSON_IsTrue(get(offer, "newer")) ? str(offer, "version") : str(s, "newer");
+    printf("%s: %s%s%s%s\n", title, *newer ? "has " : cJSON_IsNumber(get(s, "checkedAt")) ? "nothing newer" : "not asked yet", newer, *str(s, "error") ? "; " : "", str(s, "error"));
+}
+
+void core_cmd_update(int n, char **w) {
+    segap_why_t why = { "" };
+    const bool check = is(n, w, 1, "check"), install = is(n, w, 1, "install"), server = is(n, w, 2, "server");
+    if (n > 3 || (n > 1 && !check && !install) || (n == 3 && !server && !is(n, w, 2, "github"))) { core_usage("update"); return; }
+    const segap_from_t from = server ? SEGAP_FROM_SERVER : SEGAP_FROM_GITHUB;
+    if (check) { said(segap_updates_check(from, &why), &why, "Looking. Type \"update\" in a few seconds."); return; }
+    if (install) {
+        const segap_updates_pick_t p = { .from = from, .what = SEGAP_FW_DEVICE };
+        said(segap_updates_install(&p, &why), &why, "The newest firmware is being loaded, then the device restarts. \"update\" shows how far it is.");
+        return;
+    }
+    cJSON *u = segap_updates_json(true);
+    const cJSON *now = get(u, "now"), *last = get(u, "last"), *automatic = get(u, "auto");
+    if (!u) { printf("No state yet.\n"); return; }
+    printf("firmware %s%s\n", str(get(u, "running"), "version"), cJSON_IsTrue(get(get(u, "running"), "trial")) ? ", on trial" : "");
+    printf("now: %s %s %s", str(now, "state"), str(now, "version"), str(now, "message"));
+    if (num(now, "size") > 0) printf(" (%.0f of %.0f KB)", num(now, "done") / 1024, num(now, "size") / 1024);
+    printf("\n");
+    show_source(u, "github", "GitHub");
+    show_source(u, "server", "management server");
+    printf("by itself: %s", str(automatic, "mode"));
+    if (strcmp(str(automatic, "mode"), "off")) printf(", at %.0f o'clock (%s), %s", num(automatic, "hour"), str(automatic, "zone"), cJSON_IsTrue(get(automatic, "test")) ? "also test versions" : "no test versions");
+    printf("%s%s\n", *str(automatic, "blocked") ? ": " : "", str(automatic, "blocked"));
+    if (cJSON_IsObject(last)) printf("last: %s from %s to %s: %s %s\n", str(last, "what"), str(last, "from"), str(last, "to"), cJSON_IsTrue(get(last, "ok")) ? "ok" : "failed", str(last, "message"));
+    cJSON_Delete(u);
 }

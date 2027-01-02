@@ -327,6 +327,7 @@ cfg_result_t cfg_store_undo(cfg_store_t *s, uint32_t *bits) {
 void cfg_steps_begin(cfg_store_t *s, uint32_t number, uint32_t bits, bool fresh) {
     uint32_t steps = bits & (CFG_HOTSPOT | CFG_UPLINKS | CFG_USB | CFG_PORTS) ? CFG_STEP_NET : 0;
     if (bits & (CFG_HOTSPOT | CFG_USB)) steps |= CFG_STEP_BOARDS | CFG_STEP_TAILNET;
+    if (bits & CFG_THINGS) steps |= CFG_STEP_RADIO;
     steps &= s->followers;
     if (!s->no_restart && strcmp(port_use(s->doc), s->running)) steps |= CFG_STEP_RESTART;
     else if (!s->restarted) s->open &= ~CFG_STEP_RESTART;       // the port's old job is wanted again
@@ -379,7 +380,7 @@ cfg_do_t cfg_trial_tick(cfg_store_t *s, int64_t now) {
     if (s->age >= CFG_TRIAL_MAX_MS) {
         if (!s->trial) { s->open = 0; return CFG_NOTHING; }
         cfg_trial_undo(s, s->open & CFG_STEP_BOARDS ? "the HaLow boards didn't follow the change in time" : s->open & CFG_STEP_RESTART ? "the main USB port didn't take its new job in time" :
-                          "the network didn't follow the change in time");
+                          s->open == CFG_STEP_RADIO ? "ESP-NOW didn't follow the change in time" : "the network didn't follow the change in time");
         return CFG_UNDO;
     }
     if (s->open & CFG_STEP_RESTART && !s->restarted) {

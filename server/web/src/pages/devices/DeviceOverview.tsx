@@ -34,6 +34,7 @@ import { deviceNoun, isRouter } from "../../components/deviceType";
 import { RadiosAndUplinks, RouterCard, TailscaleNodesCard } from "./RouterOverview";
 import { RouterSoftwareCard } from "./RouterSoftware";
 import { Esp32Overview, Trouble } from "./Esp32Overview";
+import { UpdatesCard } from "./UpdatesCard";
 import { BoardState } from "./config/UsbLinksEditor";
 import { type EspContext, enableConflict, espContext, jobText } from "../../lib/esp32";
 import { DeviceAclCard } from "./DeviceAclCard";
@@ -398,7 +399,7 @@ export function DeviceOverview({ detail, onSetLinuxPassword }: { detail: DeviceD
       </Grid>
       {device.board?.carriers ? <Esp32Overview device={device} tel={tel} config={config} /> : router && <RadiosAndUplinks tel={tel} />}
       {router && <TailscaleNodesCard device={device} tel={tel} />}
-      {router && <RouterSoftwareCard device={device} />}
+      {router && (device.board?.updates ? <UpdatesCard device={device} telemetry={detail.telemetry} /> : <RouterSoftwareCard device={device} />)}
       {router && <LinuxPasswordsCard device={device} onSet={onSetLinuxPassword} />}
       <ClientsCard clients={tel.clients} noun={noun} />
       <DeviceAclCard deviceId={device.id} noun={noun} config={config} />

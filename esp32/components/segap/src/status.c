@@ -5,6 +5,7 @@
 #include <string.h>
 #include "core_int.h"
 #include "esp_heap_caps.h"
+#include "lane_wire.h"
 
 static const char *const ap_words[] = { "STOPPED", "STARTING", "RUNNING", "FAILED" };
 static const char *const board_words[] = { "STARTING", "READY", "NO_LEASE", "CONSOLE", "BUSY", "OFF", "ERROR" };
@@ -18,6 +19,7 @@ static const char *const radio_words[] = { "NONE", "STARTING", "UPDATING", "UP",
 static const char *const port_words[] = { "CONSOLE", "HELD", "BOARDS", "WAITING", "RUNNING", "ASLEEP", "ERROR" };
 static const char *const eth_words[] = { "OFF", "LOOKING", "NONE", "RUNNING", "SILENT" };
 static const char *const login_words[] = { "OK", "UNKNOWN", "REFUSED", "ASKED", "LOCKED" };
+static const char *const lane_words[] = { "OFF", "NO_RADIO", "WAITING", "OLD", "UP", "SILENT" };
 static const char *const card_words[] = { "OFF", "NONE", "READY", "UNREADABLE", "EXFAT", "FULL", "READONLY", "EJECTED" };
 #define WORD(list, i) ((size_t)(i) < sizeof list / sizeof *list ? list[i] : "")
 
@@ -103,6 +105,44 @@ static void add_radio(cJSON *o) {
     if (r.band5) cJSON_AddItemToArray(bands, band(true));
     cJSON_AddItemToObject(x, "bands", bands);
     cJSON_AddNumberToObject(x, "nets", r.nets);
+    segap_radio_fw_t f = { 0 };
+    segap_lane_status_t l = { 0 };
+    segap_radio_fw(&f);
+    segap_lane_status(&l);
+    x = cJSON_AddObjectToObject(x, "fw");
+    cJSON_AddBoolToObject(x, "possible", f.possible);
+    cJSON_AddNumberToObject(x, "running", f.running);
+    cJSON_AddNumberToObject(x, "stored", f.stored);
+    cJSON_AddNumberToObject(x, "wanted", f.wanted);
+    cJSON_AddBoolToObject(x, "needed", f.needed);
+    text(x, "problem", f.problem);
+    cJSON_AddStringToObject(x, "lane", WORD(lane_words, l.state));
+}
+
+static const char *of(const cJSON *o, const char *key) { const char *t = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(o, key)); return t ? t : ""; }
+
+static const cJSON *service(const cJSON *things, const char *via) {
+    const cJSON *s;
+    cJSON_ArrayForEach(s, cJSON_GetObjectItemCaseSensitive(things, "services")) if (!strcmp(of(s, "via"), via)) return s;
+    return NULL;
+}
+
+// Sensors and switches: what the user has listed, and whether the service runs. All of it is in "GET things".
+static void add_things(cJSON *o) {
+    cJSON *t = segap_things_json(SEGAP_THINGS, false);
+    const cJSON *now = service(t, "espnow"), *d;
+    int listed = 0, silent = 0;
+    cJSON_ArrayForEach(d, cJSON_GetObjectItemCaseSensitive(t, "devices")) {
+        listed += cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(d, "listed"));
+        silent += cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(d, "silent"));
+    }
+    cJSON *x = cJSON_AddObjectToObject(o, "things"), *y = cJSON_AddObjectToObject(x, "espnow");
+    cJSON_AddStringToObject(y, "mode", now ? of(now, "mode") : "off");
+    cJSON_AddStringToObject(y, "state", now ? of(now, "state") : "off");
+    text(y, "why", of(now, "why"));
+    cJSON_AddNumberToObject(x, "devices", listed);
+    cJSON_AddNumberToObject(x, "silent", silent);
+    cJSON_Delete(t);
 }
 
 static void add_segments(cJSON *o) {
@@ -238,6 +278,7 @@ static void add_not_on(cJSON *o) {
     if (b->eth.address < 0 && b->eth_spi.sclk >= 0 && !module) cJSON_AddItemToArray(x, cJSON_CreateString("eth"));
     if (b->gps.rx >= 0 && p->gps.mode == SEGAP_GPS_OFF) cJSON_AddItemToArray(x, cJSON_CreateString("gps"));
     if (b->sd.clk >= 0 && !p->storage.enabled) cJSON_AddItemToArray(x, cJSON_CreateString("storage"));
+    if (p->espnow.mode == SEGAP_NOW_OFF && segap_lane_can(LANE_CAN_ESPNOW)) cJSON_AddItemToArray(x, cJSON_CreateString("espnow"));
     segap_plan_free(p);
 }
 
@@ -265,7 +306,7 @@ static void add_location(cJSON *o) {
 
 static void add_config(cJSON *o) {
     static const struct { uint32_t bit; const char *word; } words[] = { { SEGAP_STEP_NET, "NET" }, { SEGAP_STEP_BOARDS, "BOARDS" }, { SEGAP_STEP_TAILNET, "TAILNET" },
-        { SEGAP_STEP_RESTART, "RESTART" } };
+        { SEGAP_STEP_RESTART, "RESTART" }, { SEGAP_STEP_RADIO, "RADIO" } };
     char rev[SEGAP_REV_SIZE];
     segap_cfg_rev(rev);
     cJSON *x = cJSON_AddObjectToObject(o, "config");
@@ -289,6 +330,10 @@ static void add_rest(cJSON *o) {
     cJSON_AddNumberToObject(x, "size", u.size);
     cJSON_AddStringToObject(x, "message", u.message);
     cJSON_AddBoolToObject(x, "trial", u.trial);
+    cJSON_AddStringToObject(x, "what", u.what == SEGAP_FW_RADIO ? "radio" : "device");
+    cJSON_AddNumberToObject(x, "build", u.build);
+    x = segap_updates_json(false);
+    cJSON_AddItemToObject(o, "updates", x ? x : cJSON_CreateNull());
     x = cJSON_AddObjectToObject(o, "memory");
     // What DMA reaches: the drivers need exactly that, and it is what runs out. About 40 KB of slower memory lie apart.
     cJSON_AddNumberToObject(x, "internalFree", heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
@@ -333,6 +378,7 @@ cJSON *segap_status_json(void) {
     add_segments(o);
     add_ports(o);
     add_boards(o);
+    add_things(o);
     add_not_on(o);
     add_location(o);
     add_server(o);
@@ -408,6 +454,17 @@ static void warn_drivers(cJSON *list) {
     if (s.state != SEGAP_CARD_EJECTED && s.error[0] && !(s.state == SEGAP_CARD_OFF && segap_safe_mode() != SEGAP_SAFE_NO)) warn(list, "SD card: %s", s.error);
 }
 
+static void warn_things(cJSON *list) {
+    segap_radio_fw_t f = { 0 };
+    segap_radio_fw(&f);
+    if (f.problem[0]) warn(list, "The radio's firmware: %s", f.problem);
+    cJSON *t = segap_things_json(0, false);
+    const cJSON *now = service(t, "espnow");
+    const char *state = of(now, "state");
+    if (!strcmp(state, "failed") || !strcmp(state, "radio_old")) warn(list, "ESP-NOW: %s", *of(now, "why") ? of(now, "why") : "it doesn't run");
+    cJSON_Delete(t);
+}
+
 static void warn_usb(cJSON *list) {
     segap_why_t why = { 0 };
     if (!segap_usb_problem(&why)) return;
@@ -421,7 +478,8 @@ static void warn_safety(cJSON *list) {
     if (!r) return;
     core_guard_get(r);
     if (segap_safe_mode()) warn(list, "Safe mode %d after several crashes: only what is needed to reach the device runs. End it on the setup page or with \"safe off\"", segap_safe_mode());
-    const char *off = !strcmp(r->off, "eth") ? "Ethernet" : !strcmp(r->off, "usbport") ? "The main USB port" : !strcmp(r->off, "gps") ? "GPS" : !strcmp(r->off, "card") ? "The SD card" : r->off;
+    const char *off = !strcmp(r->off, "eth") ? "Ethernet" : !strcmp(r->off, "usbport") ? "The main USB port" : !strcmp(r->off, "gps") ? "GPS" : !strcmp(r->off, "card") ? "The SD card" :
+                      !strcmp(r->off, "espnow") ? "ESP-NOW" : !strcmp(r->off, "lane") ? "The link to the radio's own functions" : r->off;
     if (*off) warn(list, "%s stays off: the device crashed three times with it. \"safe off\" on the console or an update tries it again", off);
     if (r->given_up[0] && strcmp(r->given_up, segap_ident()->version)) warn(list, "Firmware %s crashed again and again and was given up", r->given_up);
     if (segap_cfg_newer()) warn(list, "A newer firmware wrote the settings: this one leaves out what it can't do");
@@ -455,6 +513,7 @@ cJSON *segap_warnings(void) {
     warn_boards(list);
     warn_ports(list);
     warn_drivers(list);
+    warn_things(list);
     warn_config(list);
     warn_safety(list);
     segap_update_status_t up;

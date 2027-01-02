@@ -17,6 +17,10 @@ _Static_assert((int)CON_JSON == SEGAP_ANSWER_JSON && (int)CON_OK == SEGAP_ANSWER
 #define ANSWERED_MS  60000
 #define OWED_MS      30000          // a command that gave no answer in its time may still give it for that long
 #define TURN_MS      5000           // longest wait for the console itself
+#define SILENT_MS    12000          // after a command without any answer: then the board is asked once more. With its answer and a new start of USB the
+                                    // console works again within 30 s
+#define CURED_MS     120000         // between two new starts of a board's USB for its console, when the first one helped
+#define NO_CURE_MS   1800000        // when it didn't
 #define HOLD_MS      90000          // segap_usb_hold(): the longest
 #define LEAVE_MS     20000          // a board that said it restarts is gone within a second or two
 #define CLASH_MS     30000          // so long two networks have the same addresses before one of them moves
@@ -120,6 +124,7 @@ bool board_attached(uint32_t id, const usb_dev_info_t *info) {
         b->net_up = b->known = b->lease = b->on = b->answered = false;
         b->reached_ms = now;
         b->link_error[0] = 0;
+        b->silent_ms = 0;
         b->probes = 0;
         b->probe_ms = 0;
         b->next[0] = b->next[1] = b->next_look = 0;
@@ -243,6 +248,47 @@ static bool owes_nothing(board_t *b, uint32_t id, uint32_t timeout_ms) {
     return true;
 }
 
+static void noted(board_t *b, uint32_t id, bool answered) {     // with `talk` held
+    if (answered) { b->silent_ms = 0; b->cured = true; }
+    else if (!b->silent_ms && b->id == id) b->silent_ms = stamp();
+}
+
+// A board can fall silent on its console: nothing it is sent gets an answer any more, while the bus shows no fault and its network goes on. Seen
+// with HaLowRouter 1.11.0 after minutes without a conversation; asking again and claiming the console anew didn't help, a new start of USB did
+// (the board itself goes on running). A long command looks the same from here, so the board gets time and one more question first.
+void board_console_check(board_t *b) {
+    const uint32_t now = usb_ms();
+    if (!b->silent_ms || now - b->silent_ms < SILENT_MS) return;
+    take();
+    const uint32_t id = b->id;
+    const bool no_board = !b->info.net && !b->known;        // it may still start, or be something else
+    const bool later = !id || !b->info.console || no_board || b->busy || b->held || b->chg.on || (b->cured_ms && now - b->cured_ms < (b->cured ? CURED_MS : NO_CURE_MS));
+    give();
+    if (later || xSemaphoreTake(b->talk, 0) != pdTRUE) return;
+    if (!console_open(b, id)) b->silent_ms = stamp();       // no channel: again later
+    else {
+        con_parser_t p;
+        board_status_t st;
+        con_begin(&p, CON_JSON, "status");
+        listen_begin(b);
+        const bool answers = send_line(id, "status") == ESP_OK && hear(b, id, &p, TALK_MS) != CON_WAIT;
+        cJSON *j = p.answer ? cJSON_Parse(p.answer) : NULL;
+        if (board_status_read(j, &st)) b->owed_ms = 0;      // it came after everything older
+        cJSON_Delete(j);
+        con_free(&p);
+        noted(b, id, answers);
+        atomic_store(&b->listening, b->owed_ms != 0);
+        usb_dev_console(id, false);
+        if (!answers && b->id == id) {
+            segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: its console gives no answer any more", b->serial);
+            b->cured_ms = stamp();
+            b->cured = false;
+            usb_dev_replug(id);
+        }
+    }
+    xSemaphoreGive(b->talk);
+}
+
 esp_err_t board_talk(const char *serial, const char *line, con_kind_t kind, uint32_t timeout_ms, char **answer, segap_why_t *why) {
     *answer = NULL;
     if (!con_line_ok(line)) return segap_fail(why, ESP_ERR_INVALID_ARG, "A console command is one line of 1 to %d characters", CON_SEND_MAX);
@@ -276,6 +322,7 @@ esp_err_t board_talk(const char *serial, const char *line, con_kind_t kind, uint
     else if (e == ESP_ERR_INVALID_STATE) segap_fail(why, e, "The board doesn't take input on its console");
     else segap_fail(why, e, e == ESP_ERR_NO_MEM ? "Not enough memory" : "The board was unplugged or restarted");
     if (kind == CON_TEXT && e == ESP_OK && !p.answered && strcmp(line, "log")) { b->owed_ms = stamp(); b->owed_id = id; }     // the log has no such line
+    if (e == ESP_ERR_TIMEOUT || e == ESP_OK || e == ESP_FAIL) noted(b, id, e != ESP_ERR_TIMEOUT && (kind != CON_TEXT || e != ESP_OK || **answer));
     atomic_store(&b->listening, b->owed_ms != 0);
     usb_dev_console(id, false);
     con_free(&p);

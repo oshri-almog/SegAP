@@ -432,6 +432,30 @@ static void make_storage(segap_plan_t *p, const cJSON *s) {
     p->storage.log_days = (uint16_t)(days < 1 || days > 365 ? 30 : days);
 }
 
+static void make_now(segap_plan_t *p, const cJSON *now, const cfg_ability_t *able) {
+    const char *mode = str(now, "mode", "off"), *to = str(now, "to", "");
+    const bool can = !able || !able->no_radio;
+    int channel = num(now, "channel", 0), every = num(now, "everyS", 60);
+    const cJSON *f;
+    p->espnow.mode = can && !strcmp(mode, "gateway") ? SEGAP_NOW_GATEWAY : can && !strcmp(mode, "client") ? SEGAP_NOW_CLIENT : SEGAP_NOW_OFF;
+    p->espnow.accept_all = !strcmp(str(now, "accept", ""), "all");
+    p->espnow.long_range = flag(now, "longRange", false);
+    p->espnow.channel = (uint8_t)(channel < 0 || channel > 13 ? 0 : channel);
+    memset(p->espnow.to, 0xFF, sizeof p->espnow.to);
+    mac_of(to, p->espnow.to);
+    p->espnow.format = !strcmp(str(now, "format", ""), "json") ? SEGAP_NOW_AS_JSON : SEGAP_NOW_AS_SEGAP;
+    p->espnow.every_s = (uint16_t)(every < 5 || every > 3600 ? 60 : every);
+    cJSON_ArrayForEach(f, get(now, "fields")) if (now_field_ok(elem(f)) && p->espnow.n_fields < 16) COPY(p->espnow.fields[p->espnow.n_fields++], elem(f));
+}
+
+static void make_update(segap_plan_t *p, const cJSON *u) {
+    const char *from = str(u, "auto", "off");
+    int hour = num(u, "hour", 4);
+    p->update.mode = !strcmp(from, "github") ? SEGAP_UPDATE_FROM_GITHUB : !strcmp(from, "server") ? SEGAP_UPDATE_FROM_SERVER : SEGAP_UPDATE_BY_HAND;
+    p->update.hour = (uint8_t)(hour < 0 || hour > 23 ? 4 : hour);
+    p->update.test = flag(u, "test", false);
+}
+
 static void make_lists(segap_plan_t *p, const cJSON *doc, const cJSON *esp, const cJSON *pw) {
     const cJSON *v;
     cJSON_ArrayForEach(v, get(esp, "wifi")) {
@@ -479,6 +503,8 @@ void plan_build(segap_plan_t *p, const cJSON *doc, const cJSON *pw, const plan_e
     make_ports(p, esp, env->able);
     make_gps(p, get(esp, "gps"));
     make_storage(p, get(esp, "storage"));
+    make_now(p, get(esp, "espnow"), env->able);
+    make_update(p, get(esp, "update"));
     make_lists(p, doc, esp, pw);
     if (cJSON_IsNumber(get(at, "lat")) && cJSON_IsNumber(get(at, "lon"))) {
         p->has_location = true;

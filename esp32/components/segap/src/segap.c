@@ -97,15 +97,19 @@ static void start_all(void) {
     start("events", core_events_start);
     start("network stack", start_network_stack);
     start("network", segap_net_start);
+    start("radio link", segap_lane_start);
     start("main USB port", segap_usbport_start);
     start("USB", segap_usb_start);
     start("Ethernet", segap_eth_start);
     start("Tailscale", segap_ts_start);
     start("agent", segap_agent_start);
+    start("updates", segap_updates_start);
     start("web server", segap_web_start);
     if (!(ident.flags & SEGAP_FLAG_NO_CONSOLE)) start("console", segap_console_start);
     start("GPS", segap_gps_start);
     start("SD card", segap_store_start);
+    start("devices", segap_things_start);
+    start("ESP-NOW", segap_espnow_start);
     segap_starting(NULL);       // for a driver that forgot to say so: it stays suspected for a minute, not for good
     core_guard_step(NULL);
     core_supervisor_started();

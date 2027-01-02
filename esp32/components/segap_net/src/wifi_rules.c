@@ -141,6 +141,8 @@ int64_t net_search_delay(unsigned round, bool gentle) {
     return (gentle && w < 60 ? 60 : w) * 1000;
 }
 
+bool net_search_due(int64_t last, int64_t now, bool rare) { return !rare || !last || now - last >= NET_RARE_MS; }
+
 void net_join_problem(int reason, const char *ssid, char *out, size_t size) {
     const char *f;
     switch (reason) {
@@ -232,6 +234,17 @@ bool net_spread(net_board_t *b, size_t n, const net_board_t *before, size_t n_be
         if (!changed) changed = strcmp(b[i].name, before[i].name) || b[i].chosen != before[i].chosen || b[i].channel != before[i].channel;
     }
     return changed;
+}
+
+// ---------------------------------------------------------------- ESP-NOW
+
+net_now_t net_now_band(const net_now_in_t *in) {
+    if (!in->two_bands || in->wanted == in->only_24 || in->busy) return NET_NOW_FINE;
+    return in->wanted && net_band5(in->joined) ? NET_NOW_LEAVE : NET_NOW_BAND;
+}
+
+uint8_t net_now_channel(const net_now_in_t *in) {
+    return !in->wanted || in->busy || in->joined || in->hotspot ? 0 : in->channel ? in->channel : 1;
 }
 
 // ---------------------------------------------------------------- another DHCP server on a LAN's cable

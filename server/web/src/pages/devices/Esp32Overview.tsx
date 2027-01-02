@@ -179,6 +179,7 @@ export function notSwitchedOn(config: PhoneConfig, tel: DeviceTelemetry, board: 
   }
   if (board.gps && e.gps.mode === "off") out.push({ name: "GPS receiver", text: "On the header; positions of HaLow boards work without one" });
   if (board.storage && !e.storage.enabled) out.push({ name: "SD card", text: "Logs, traffic counts, track, copies of the settings" });
+  if (board.espnow && e.espnow.mode === "off") out.push({ name: "ESP-NOW", text: "Sensors, buttons and switches with an ESP32 or ESP8266" });
   return out;
 }
 

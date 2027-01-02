@@ -81,6 +81,14 @@ static inline bool mac_ok(const char *s) {
     }
     return s[17] == 0;
 }
+// A value that the ESP-NOW client can send
+static inline bool now_field_ok(const char *s) {
+    static const char *const own[] = { "online", "uplink", "uptimeS", "memoryKB", "clients", "rssi", "lat", "lon" };
+    for (size_t i = 0; i < sizeof own / sizeof *own; i++) if (!strcmp(s, own[i])) return true;
+    if (strncmp(s, "project.", 8)) return false;
+    size_t n = strlen(s + 8);
+    return n >= 1 && n <= 23 && strspn(s + 8, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == n;
+}
 static inline bool id_ok(const char *s) {
     size_t n = strlen(s);
     return n >= 1 && n <= 16 && strspn(s, "abcdefghijklmnopqrstuvwxyz0123456789") == n;

@@ -294,7 +294,7 @@ async function round(again) {
 }
 
 // ---- the frame
-const STEPS = { net: "network", boards: "HaLow boards", tailnet: "Tailscale", restart: "restart" };
+const STEPS = { net: "network", boards: "HaLow boards", tailnet: "Tailscale", restart: "restart", radio: "ESP-NOW" };
 const clock = s => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
 let trial = null;       // the change on trial: { rev }
 function trialBar(s) {

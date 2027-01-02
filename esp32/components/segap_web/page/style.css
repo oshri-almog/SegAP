@@ -38,7 +38,7 @@ nav h2 { font-size: 13px; color: var(--dim); font-weight: 400; margin: 14px 12px
 section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin: 0 0 12px; break-inside: avoid; }
 p { margin: 0 0 10px; }
 .dim, .hint { color: var(--dim); }
-.hint { font-size: 14px; } .row + .hint { margin-top: 10px; }
+.hint { font-size: 14px; } .row + .hint, .row + form, .row + button { margin-top: 10px; }
 ul, ol { list-style: none; margin: 0; padding: 0; }
 li { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
 li:first-child { border-top: 0; }

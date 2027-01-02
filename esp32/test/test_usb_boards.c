@@ -458,6 +458,54 @@ static void test_late_answer(void) {
     assert(ask("status", SEGAP_ANSWER_JSON, 4000, &a) == ESP_OK); free(a);
 }
 
+// As on the bench with 1.11.0 on 2 Jan 2027: "gps" gave nothing, and then no command got an answer any more, until this device restarted
+static void test_stuck_console(void) {
+    char *a;
+    fresh(false);
+    plug(new_rc("rc32", "1.11", A));
+    run(20000);
+    rc_t *r = rc(A);
+    // an answer without OK is shown, and after half a minute at most the next command works. The board isn't touched for it
+    replugs = 0;
+    assert(ask("gps diag", SEGAP_ANSWER_TEXT, 20000, &a) == ESP_OK && !strcmp(a, "pin 4: no data\npin 5: no data\n")); free(a);
+    run(30000);
+    assert(ask("status", SEGAP_ANSWER_JSON, 4000, &a) == ESP_OK && !replugs); free(a);
+    // nothing at all: USB of this board starts anew by itself
+    for (int i = 0; i < 2; i++) {
+        r->sticks = true;
+        if (!i) { assert(ask("gps", SEGAP_ANSWER_TEXT, 20000, &a) == ESP_OK && !a[0]); free(a); }
+        else assert(ask("status", SEGAP_ANSWER_JSON, 4000, &a) == ESP_ERR_TIMEOUT && !a);
+        run(30000);
+        assert(ask("status", SEGAP_ANSWER_JSON, 4000, &a) == ESP_OK && replugs == i + 1 && !r->restarts); free(a);
+        run(200000);
+    }
+    assert(see(A).up && see(A).state == SEGAP_BOARD_READY);
+    // a command that only takes long is none of that: the board is asked, and left alone when it answers in the end
+    replugs = 0;
+    think = 15000;
+    assert(ask("ping 1.1.1.1 10", SEGAP_ANSWER_TEXT, 1000, &a) == ESP_OK && !a[0]); free(a);
+    run(14000);
+    think = 60;
+    run(16000);
+    assert(ask("status", SEGAP_ANSWER_JSON, 4000, &a) == ESP_OK && !replugs); free(a);
+    // its network works, and only our own look at a board with a refused login finds the console stuck: no reason to interrupt the network.
+    // But when somebody wants something of it
+    set_text(r->runs, "sys.admin_pass", "else"); set_text(r->saved, "sys.admin_pass", "else");
+    run(200000);
+    assert(see(A).login == SEGAP_LOGIN_REFUSED);
+    r->sticks = true;
+    run(300000);
+    assert(r->stuck && !replugs && see(A).up);
+    assert(ask("gps", SEGAP_ANSWER_TEXT, 3000, &a) == ESP_OK && !a[0]); free(a);
+    run(30000);
+    assert(!r->stuck && replugs == 1 && ask("status", SEGAP_ANSWER_JSON, 4000, &a) == ESP_OK); free(a);
+    // a console that stays mute doesn't cost the board its network again and again
+    r->mute = true;
+    for (int i = 0; i < 20; i++) { ask("gps", SEGAP_ANSWER_TEXT, 3000, &a); free(a); run(60000); }
+    assert(replugs <= 3);
+    r->mute = false;
+}
+
 static void test_unplugged(void) {      // in the middle of its change: the others get theirs, and it gets its own when it is back
     fresh(false);
     rig();
@@ -740,6 +788,7 @@ int main(int n, char **v) {     // names of scenarios, or all
         { "passwords", test_passwords },
         { "silent", test_silent },
         { "late_answer", test_late_answer },
+        { "stuck_console", test_stuck_console },
         { "unplugged", test_unplugged },
         { "twins", test_twins },
         { "trials", test_trials },

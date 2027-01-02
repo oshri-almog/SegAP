@@ -395,7 +395,7 @@ static void test_driver(void) {
     assert(b.mode == 1 && !strcmp(b.rtc.off, "card") && !guard_allows(&b.rtc, 1, "gps") && !guard_allows(&b.rtc, 1, "card"));
     // every optional driver, by its own task or the library's
     static const char *const tasks[][2] = { { "sg_eth", "eth" }, { "w5500_tsk", "eth" }, { "w6100_tsk", "eth" }, { "ch390_tsk", "eth" }, { "dm9051_tsk", "eth" }, { "ksz8851snl_tsk", "eth" },
-        { "emac_rx", "eth" }, { "sg_port", "usbport" }, { "sg_gps", "gps" }, { "sg_store", "card" },
+        { "emac_rx", "eth" }, { "sg_port", "usbport" }, { "sg_gps", "gps" }, { "sg_store", "card" }, { "sg_lane", "lane" }, { "sg_espnow", "espnow" },
         { "rtl433", "rtl433" }, { "rtl_433_Receive", "rtl433" }, { "rtl_433_Decoder", "rtl433" } };
     for (size_t i = 0; i < sizeof tasks / sizeof *tasks; i++) {
         b = new_board(true);
@@ -437,7 +437,7 @@ static void test_driver_is_way(void) {
     // the card started a moment ago, and the agent crashes: three make safe mode, and the card isn't left out
     board_t b = new_board(true);
     boot(&b, GUARD_RESET_OTHER, true);
-    for (int i = 0; i < 3; i++) { assert(!b.mode); strcpy(b.rtc.driver, "card"); guard_seal(&b.rtc); crash(&b, i ? "sg_agent" : "ml_net_io"); }
+    for (int i = 0; i < 3; i++) { assert(!b.mode); strcpy(b.rtc.driver, "card"); guard_seal(&b.rtc); crash(&b, i == 2 ? "sg_updates" : i ? "sg_agent" : "ml_net_io"); }
     assert(b.mode == 1 && !b.rtc.off[0]);
     // left out while Wi-Fi led to the server. At another place there is only the cable: tried again after 6 hours, as often as needed
     for (int i = 0; i < 2; i++) {

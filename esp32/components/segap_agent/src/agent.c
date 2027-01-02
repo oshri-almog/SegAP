@@ -2,7 +2,7 @@
 //   sg_agent   owns the connection and everything that is known about the server; never waits for a request
 //   sg_ops     runs the server's changes, one at a time (internal stack: a project's request may write flash)
 //   sg_relay   (two) run calls to HaLow boards, pings, and what comes from the internet
-//   sg_upload  runs the uploads of firmware images to units, which take minutes
+//   sg_upload  runs the uploads of firmware images to units, which take minutes, and installs those for this device
 //   sg_arms    notices that the server is silent and delivers the confirms it has left here; drops old firmware images
 //   sg_card    writes reports and images to the SD card and reads them back: the card may take seconds
 //   sg_enroll  exists only during an enrollment
@@ -26,6 +26,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "http.h"
+#include "lane_wire.h"
 #include "link.h"
 #include "nvs.h"
 #include "ops.h"
@@ -33,6 +34,7 @@
 #include "session.h"
 #include "telbuf.h"
 #include "text.h"
+#include "updater.h"
 
 #define NVS_SPACE       "segap_agent"
 #define BUF             4096
@@ -40,6 +42,7 @@
 #define ENROLL_MS       600000      // public DNS may need minutes to lead to the enrollment address
 #define SEQ_BLOCK       1000        // numbers reserved in flash at once
 #define REPORT_MS       60000       // while the server isn't reached; telbuf.h keeps one per 5 minutes
+#define LANE_GONE_MS    60000       // the lane to the radio away for that long: a restart of the radio is no reason to sign in again
 #ifdef CONFIG_ML_SUBNET_ROUTER
 #define CAN_ROUTES 1
 #else
@@ -328,6 +331,7 @@ static void on_welcome(void *arg, const welcome_t *w) {
         segap_flash_run(flash_places, NULL);
     }
     segap_usb_server(true, w->answers_logins);
+    updater_session(true, w->has_updates);
     card_look = true;
     atomic_store(&card_stuck, false);
     if (w->name[0] && strcmp(w->name, server.device_name)) {
@@ -415,9 +419,16 @@ static void tell_logins(void) {
     }
 }
 
-static char *report(bool watched) {
+// What the updater wants from the server: what it would offer, or an image of it.
+static void tell_updates(void) {
+    char kind[32];
+    cJSON *data = NULL;
+    if (ses.welcomed && updater_event(kind, &data)) session_send(&ses, proto_event(kind, segap_time_ms(), data));
+}
+
+static char *report(bool watched, bool kept) {
     boards_try_pending();
-    return tel_message(next_seq(), watched);
+    return kept ? tel_message_kept(next_seq()) : tel_message(next_seq(), watched);
 }
 
 // One message with reports from the time without a connection. False: none waits.
@@ -459,17 +470,21 @@ static void send_card(bool connected) {
 static void let_go(void) {
     arms_forget();
     blob_forget();
+    updater_forget();
     telbuf_clear();
     card_order(CARD_FORGET, NULL, NULL, 0);
 }
 
 // What this device can at the moment. The server learns it from a hello only, so a change makes a new connection.
 static unsigned abilities(void) {
+    static int64_t lane_gone;       // when that counts, 0 = the radio never had it
     segap_ability_t a = { 0 };
     segap_ability_get(&a);
+    if (segap_lane_can(LANE_CAN_ESPNOW)) lane_gone = now_ms() + LANE_GONE_MS;
     return (ag_psram_total() >= BLOB_PSRAM ? PROTO_CAN_HOLD_IMAGES : 0) | (release_possible() ? PROTO_CAN_UPGRADE : 0) |
         (segap_remote_allowed() ? PROTO_CAN_REMOTE : 0) | (a.band5 ? PROTO_CAN_5G : 0) | (a.radio_nets > 1 ? PROTO_CAN_NETS : 0) |
-        (segap_board()->sd.clk >= 0 ? PROTO_CAN_CARD : 0) | (CAN_ROUTES ? PROTO_CAN_ROUTES : 0);
+        (segap_board()->sd.clk >= 0 ? PROTO_CAN_CARD : 0) | (CAN_ROUTES ? PROTO_CAN_ROUTES : 0) |
+        (now_ms() < lane_gone ? PROTO_CAN_ESPNOW : 0);
 }
 
 static bool take_orders(void);
@@ -510,11 +525,12 @@ static void run_session(void) {
             tell_confirms();
             tell_switched();
             tell_logins();
+            tell_updates();
             send_card(true);
             if (!changing && ses.welcomed && !ses.confirm && confirmable()) session_confirm(&ses);
         }
         // The kept ones first: the server goes by the order
-        if (!(ses.welcomed && send_kept()) && session_tel_due(&ses, now_ms())) session_send(&ses, report(ses.watched));
+        if (!(ses.welcomed && send_kept()) && session_tel_due(&ses, now_ms())) session_send(&ses, report(ses.watched, false));
         if (!ag_link_wait(&line, 50)) continue;
         int n = ag_link_read(&line, buf, BUF);
         if (n > 0 && ses.welcomed) arms_heard(now_ms());
@@ -591,6 +607,7 @@ static session_end_t connect_once(esp_ip4_addr_t ip, char *text, int64_t *lasted
         *lasted = now_ms() - since_ms;
         segap_emit(SEGAP_EVENT_SERVER_DISCONNECTED, server.host, 0, false);
         segap_usb_server(false, false);
+        updater_session(false, false);
         if (now_ms() < ses.watch_until) segap_usb_watch(0);
     }
     end = ses.end;
@@ -843,7 +860,7 @@ static int64_t report_offline(void) {
     if (now_ms() >= next_report) {
         next_report = now_ms() + REPORT_MS;
         int64_t time = segap_time_ms();
-        char *t = time > 0 ? report(false) : NULL;
+        char *t = time > 0 ? report(false, true) : NULL;
         if (t && card_keeps_reports()) {
             int64_t window = time / TELBUF_WINDOW_MS;
             card_order(CARD_WRITE, strdup(t), &window, 1);

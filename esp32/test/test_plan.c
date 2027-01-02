@@ -58,6 +58,8 @@ static void test_old(void) {
     assert(!strcmp(p.net[0].password, "test-pass-1") && p.net[0].internet && !p.net[0].tailscale && !p.net[0].isolate && p.net[0].lease_min == 720 && is(p.net[0].dns2, "8.8.8.8") && !p.net[0].uplink[0]);
     assert(p.usbport.use == SEGAP_PORT_CONSOLE && p.gps.mode == SEGAP_GPS_OFF && !p.storage.enabled && !p.eth.module[0] && p.eth.addr.dhcp && !strcmp(p.profile_id, "p1") && p.security == 0 && mem.n == 0);
     assert(p.failback_s == 60 && p.probe.every_s == 5 && p.probe.fail_n == 3 && p.probe.ok_n == 2 && is(p.probe.host[0], "1.1.1.1") && is(p.probe.host[1], "8.8.8.8") && p.gps.use_boards && p.gps.share && p.gps.rx == -1);
+    assert(p.espnow.mode == SEGAP_NOW_OFF && !p.espnow.accept_all && !p.espnow.long_range && !p.espnow.channel && !memcmp(p.espnow.to, "\xFF\xFF\xFF\xFF\xFF\xFF", 6) && p.espnow.format == SEGAP_NOW_AS_SEGAP && p.espnow.every_s == 60 && !p.espnow.n_fields);
+    assert(p.update.mode == SEGAP_UPDATE_BY_HAND && p.update.hour == 4 && !p.update.test);
     cJSON_Delete(d);
     // 0.2's only source of internet is the uplink "usb"; what the link doesn't say about HaLow stays as it is on the board
     d = J("{\"ssid\":\"S\"," ONE_NET("") ",\"usbLinks\":[" LINK("u2", "A", "0E5EA1000002", "1", ",\"internetSource\":true") "," SOURCE("u1", "X", "0E5EA1000001", "") "]}");
@@ -77,7 +79,9 @@ static void test_rig(void) {
         "\"location\":{\"lat\":1.5,\"lon\":-2},"
         "\"esp32\":{\"halowRegion\":\"US\",\"uplinks\":[\"usb:u1\",\"wifi\",\"usbeth\"],\"uplinkCheck\":{\"usb\":\"gateway\"},\"wifi\":[{\"ssid\":\"Office\",\"password\":\"secret-1\"},{\"ssid\":\"Open\",\"password\":\"\"}],"
         "\"usbPort\":{\"use\":\"boards\",\"offerGateway\":false},\"eth\":{\"module\":\"w5500\",\"pins\":{\"cs\":5}},\"usbeth\":{\"mac\":\"0e:5e:a1:00:00:10\",\"address\":{\"ip\":\"192.168.1.9\",\"gateway\":\"192.168.1.1\"}},"
-        "\"gps\":{\"mode\":\"uart\",\"rx\":32,\"baud\":9600,\"precisionM\":100,\"prefer\":\"fixed\"},\"storage\":{\"enabled\":true,\"logDays\":7}}}";
+        "\"gps\":{\"mode\":\"uart\",\"rx\":32,\"baud\":9600,\"precisionM\":100,\"prefer\":\"fixed\"},\"storage\":{\"enabled\":true,\"logDays\":7},"
+        "\"espnow\":{\"mode\":\"client\",\"accept\":\"all\",\"longRange\":true,\"channel\":9,\"to\":\"0E-5E-A1-00-00-51\",\"format\":\"json\",\"everyS\":30,\"fields\":[\"online\",\"project.temp\"]},"
+        "\"update\":{\"auto\":\"server\",\"hour\":0,\"test\":true}}}";
     cJSON *d = J(text);
     build(d);
     assert(p.n_net == 2 && p.n_seg == 6 && p.n_link == 4 && p.n_uplink == 3);
@@ -100,6 +104,9 @@ static void test_rig(void) {
     assert(p.n_wifi == 2 && !strcmp(p.wifi[0].password, "secret-1") && !p.wifi[1].password[0] && p.n_blocked == 1 && p.blocked[0][5] == 0x0A && p.n_fixed == 1 && is(p.fixed[0].ip, "10.192.8.20"));
     assert(p.usbport.use == SEGAP_PORT_BOARDS && !p.usbport.offer_gateway && !strcmp(p.eth.module, "w5500") && p.eth.cs == 5 && p.eth.sclk == 20 && p.eth.irq == 51 && p.eth.rst == -1 && p.usbeth.mac[5] == 0x10 && !p.usbeth.addr.dhcp && is(p.usbeth.addr.ip, "192.168.1.9"));
     assert(p.gps.mode == SEGAP_GPS_UART && p.gps.rx == 32 && p.gps.baud == 9600 && p.gps.precision_m == 100 && p.gps.prefer_fixed && p.storage.enabled && p.storage.log_days == 7 && p.has_location && p.lat == 1.5 && p.lon == -2);
+    assert(p.espnow.mode == SEGAP_NOW_CLIENT && p.espnow.accept_all && p.espnow.long_range && p.espnow.channel == 9 && !memcmp(p.espnow.to, "\x0E\x5E\xA1\0\0\x51", 6) && p.espnow.format == SEGAP_NOW_AS_JSON &&
+           p.espnow.every_s == 30 && p.espnow.n_fields == 2 && !strcmp(p.espnow.fields[1], "project.temp") && p.update.mode == SEGAP_UPDATE_FROM_SERVER && !p.update.hour && p.update.test);
+    able.no_radio = true; build(d); assert(p.espnow.mode == SEGAP_NOW_OFF); able = c6; build(d);
     // the order of "on" means nothing
     static segap_plan_t before;
     before = p;
@@ -269,6 +276,7 @@ static void test_noise(void) {
     for (int it = 0; it < 2000; it++) {
         char text[4000];
         size_t n = (size_t)snprintf(text, sizeof text, "{\"ssid\":\"S\",\"channel\":6,\"bands\":[\"2g\"]," RIG ",\"esp32\":{\"uplinks\":[\"usb\",\"wifi\",\"eth\"],\"eth\":{\"module\":\"auto\",\"pins\":{},\"address\":null},\"gps\":{\"mode\":\"auto\"},\"storage\":{},"
+            "\"espnow\":{\"mode\":\"client\",\"channel\":1,\"to\":\"\",\"everyS\":9,\"fields\":[\"lat\",\"lon\"]},\"update\":{\"auto\":\"github\",\"hour\":1},"
             "\"uplinkProbe\":{\"hosts\":[]},\"wifi\":[{\"ssid\":\"A\",\"password\":\"\"}],\"uplinkCheck\":{}},\"addressing\":{\"block\":\"%s\"},\"location\":{\"lat\":1,\"lon\":2},\"staticLeases\":[{\"mac\":\"0e:5e:a1:00:00:09\",\"groupId\":\"g1\",\"ip\":\"10.50.1.20\"}],"
             "\"profiles\":[{\"id\":\"p1\",\"radios\":{\"wifi:u2\":{\"channel\":3}}}],\"activeProfile\":\"p1\",\"groups\":[", rand() % 3 ? "10.192.8.0/21" : "10.192.8.0/25");
         for (int i = 0; i < 3; i++) {

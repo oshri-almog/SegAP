@@ -27,10 +27,10 @@ typedef struct { esp_partition_pos_t ota_info, factory, test, ota[16]; uint32_t 
 // ---------------------------------------------------------------- the flash
 
 static uint8_t otaflash[2 * FLASH_SECTOR_SIZE];
-static const esp_partition_t otadata_part = { ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, 0x19000, 0x2000, 0x1000 };
+static const esp_partition_t otadata_part = { ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, 0x19000, 0x2000, 0x1000, "otadata" };
 static const esp_partition_t app[2] = {
-    { ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_MIN, 0x20000, 0x400000, 0x1000 },
-    { ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_MIN + 1, 0x420000, 0x400000, 0x1000 } };
+    { ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_MIN, 0x20000, 0x400000, 0x1000, "ota_0" },
+    { ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_MIN + 1, 0x420000, 0x400000, 0x1000, "ota_1" } };
 static int image[2];                // 0 = none or half written, else its version
 static int running, writes_left;    // writes_left: the power goes after that many erases and writes
 
@@ -53,7 +53,7 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t at, size_t 
     if (p == &otadata_part && power()) memset(otaflash + at, 0xFF, n);
     return ESP_OK;
 }
-static esp_err_t esp_partition_write(const esp_partition_t *p, size_t at, const void *d, size_t n) {
+esp_err_t esp_partition_write(const esp_partition_t *p, size_t at, const void *d, size_t n) {
     if (p == &otadata_part && power()) memcpy(otaflash + at, d, n);
     return ESP_OK;
 }

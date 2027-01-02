@@ -41,6 +41,10 @@ typedef struct { uint8_t fails, missed; int64_t not_before, blind_before; } net_
 int net_pick_wifi(const net_known_t *known, int n_known, const net_try_t *tries, const net_ap_t *found, size_t n, int64_t now, unsigned blind, bool band5, int *ap);
 void net_try_failed(net_try_t *t, bool seen, int64_t now);
 int64_t net_search_delay(unsigned round, bool gentle);          // ms; gentle: devices are on the hotspot and another uplink works
+// ESP-NOW hears nothing while the radio looks around: with it, and while another uplink has internet (rare), a search for a network to join
+// waits until NET_RARE_MS after the last one. last: 0 = none yet
+#define NET_RARE_MS 600000
+bool net_search_due(int64_t last, int64_t now, bool rare);
 // The user's words for a refused or lost connection (reason: wifi_err_reason_t).
 void net_join_problem(int reason, const char *ssid, char *out, size_t size);
 
@@ -59,6 +63,21 @@ typedef struct { char name[24]; uint8_t channel, chosen; } net_board_t;
 // Gives the automatic ones a channel. One that had a channel (`before`) keeps it unless one that is set by hand now stands in its way: a
 // board restarts for a new one. own: the channel of this device's own radio, 0 = none or 5 GHz. Returns whether anything changed.
 bool net_spread(net_board_t *b, size_t n, const net_board_t *before, size_t n_before, uint8_t own, const net_channel_t *t, size_t n_t);
+
+// ---------------------------------------------------------------- ESP-NOW
+
+typedef struct {
+    bool wanted;                    // segap_espnow_wanted()
+    bool two_bands, only_24;        // what the radio can, and how it is set now
+    bool busy;                      // it searches, joins or leaves a network
+    uint8_t joined;                 // the uplink's channel, 0 = not joined
+    uint8_t hotspot;                // the hotspot's, 0 = it is off
+    uint8_t channel;                // of the configuration, 0 = automatic
+} net_now_in_t;
+// What has to be done for the bands now. LEAVE: the uplink is on 5 GHz; it joins again afterwards. BAND: switch between "2.4 GHz only" and both.
+typedef enum { NET_NOW_FINE, NET_NOW_LEAVE, NET_NOW_BAND } net_now_t;
+net_now_t net_now_band(const net_now_in_t *in);
+uint8_t net_now_channel(const net_now_in_t *in);    // the channel to set by hand, 0 = the radio has one by its hotspot or uplink, or is busy
 
 // ---------------------------------------------------------------- another DHCP server on a LAN's cable
 

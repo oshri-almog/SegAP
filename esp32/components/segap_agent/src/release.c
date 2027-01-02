@@ -24,6 +24,7 @@ static int chip_revision(void) { return 103; }
 #define TAG         "esp32-v"
 #define PROJECT     "segap"         // of apps/segap: an image of another project is refused
 #define EDITION     "esp32"
+#define RADIO_FILE  "segap-radio_"
 #define RECORD      "agent.upgrade" // secret store: "<from> <to>", and " back" once the board has gone back
 #define PER_PAGE    30              // the repository has other releases too
 #define PAGES       4
@@ -34,6 +35,7 @@ static int chip_revision(void) { return 103; }
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char from[21], to[21];       // the last upgrade the server asked for, "" = none
 static bool went_back, loading;     // loading: since the last start
+static segap_from_t source;         // of that one
 
 // ---------------------------------------------------------------- versions, names, lists
 
@@ -60,18 +62,39 @@ int release_compare(const char *a, const char *b) {
 
 void release_file(char out[64], const char *version, const char *board, int revision) { snprintf(out, 64, "segap_%.20s_%.24s-rev%d.bin", version, board, revision < 300 ? 1 : 3); }
 
-bool release_sum(char *sums, const char *file, char hex[65]) {
-    char *next = NULL;
-    for (char *l = strtok_r(sums, "\r\n", &next); l; l = strtok_r(NULL, "\r\n", &next)) {
+void release_board(char out[40]) { snprintf(out, 40, "%.24s-rev%d", segap_board()->id, chip_revision() < 300 ? 1 : 3); }
+
+// The next line of a SHA256SUMS: the file's name, its sum in lower case. NULL: no more. A line that isn't one is passed over.
+static const char *next_sum(char **text, char hex[65]) {
+    for (char *l; (l = strtok_r(NULL, "\r\n", text)); ) {
         size_t n = strcspn(l, " ");
-        char *name = l + n + strspn(l + n, " ");
-        if (*name == '*') name++;
-        if (n != 64 || strcmp(name, file)) continue;
+        if (n != 64) continue;
         for (int i = 0; i < 64; i++) hex[i] = l[i] >= 'A' && l[i] <= 'F' ? l[i] + 32 : l[i];
         hex[64] = 0;
-        return ag_hex_ok(hex, 64);
+        char *name = l + n + strspn(l + n, " ");
+        if (ag_hex_ok(hex, 64)) return name + (*name == '*');
     }
+    return NULL;
+}
+
+bool release_sum(char *sums, const char *file, char hex[65]) {
+    for (const char *name; (name = next_sum(&sums, hex)); ) if (!strcmp(name, file)) return true;
     return false;
+}
+
+uint32_t release_radio_sum(char *sums, const char *chip, char file[48], char hex[65]) {
+    char sum[65], want[48];
+    uint32_t best = 0;
+    for (const char *name; (name = next_sum(&sums, sum)); ) {
+        unsigned long build = strncmp(name, RADIO_FILE, sizeof RADIO_FILE - 1) ? 0 : strtoul(name + sizeof RADIO_FILE - 1, NULL, 10);
+        if (build <= best || build > 65535) continue;
+        snprintf(want, sizeof want, RADIO_FILE "%lu_%.10s.bin", build, chip);      // the whole name, written as we write it
+        if (strcmp(name, want)) continue;
+        best = build;
+        strcpy(file, want);
+        strcpy(hex, sum);
+    }
+    return best;
 }
 
 static bool listed(const cJSON *list, const char *version) {
@@ -107,7 +130,15 @@ int release_read(const char *json, size_t n, cJSON *list) {
     return entries;
 }
 
+const char *release_project(void) { return project(); }
 bool release_possible(void) { return !strcmp(project(), PROJECT); }
+
+segap_from_t release_from(const char *version) {
+    pthread_mutex_lock(&lock);
+    bool mine = loading && (!*version || !strcmp(version, to));
+    pthread_mutex_unlock(&lock);
+    return mine ? source : SEGAP_FROM_FILE;
+}
 
 static bool refuse_other(esp_err_t *e, segap_why_t *why) {
     if (release_possible()) return false;
@@ -115,8 +146,7 @@ static bool refuse_other(esp_err_t *e, segap_why_t *why) {
     return true;
 }
 
-cJSON *release_list(uint32_t left_ms, esp_err_t *e, segap_why_t *why) {
-    if (refuse_other(e, why)) return NULL;
+cJSON *release_all(uint32_t left_ms, esp_err_t *e, segap_why_t *why) {
     cJSON *list = cJSON_CreateArray();
     for (int page = 1, entries = PER_PAGE; page <= PAGES && entries >= PER_PAGE && cJSON_GetArraySize(list) < ENOUGH; page++) {
         char url[160];
@@ -134,6 +164,12 @@ cJSON *release_list(uint32_t left_ms, esp_err_t *e, segap_why_t *why) {
         else *e = segap_fail(why, ESP_ERR_NOT_FOUND, "The releases' server sent no list");
         return NULL;
     }
+    return list;
+}
+
+cJSON *release_list(uint32_t left_ms, esp_err_t *e, segap_why_t *why) {
+    cJSON *list = refuse_other(e, why) ? NULL : release_all(left_ms, e, why);
+    if (!list) return NULL;
     const char *current = segap_ident()->version, *newest = ag_json_str(cJSON_GetArrayItem(list, 0), "version");
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "current", current);
@@ -189,13 +225,51 @@ static cJSON *fetch(const char *phase, const char *a, const char *b, const char 
     return o;
 }
 
-static cJSON *upgrade(const char *version, uint32_t left_ms, esp_err_t *e, segap_why_t *why) {
-    const char *current = segap_ident()->version;
-    char base[120], url[200], file[64], sum[65];
+#define DOWNLOAD "https://github.com/" REPO "/releases/download/" TAG "%s/%s"
+
+// The release's SHA256SUMS; free() it.
+static char *read_sums(const char *version, uint32_t left_ms, esp_err_t *e, segap_why_t *why) {
+    char url[RELEASE_URL];
     int status;
     size_t n;
-    segap_update_status_t u;
     segap_why_t w = { "" };
+    snprintf(url, sizeof url, DOWNLOAD, version, "SHA256SUMS");
+    char *sums = ag_get(url, "*/*", SUMS_MAX, left_ms, &status, &n, &w);
+    if (sums) return sums;
+    if (status == 404) *e = segap_fail(why, ESP_ERR_NOT_FOUND, "There is no release " TAG "%s", version);
+    else if (status) *e = segap_fail(why, ESP_FAIL, "The release's server answered HTTP %d", status);
+    else *e = segap_fail(why, ESP_ERR_TIMEOUT, "Can't reach the release: %.150s", w.text);
+    return NULL;
+}
+
+esp_err_t release_image(const char *version, uint32_t left_ms, char url[RELEASE_URL], char sum[65], segap_why_t *why) {
+    char file[64];
+    esp_err_t e = ESP_OK;
+    char *sums = read_sums(version, left_ms, &e, why);
+    if (!sums) return e;
+    release_file(file, version, segap_board()->id, chip_revision());
+    if (release_sum(sums, file, sum)) snprintf(url, RELEASE_URL, DOWNLOAD, version, file);
+    else e = segap_fail(why, ESP_ERR_NOT_FOUND, "The release has no %s in its SHA256SUMS", file);
+    free(sums);
+    return e;
+}
+
+esp_err_t release_radio(const char *version, const char *chip, uint32_t left_ms, uint32_t *build, char url[RELEASE_URL], char sum[65], segap_why_t *why) {
+    char file[48];
+    esp_err_t e = ESP_OK;
+    char *sums = read_sums(version, left_ms, &e, why);
+    if (!sums) return e;
+    *build = release_radio_sum(sums, chip, file, sum);
+    if (*build) snprintf(url, RELEASE_URL, DOWNLOAD, version, file);
+    else e = segap_fail(why, ESP_ERR_NOT_FOUND, "The release %s has no firmware for the radio", version);
+    free(sums);
+    return e;
+}
+
+static cJSON *upgrade(const char *version, uint32_t left_ms, esp_err_t *e, segap_why_t *why) {
+    const char *current = segap_ident()->version;
+    char url[RELEASE_URL], sum[65];
+    segap_update_status_t u;
     if (refuse_other(e, why)) return NULL;
     if (!release_version_ok(version)) *e = segap_fail(why, ESP_ERR_INVALID_ARG, "version must look like 0.2.0-1");
     else if (!strcmp(version, current)) *e = segap_fail(why, ESP_ERR_INVALID_ARG, "SegAP %s is installed already", version);
@@ -204,23 +278,10 @@ static cJSON *upgrade(const char *version, uint32_t left_ms, esp_err_t *e, segap
     if (u.trial) *e = segap_fail(why, ESP_ERR_INVALID_STATE, "The running firmware is new and still on trial, try again in a few minutes");
     else if (u.state == SEGAP_UPDATE_LOADING || u.state == SEGAP_UPDATE_READY) *e = segap_fail(why, ESP_ERR_INVALID_STATE, "An update is under way already");
     if (*e != ESP_OK) return NULL;
-    snprintf(base, sizeof base, "https://github.com/" REPO "/releases/download/" TAG "%s", version);
-    snprintf(url, sizeof url, "%s/SHA256SUMS", base);
-    char *sums = ag_get(url, "*/*", SUMS_MAX, left_ms, &status, &n, &w);
-    if (!sums) {
-        if (status == 404) *e = segap_fail(why, ESP_ERR_NOT_FOUND, "There is no release " TAG "%s", version);
-        else if (status) *e = segap_fail(why, ESP_ERR_NOT_FOUND, "The release's server answered HTTP %d", status);
-        else *e = segap_fail(why, ESP_ERR_NOT_FOUND, "Can't reach the release: %.150s", w.text);
+    if (release_image(version, left_ms, url, sum, why) != ESP_OK) {
+        *e = ESP_ERR_NOT_FOUND;
         return NULL;
     }
-    release_file(file, version, segap_board()->id, chip_revision());
-    bool there = release_sum(sums, file, sum);
-    free(sums);
-    if (!there) {
-        *e = segap_fail(why, ESP_ERR_NOT_FOUND, "The release has no %s in its SHA256SUMS", file);
-        return NULL;
-    }
-    snprintf(url, sizeof url, "%s/%s", base, file);
     record(current, version, false);        // before the start: the restart may come at any time
     *e = segap_update_fetch(url, version, sum, why);
     if (*e != ESP_OK) {
@@ -228,22 +289,30 @@ static cJSON *upgrade(const char *version, uint32_t left_ms, esp_err_t *e, segap
         return NULL;
     }
     loading = true;
+    source = SEGAP_FROM_GITHUB;
     segap_log(ESP_LOG_INFO, SEGAP_LOG_AGENT, "The server asked for the upgrade from %s to %s", current, version);
     return fetch("fetching", current, version, "");
 }
 
 #define VERSION_AT 48           // in an image: after its headers and the magic number, 32 bytes
 
+bool release_holds(const uint8_t *image, size_t n, const char *version, segap_why_t *why) {
+    char inside[33] = "";
+    if (n > VERSION_AT + 32) memcpy(inside, image + VERSION_AT, 32);
+    if (!strcmp(inside, version)) return true;
+    segap_fail(why, ESP_ERR_INVALID_ARG, "The image holds version '%.20s', not %s", release_version_ok(inside) ? inside : "unknown", version);
+    return false;
+}
+
 static esp_err_t install(const blob_t *b, int size, const char *sha256, const char *version, int hold_min, segap_why_t *why) {
     const char *current = segap_ident()->version, *held_sha;
-    char inside[33] = "";
     size_t n;
     const uint8_t *image = blob_data(b, &n, &held_sha);
     if (n != (size_t)size || strcmp(held_sha, sha256)) return segap_fail(why, ESP_ERR_INVALID_ARG, "The image is held with another size or SHA-256");
-    if (n > VERSION_AT + 32) memcpy(inside, image + VERSION_AT, 32);
-    if (strcmp(inside, version)) return segap_fail(why, ESP_ERR_INVALID_ARG, "The image holds version '%.20s', not %s", release_version_ok(inside) ? inside : "unknown", version);
+    if (!release_holds(image, n, version, why)) return ESP_ERR_INVALID_ARG;
     record(current, version, false);        // before the start: the restart may come at any time
     loading = true;
+    source = SEGAP_FROM_SERVER;
     segap_log(ESP_LOG_WARN, SEGAP_LOG_AGENT, "The server installs the firmware %s, SHA-256 %.16s..., instead of %s", version, sha256, current);
     esp_err_t e = segap_update_image(image, n, sha256, (uint32_t)hold_min * 60, why);
     if (e != ESP_OK) record("", "", false);

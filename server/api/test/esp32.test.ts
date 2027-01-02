@@ -59,7 +59,7 @@ describe("the device and its configuration", () => {
     const d = (await waitFor(async () => { const x = await device(); return x["telemetry"] && x; }, "its report"))["device"] as DeviceSummary;
     expect(d.board).toMatchObject({ kind: "esp32", carriers: true, multinet: false, routes: true, bands: ["2g"], chip: "ESP32-C6", gps: true, storage: true, remote: true });
     expect(d.location).toMatchObject({ source: "board", from: P4_BOARDS.c });
-    expect(welcome["server"].features).toEqual(["login.ask", "segments", "esp32.v03"]);
+    expect(welcome["server"].features).toEqual(["login.ask", "segments", "esp32.v03", "updates"]);
   });
 
   it("keeps the Wi-Fi and HaLow passwords it has to itself", async () => {

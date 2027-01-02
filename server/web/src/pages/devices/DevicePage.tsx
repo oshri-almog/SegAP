@@ -1,6 +1,6 @@
 import { Badge, Button, Checkbox, Group, Modal, Select, Stack, Tabs, Text, TextInput, Textarea } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconChartLine, IconDeviceSdCard, IconExternalLink, IconListDetails, IconPencil, IconSettings, IconStethoscope, IconTrash } from "@tabler/icons-react";
+import { IconChartLine, IconDeviceSdCard, IconExternalLink, IconListDetails, IconPencil, IconTemperature, IconSettings, IconStethoscope, IconTrash } from "@tabler/icons-react";
 import type { DeviceRemoval, DeviceSummary, JobSummary, LinuxBoardView, LinuxUser } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
@@ -16,13 +16,14 @@ import { DeviceTypeBadge, deviceNoun, isRouter } from "../../components/deviceTy
 import { DeviceConfigTab } from "./DeviceConfigTab";
 import { DeviceDiagnostics } from "./DeviceDiagnostics";
 import { DeviceOverview } from "./DeviceOverview";
+import { DeviceSensors } from "./DeviceSensors";
 import { DeviceStorage } from "./DeviceStorage";
 import { LinuxPasswordsDialog } from "./LinuxPasswords";
 
 // Charts (recharts) load only when the Statistics tab opens.
 const DeviceStats = lazy(() => import("./DeviceStats").then((m) => ({ default: m.DeviceStats })));
 
-const TABS = ["overview", "config", "card", "stats", "diagnostics"] as const;
+const TABS = ["overview", "config", "sensors", "card", "stats", "diagnostics"] as const;
 type Tab = (typeof TABS)[number];
 
 function EditDeviceModal({ device, opened, onClose }: { device: DeviceSummary; opened: boolean; onClose: () => void }) {
@@ -226,6 +227,11 @@ export function DevicePage() {
                   <Tabs.Tab value="config" leftSection={<IconSettings size={16} />}>
                     Configuration
                   </Tabs.Tab>
+                  {dev.board?.things && (
+                    <Tabs.Tab value="sensors" leftSection={<IconTemperature size={16} />}>
+                      Devices & sensors
+                    </Tabs.Tab>
+                  )}
                   {dev.board?.storage && (
                     <Tabs.Tab value="card" leftSection={<IconDeviceSdCard size={16} />}>
                       Card
@@ -243,6 +249,9 @@ export function DevicePage() {
                 </Tabs.Panel>
                 <Tabs.Panel value="config">
                   <DeviceConfigTab device={dev} />
+                </Tabs.Panel>
+                <Tabs.Panel value="sensors">
+                  <DeviceSensors device={dev} telemetry={d.telemetry} />
                 </Tabs.Panel>
                 <Tabs.Panel value="card">
                   <DeviceStorage device={dev} telemetry={d.telemetry} />

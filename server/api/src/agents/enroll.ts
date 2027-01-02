@@ -76,8 +76,9 @@ export async function enrollDevice(ctx: Ctx, body: EnrollRequest, src: EnrollSou
     if (!e || (src.via === "public" && e.kind !== "router")) throw new HttpError(403, "forbidden", BAD_CODE);
     const name = e.name || body.device.name || body.device.model || (platform === "openwrt" ? "SegAP router" : "SegAP phone");
     const d = await one<{ id: string }>(c,
-      `INSERT INTO devices (name, site_id, token_hash, app_version, app_code, model, android, root, platform, os, arch, ts_auto_login, mac)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true, $12) RETURNING id`,
+      `INSERT INTO devices (name, site_id, token_hash, app_version, app_code, model, android, root, platform, os, arch, ts_auto_login, mac,
+         update_default_waits)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true, $12, $9 = 'openwrt') RETURNING id`,
       [name, e.site_id, sha256(token), body.device.appVersion ?? null, body.device.appCode ?? null, body.device.model ?? null,
         body.device.android ?? null, body.device.root ?? null, platform, body.device.os ?? null, body.device.arch ?? null,
         body.device.mac?.toLowerCase() ?? null]);

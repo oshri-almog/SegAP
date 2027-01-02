@@ -86,4 +86,7 @@ void core_cmd_usb(int n, char **w);
 void core_cmd_settings(int n, char **w);
 void core_cmd_pins(int n, char **w);
 void core_cmd_card(int n, char **w);
+void core_cmd_radio(int n, char **w);
+void core_cmd_things(int n, char **w);
+void core_cmd_update(int n, char **w);
 bool core_other_end(const char *text, size_t n);        // writes there when the console has moved (segap_console_io). False: it hasn't

@@ -259,7 +259,9 @@ static void poll(board_t *b, int what) {
         board_status_t st;
         segap_why_t why = { "" };
         b->next_console = (now + 60000) | 1;
+        const bool silent = b->silent_ms != 0;
         if (board_console_status(c->serial, &st, &why) == ESP_OK) tell_ability(b, &st, c->serial);
+        else if (!silent && board_there(c)) b->silent_ms = 0;       // nobody waits for it: no reason to interrupt its network
         c = board_copy(b);
     }
     if (!c->id || !board_there(c) || (c->next[what] && (int32_t)(now - c->next[what]) < 0) || !may_ask(b, c, now)) return;
@@ -376,6 +378,7 @@ static void poll_task(void *arg) {
         }
         probe(b);
         reboot(b);
+        board_console_check(b);
         poll(b, SEGAP_BOARD_STATUS);
         board_change_step(b);
         poll(b, SEGAP_BOARD_CLIENTS);

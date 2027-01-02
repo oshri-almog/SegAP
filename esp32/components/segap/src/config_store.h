@@ -14,7 +14,7 @@ typedef struct {
 
 // Who makes a change: segap_by_t
 typedef enum { CFG_BY_SERVER, CFG_BY_PAGE, CFG_BY_CONSOLE, CFG_BY_BOARD, CFG_BY_ROLLBACK, CFG_BY_PAGE_TRIAL } cfg_by_t;
-enum { CFG_STEP_NET = 1, CFG_STEP_BOARDS = 2, CFG_STEP_TAILNET = 4, CFG_STEP_RESTART = 8, CFG_STEPS = 4 };      // segap_step_t
+enum { CFG_STEP_NET = 1, CFG_STEP_BOARDS = 2, CFG_STEP_TAILNET = 4, CFG_STEP_RESTART = 8, CFG_STEP_RADIO = 16, CFG_STEPS = 5 };      // segap_step_t
 #define CFG_SERVER_TRIAL_MS 120000
 #define CFG_PAGE_TRIAL_MS   300000
 #define CFG_TRIAL_MAX_MS    900000

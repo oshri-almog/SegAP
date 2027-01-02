@@ -13,6 +13,7 @@ import type {
   TopologyEdge,
   TopologyNode,
   UnitDetails,
+  UpdateTelemetry,
 } from "@segap/shared";
 import { CAP_CONSOLE, CAP_COREDUMP, CAP_INSTALL, CAP_TRIAL, FLEET_ID_RE, SECRET_MASK, esp32BoardOf, maskEsp32Secrets, unmaskEsp32Secrets } from "@segap/shared";
 import { type PhoneModel, type Revision, type UnitModel, type World, clone } from "./world";
@@ -85,6 +86,15 @@ function groupNames(p: PhoneModel): Record<string, string> {
   return out;
 }
 
+/** `router.update` of its reports: the short form of what it says about its updates. */
+function updateTelemetry({ esp32 }: PhoneModel): UpdateTelemetry | undefined {
+  const u = esp32?.updates;
+  return u && {
+    board: u.running.board, radio: u.radio && { chip: u.radio.chip, build: u.radio.running, wanted: u.radio.wanted, needed: u.radio.needed, problem: u.radio.problem },
+    auto: u.auto.mode, serverAllowed: u.server.allowed, blocked: u.auto.blocked, newer: u.github.newer, last: u.last,
+  };
+}
+
 /** The board of link [linkId] is the router (an internet source). */
 const givesInternet = (p: PhoneModel, linkId: string) =>
   (Array.isArray(p.config["usbLinks"]) ? (p.config["usbLinks"] as Record<string, unknown>[]) : []).some((l) => l["id"] === linkId && l["mode"] === "RC32_ROUTER");
@@ -120,7 +130,8 @@ export function deviceTelemetry(w: World, p: PhoneModel, now = Date.now()): unkn
             flashFreeKB: p.router.flashFreeKB,
             storage: p.router.storage,
             radios: p.router.radios.map((r) => ({ ...r })),
-            ...(p.esp32 && { segments: clone(p.esp32.segments), ports: clone(p.esp32.ports), gps: { ...p.esp32.gps }, safeMode: p.esp32.safeMode, crash: p.esp32.crash }),
+            ...(p.esp32 && { segments: clone(p.esp32.segments), ports: clone(p.esp32.ports), gps: { ...p.esp32.gps }, safeMode: p.esp32.safeMode, crash: p.esp32.crash,
+              update: updateTelemetry(p), things: clone(p.esp32.things) }),
           },
           uplinks: (p.uplinks ?? []).map((u) => ({ ...u })),
           // never a login link: the server keeps those in memory and serves them on GET /devices/:id/ts (admins)

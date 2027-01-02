@@ -108,6 +108,7 @@ typedef struct {
     uint32_t id, boot_ms, leave_at, stub_at, back_at, link_at;
     int nif;
     bool mute, deaf, no_show, lost; // its console says nothing; its web server doesn't answer; never there as our client; its next answer to a change is lost
+    bool sticks, stuck;             // its next command finds its console stuck: nothing goes in or out until USB starts anew, and the bus shows no fault
     bool console;                   // claimed
     char *say; uint32_t say_at;
     int wrong, wrong_most; uint32_t wrong_at;
@@ -174,7 +175,7 @@ static void show(rc_t *r, bool whole) {
     r->on_usb = true;
     r->nif = -1;
     r->link_at = 0;
-    r->console = false;
+    r->console = r->stuck = false;
     if (whole) r->boot_ms = now_ms;
     board_attached(r->id, &i);
 }
@@ -304,7 +305,16 @@ void usb_dev_console(uint32_t id, bool open) {
     board_console(id, open);
 }
 static uint32_t think = 60;         // ms until a console answers
-static void say(rc_t *r, char *t) { assert(!r->say_at); r->say = t; r->say_at = (now_ms + think) | 1; }
+static void say(rc_t *r, char *t) {
+    if (r->say_at) {                // it runs one command after the other: this one's answer comes behind the one before
+        r->say = realloc(r->say, strlen(r->say) + strlen(t) + 1);
+        strcat(r->say, t);
+        free(t);
+        return;
+    }
+    r->say = t;
+    r->say_at = (now_ms + think) | 1;
+}
 static char *print(cJSON *j) { char *t = cJSON_PrintUnformatted(j); cJSON_Delete(j); return t; }
 static char *line_of(char *json) { char *t = malloc(strlen(json) + 60); sprintf(t, "[12] usb: something\r\n%s\r\n", json); free(json); return t; }
 esp_err_t usb_dev_say(uint32_t id, char *t, size_t n) {
@@ -313,12 +323,14 @@ esp_err_t usb_dev_say(uint32_t id, char *t, size_t n) {
     assert(r->console && t[0] == '\n' && t[n - 1] == '\n');
     t[n - 1] = 0;
     const char *line = t + 1;
-    if (r->mute) { free(t); return ESP_OK; }
+    if (r->sticks) { r->sticks = false; r->stuck = true; }
+    if (r->mute || r->stuck) { free(t); return ESP_OK; }
     if (!strcmp(line, "status")) say(r, line_of(print(status_of(r))));
     else if (!strcmp(line, "config")) say(r, line_of(print(masked(r->runs))));
     else if (!strcmp(line, "config export")) { r->exports++; say(r, line_of(cJSON_PrintUnformatted(r->runs))); }
     else if (!strcmp(line, "reboot")) restart(r, 100);
     else if (!strncmp(line, "ping ", 5)) say(r, strdup("[13] usb: something\r\nOK {\"sent\":4,\"received\":4}\r\n"));
+    else if (!strcmp(line, "gps diag")) say(r, strdup("pin 4: no data\r\npin 5: no data\r\n"));      // 1.11.0: no line with OK
     else if (!strcmp(line, "log")) say(r, strdup("[1] one\r\n[2] two\r\n"));
     else {
         assert(!strncmp(line, "config set ", 11));

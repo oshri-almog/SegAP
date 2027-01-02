@@ -280,6 +280,21 @@ static void e_talk(void) {
     assert(!usb_count.repairs && !model.lost_tokens && model.chan_max[0] <= 16);
 }
 
+static void s_idle(void) {          // log lines wait in the board when the console is claimed again. One that sticks by that shows no fault; a replug frees it
+    if (T(100)) md_plug(&b[0], 0, NULL, 0);
+    if (T(1500)) { usb_dev_console(s_[0].id, true); say(0, "\nstatus\n"); }
+    if (T(1600)) md_queue(&b[0], 2, "{\"sys\":{}}\r\n", 12);
+    if (T(2000)) usb_dev_console(s_[0].id, false);
+    for (uint32_t t = 9000; t <= 29000; t += 10000) {
+        if (T(t)) { assert(model_channels(0) == 3); b[0].sticks = t == 19000; for (int i = 0; i < 3; i++) md_queue(&b[0], 2, "[1] log line\r\n", 14); }
+        if (T(t + 500)) { s_[0].printed = 0; b[0].con_n = 0; usb_dev_console(s_[0].id, true); say(0, "\ngps\n"); }
+        if (T(t + 800)) md_queue(&b[0], 2, "{}\r\n", 4);
+        if (T(t + 1500)) { assert(s_[0].printed == (t == 19000 ? 0 : 46) && b[0].con_n == 5 && !usb_count.repairs && (usb_count.replugs == 0) == (t < 29000)); usb_dev_console(s_[0].id, false); }
+    }
+    if (T(21000)) usb_dev_replug(s_[0].id);
+}
+static void e_idle(void) { assert(well(0) && s_[0].attached == 2 && usb_count.replugs == 1); }
+
 // ---- channels
 
 static void s_sixteen(void) {       // hub 2, three boards 9, adapter 3, one console 2
@@ -578,6 +593,7 @@ int main(int argc, char **argv) {
     scenario("the rig", 21000, s_rig, e_rig);
     scenario("any order", 13000, s_late_hub, e_late_hub);
     scenario("conversations", 60000, s_talk, e_talk);
+    scenario("idle console", 32000, s_idle, e_idle);
     scenario("sixteen", 25000, s_sixteen, e_sixteen);
     scenario("crowd", 40000, s_crowd, e_crowd);
     scenario("hub status", 30000, s_hub_status, e_hub_status);

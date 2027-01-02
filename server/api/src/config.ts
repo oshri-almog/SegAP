@@ -77,6 +77,8 @@ const envSchema = z.object({
   MGMT_DB_WATCHDOG_S: z.preprocess(blank, z.coerce.number().int().min(0).max(24 * 3600).optional()),
   /** Where HaLowRouter's release assets are (`<url>/v<version>/<asset>`), for importing firmware images: tests only. */
   MGMT_FW_RELEASES_URL: z.preprocess(blank, z.string().url().optional()),
+  /** GitHub's list of SegAP's releases (`GET /repos/<owner>/<repo>/releases`), for the firmware of ESP32 devices: tests only. */
+  MGMT_SEGAP_RELEASES_URL: z.preprocess(blank, z.string().url().optional()),
 });
 
 export type AppConfig = {
@@ -111,6 +113,8 @@ export type AppConfig = {
   consoleCodeFile?: string;
   /** MGMT_FW_RELEASES_URL: HaLowRouter's release downloads (missing: GitHub's; tests point it elsewhere). */
   fwReleasesUrl?: string;
+  /** MGMT_SEGAP_RELEASES_URL: the list of SegAP's releases (missing: GitHub's; tests point it elsewhere). */
+  segapReleasesUrl?: string;
 };
 
 /** The settings the tools (tscheck) use. */
@@ -174,5 +178,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sessionHours: e.MGMT_SESSION_HOURS,
     dbWatchdogS: e.MGMT_DB_WATCHDOG_S ?? (install === "deb" ? 60 : 180),
     ...(e.MGMT_FW_RELEASES_URL ? { fwReleasesUrl: noSlash(e.MGMT_FW_RELEASES_URL) } : {}),
+    ...(e.MGMT_SEGAP_RELEASES_URL ? { segapReleasesUrl: noSlash(e.MGMT_SEGAP_RELEASES_URL) } : {}),
   };
 }

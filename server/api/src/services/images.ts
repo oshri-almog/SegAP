@@ -163,7 +163,7 @@ export async function deleteImage(db: Queryable, id: string): Promise<void> {
 /** Where HaLowRouter's release assets are: `<base>/v<version>/<asset>`. */
 export const DEFAULT_RELEASES_URL = "https://github.com/oshri-almog/HaLowRouter/releases/download";
 
-async function fetchLimited(url: string, max: number, timeoutMs: number): Promise<Buffer | null> {
+export async function fetchLimited(url: string, max: number, timeoutMs: number): Promise<Buffer | null> {
   const ac = new AbortController();
   const t = setTimeout(() => ac.abort(), timeoutMs);
   try {

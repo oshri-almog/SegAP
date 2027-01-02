@@ -1,0 +1,54 @@
+menu "ESP-NOW sender"
+
+    config NOW_GATEWAY
+        string "Address of the gateway"
+        default ""
+        help
+            The device's page shows it under Devices & sensors: 0e:5e:a1:00:00:01. Empty: to everybody. Nobody confirms that, so a lost
+            message stays lost. For commands the address is needed.
+
+    choice NOW_FORMAT
+        prompt "Format"
+        default NOW_FORMAT_SEGAP
+        config NOW_FORMAT_SEGAP
+            bool "segap: encrypted, takes commands"
+        config NOW_FORMAT_JSON
+            bool "JSON"
+        config NOW_FORMAT_RAW
+            bool "raw: a C struct, fields temp:f32,battery:u8,relay:bool@5,count:u32@8"
+    endchoice
+
+    config NOW_KEY
+        string "Key: 32 digits 0-9 and a-f"
+        depends on NOW_FORMAT_SEGAP
+        default ""
+        help
+            The same one as on the gateway's page. It is stored in this folder's sdkconfig: don't give that file away.
+
+    config NOW_CHANNEL
+        int "Channel, 0 = look for the gateway"
+        range 0 13
+        default 0
+        help
+            Without the gateway's address 0 means: every message on all channels.
+
+    config NOW_INTERVAL_MS
+        int "Milliseconds between two messages"
+        range 5 3600000
+        default 10000
+        help
+            A gateway takes 20 messages a second from each sender. Less than 50 ms is for finding out what it does with more.
+
+    config NOW_LONG_RANGE
+        bool "Long range (250 kbit/s)"
+        default n
+        help
+            Only for a gateway that has it switched on too.
+
+    config NOW_RELAY_GPIO
+        int "GPIO for the switch \"relay\", -1 = none"
+        depends on NOW_FORMAT_SEGAP
+        range -1 54
+        default -1
+
+endmenu

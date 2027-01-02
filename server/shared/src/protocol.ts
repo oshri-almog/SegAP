@@ -261,6 +261,88 @@ export const gpsStateSchema = z.object({
 });
 export type GpsState = z.infer<typeof gpsStateSchema>;
 
+/** ESP32 devices 0.4, `router.update` in every report: the radio's firmware, and what its look for updates came to. */
+export const updateTelemetrySchema = z.object({
+  /** As release files name it: "osptek-p4c5-rev1". */
+  board: z.string().max(64).nullish(),
+  radio: z.object({
+    chip: z.string().max(16).nullish(),
+    /** Build of its firmware; 0: one from before ours. */
+    build: z.number().int().nonnegative().nullish(),
+    wanted: z.number().int().nonnegative().nullish(),
+    needed: z.boolean().nullish(),
+    problem: z.string().max(200).nullish(),
+  }).nullish(),
+  auto: z.string().max(16).nullish(),
+  /** The switch "Firmware from the management server" is on there. */
+  serverAllowed: z.boolean().nullish(),
+  /** Why nothing installs itself now. */
+  blocked: z.string().max(200).nullish(),
+  /** A version newer than the running one. */
+  newer: z.string().max(40).nullish(),
+  last: z.object({
+    at: epochMs.nullish(), ok: z.boolean().nullish(), automatic: z.boolean().nullish(), what: z.string().max(16).nullish(), source: z.string().max(16).nullish(),
+    from: z.string().max(40).nullish(), to: z.string().max(40).nullish(), message: z.string().max(200).nullish(),
+  }).nullish(),
+});
+export type UpdateTelemetry = z.infer<typeof updateTelemetrySchema>;
+
+/** One value of a sensor: a number, yes or no, or a text. */
+export const thingValueSchema = z.object({
+  name: z.string().max(32), value: z.union([z.number(), z.boolean(), z.string().max(64)]).nullable(), unit: z.string().max(16).nullish(), ageS: z.number().nullish(),
+});
+/** A sensor, button or switch that an ESP32 device hears (0.4: over ESP-NOW). */
+export const thingSchema = z.object({
+  id: z.string().max(32),
+  via: z.string().max(16),
+  name: z.string().max(64).nullish(),
+  listed: z.boolean().default(false),
+  format: z.string().max(16).nullish(),
+  fields: z.string().max(200).nullish(),
+  /** Encrypted: nobody else can have sent it. */
+  secure: z.boolean().nullish(),
+  key: z.boolean().nullish(),
+  /** Its user allowed switching it from here. */
+  send: z.boolean().nullish(),
+  everyMin: z.number().int().nonnegative().nullish(),
+  silent: z.boolean().nullish(),
+  why: z.string().max(200).nullish(),
+  rssi: z.number().nullish(),
+  battery: z.number().nullish(),
+  lastS: z.number().nullish(),
+  heard: z.number().nullish(),
+  lost: z.number().nullish(),
+  /** Left out in reports while nobody looks. */
+  values: z.array(thingValueSchema).max(32).nullish(),
+});
+export type Thing = z.infer<typeof thingSchema>;
+export const thingServiceSchema = z.object({
+  via: z.string().max(16),
+  title: z.string().max(40).nullish(),
+  mode: z.string().max(16).nullish(),
+  /** off, no_radio, waiting, radio_old, paused, starting, running, failed. */
+  state: z.string().max(16),
+  why: z.string().max(200).nullish(),
+  /** How long unknown devices may still appear. */
+  pairingS: z.number().nullish(),
+  mac: z.string().max(32).nullish(),
+  channel: z.number().int().nullish(),
+  formats: z.array(z.string().max(16)).max(16).nullish(),
+  heard: z.number().nullish(),
+  lost: z.number().nullish(),
+  sent: z.number().nullish(),
+  failed: z.number().nullish(),
+  clientKey: z.boolean().nullish(),
+});
+export type ThingService = z.infer<typeof thingServiceSchema>;
+/** `things.list`, and `router.things` in telemetry (at most 64 devices). */
+export const thingsSchema = z.object({
+  services: z.array(thingServiceSchema).max(8).default([]),
+  devices: z.array(thingSchema).max(128).default([]),
+  more: z.boolean().nullish(),
+});
+export type Things = z.infer<typeof thingsSchema>;
+
 export const routerTelemetrySchema = z.object({
   uptimeS: z.number().nonnegative().nullish(),
   memAvailMB: z.number().nonnegative().nullish(),
@@ -285,6 +367,9 @@ export const routerTelemetrySchema = z.object({
   safeMode: z.number().int().nullish(),
   /** The last crash in one line, until it is erased. */
   crash: z.string().max(200).nullish(),
+  /* ESP32 devices 0.4; what can't be read costs nobody the rest of the report: */
+  update: updateTelemetrySchema.nullish().catch(undefined),
+  things: thingsSchema.nullish().catch(undefined),
 });
 export type RouterTelemetry = z.infer<typeof routerTelemetrySchema>;
 
@@ -433,8 +518,11 @@ export interface Welcome {
   server?: { version: string; features: ServerFeature[] };
 }
 
-/** login.ask: answers `rc32.login.wanted`; segments: counts reported segments to their network; esp32.v03: knows the 0.3 configuration. */
-export const SERVER_FEATURES = ["login.ask", "segments", "esp32.v03"] as const;
+/**
+ * login.ask: answers `rc32.login.wanted`; segments: counts reported segments to their network; esp32.v03: knows the 0.3 configuration;
+ * updates: answers `updates.look` and hands out firmware.
+ */
+export const SERVER_FEATURES = ["login.ask", "segments", "esp32.v03", "updates"] as const;
 export type ServerFeature = (typeof SERVER_FEATURES)[number];
 
 /**
@@ -457,6 +545,8 @@ export const ESP32_OPS = [
   "uplink.use", "uplink.fault", "port.look", "radio.survey", "gps.look",
   "storage.list", "storage.read", "storage.delete", "storage.eject", "storage.mount", "storage.format",
   "usb.apply", "rc32.login.none",
+  "updates.offer", "updates.image", "updates.get", "updates.check", "updates.install",
+  "things.list", "things.pair", "things.add", "things.set", "things.send", "things.forget",
 ] as const;
 export type Esp32Op = (typeof ESP32_OPS)[number];
 
@@ -524,6 +614,13 @@ export const CAP_LOGIN_ASK = "rc32.login.ask";
 export const CAP_USB_APPLY = "usb.apply";
 export const CAP_GPS = "gps";
 export const CAP_STORAGE = "storage";
+/* ESP32 devices, from 0.4.0. */
+/** `esp32.update`, the requests `updates.*`, `router.update`. */
+export const CAP_UPDATES = "updates";
+/** A service for sensors and switches that its radio's firmware can do: the requests `things.*`, `router.things`. */
+export const CAP_THINGS = "things";
+/** Its radio can do ESP-NOW: `esp32.espnow`. */
+export const CAP_ESPNOW = "espnow";
 
 /** Each ESP32 request: who may cause it ("server": only the server by itself) and the cap it needs. */
 export const ESP32_OP_INFO: Record<Esp32Op, { role: "operator" | "admin" | "server"; cap: string }> = {
@@ -546,6 +643,18 @@ export const ESP32_OP_INFO: Record<Esp32Op, { role: "operator" | "admin" | "serv
   "storage.format": { role: "admin", cap: CAP_STORAGE },
   "usb.apply": { role: "operator", cap: CAP_USB_APPLY },
   "rc32.login.none": { role: "server", cap: CAP_LOGIN_ASK },
+  "updates.offer": { role: "server", cap: CAP_UPDATES },
+  "updates.image": { role: "server", cap: CAP_UPDATES },
+  "updates.get": { role: "operator", cap: CAP_UPDATES },
+  "updates.check": { role: "operator", cap: CAP_UPDATES },
+  "updates.install": { role: "admin", cap: CAP_UPDATES },
+  "things.list": { role: "operator", cap: CAP_THINGS },
+  "things.pair": { role: "operator", cap: CAP_THINGS },
+  "things.add": { role: "operator", cap: CAP_THINGS },
+  // `send: true` of a device is set at the device only
+  "things.set": { role: "operator", cap: CAP_THINGS },
+  "things.send": { role: "operator", cap: CAP_THINGS },
+  "things.forget": { role: "admin", cap: CAP_THINGS },
 };
 
 /** The capabilities (hello `caps`) a router (segapd) sends besides the phone's ones it supports. */

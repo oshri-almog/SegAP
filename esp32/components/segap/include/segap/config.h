@@ -12,11 +12,12 @@ extern "C" {
 #define SEGAP_CFG_HOTSPOT  (1u << 0)    // what is in force of: name, password, addresses, channel, blocked devices, activeProfile, esp32.hotspotFallback, esp32.security
 #define SEGAP_CFG_UPLINKS  (1u << 1)    // esp32.uplinks, esp32.wifi (also when only a password changed), esp32.country
 #define SEGAP_CFG_USB      (1u << 2)    // usbLinks
-#define SEGAP_CFG_OTHER    (1u << 3)    // anything else: names, other profiles, networks that are off, location, unknown keys, defaults written out
+#define SEGAP_CFG_OTHER    (1u << 3)    // anything else: names, other profiles, networks that are off, location, esp32.update, unknown keys, defaults written out
 #define SEGAP_CFG_PORTS    (1u << 4)    // esp32.eth, usbeth, usbPort
 #define SEGAP_CFG_GPS      (1u << 5)
 #define SEGAP_CFG_STORAGE  (1u << 6)
-#define SEGAP_CFG_TRIAL    (SEGAP_CFG_HOTSPOT | SEGAP_CFG_UPLINKS | SEGAP_CFG_USB | SEGAP_CFG_PORTS | SEGAP_CFG_GPS | SEGAP_CFG_STORAGE)
+#define SEGAP_CFG_THINGS   (1u << 7)    // esp32.espnow
+#define SEGAP_CFG_TRIAL    (SEGAP_CFG_HOTSPOT | SEGAP_CFG_UPLINKS | SEGAP_CFG_USB | SEGAP_CFG_PORTS | SEGAP_CFG_GPS | SEGAP_CFG_STORAGE | SEGAP_CFG_THINGS)
 
 // Who makes the change. Only SEGAP_BY_SERVER is not "local": after every local one the agent sends config.changed.
 typedef enum { SEGAP_BY_SERVER, SEGAP_BY_PAGE, SEGAP_BY_CONSOLE, SEGAP_BY_BOARD, SEGAP_BY_ROLLBACK, SEGAP_BY_PAGE_TRIAL } segap_by_t;
@@ -90,10 +91,11 @@ void segap_cfg_undo(const char *why);   // [any] back now, whoever's trial it is
 // concern it the store opens its step, before the event; the component closes it when it has followed, or can't and has said so in its
 // own status. While a step is open the time of a trial doesn't run and nothing confirms it, at most SEGAP_CFG_TRIAL_MAX_S in all;
 // then it goes back.
-typedef enum { SEGAP_STEP_NET = 1, SEGAP_STEP_BOARDS = 2, SEGAP_STEP_TAILNET = 4, SEGAP_STEP_RESTART = 8 } segap_step_t;
+typedef enum { SEGAP_STEP_NET = 1, SEGAP_STEP_BOARDS = 2, SEGAP_STEP_TAILNET = 4, SEGAP_STEP_RESTART = 8, SEGAP_STEP_RADIO = 16 } segap_step_t;
 void segap_cfg_follower(segap_step_t step);                     // [start]
 void segap_cfg_step_done(segap_step_t step, uint32_t number);   // number: the plan's; an older one is ignored [any]
 uint32_t segap_cfg_steps(void);                                 // those still open [any]
+// RADIO: segap_espnow, once ESP-NOW runs as the plan says, is off, or has said why it doesn't run; within 60 s.
 // RESTART is the store's own: a change of esp32.usbPort.use against the running one opens it, whoever made the change; 3 s after the
 // others are closed the store restarts the device, and the trial survives this one restart. segap_usbport closes it when the port runs
 // its job, or says why not: then the configuration goes back.

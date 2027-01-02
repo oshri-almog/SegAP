@@ -81,12 +81,13 @@ never shows this hash to users (it covers the passwords): the web UI sees an HMA
 ```json
 { "t": "welcome", "deviceId": "…", "name": "Field S10", "time": 1765300000123,
   "telemetry": { "intervalS": 60, "watchIntervalS": 5, "location": true },
-  "server": { "version": "0.1.0", "features": ["login.ask", "segments", "esp32.v03"] } }
+  "server": { "version": "0.1.0", "features": ["login.ask", "segments", "esp32.v03", "updates"] } }
 ```
 
 `server` (absent on older servers): `features` names what an agent may count on. `login.ask`: the server answers
 `rc32.login.wanted` (see [Logins of boards](#logins-of-boards)). `segments`: it counts the subnets of `router.segments` to
-their network (access policy, address plan). `esp32.v03`: it knows the configuration of [ESP32 devices](#esp32-devices-03).
+their network (access policy, address plan). `esp32.v03`: it knows the configuration of [ESP32 devices](#esp32-devices-03). `updates`: it
+answers `updates.look` and hands out firmware ([ESP32 devices, 0.4](#esp32-devices-04-updates-and-sensors)).
 
 `telemetry.location`: whether the server wants the phone's position (the app sends it only if the user
 also allowed it in the app). `telemetry.intervalS` (10-3600, set in the server's Settings): how often to send
@@ -153,6 +154,7 @@ parent (API.md, Nodes).
 | `rc32.config.changed` | `serial`, `linkId` (`null` for a board without a link), `via`, `keys`, `reboot`: SegAP changed a board's settings itself, so its config (and HaLowRouter 1.9's `rev`) moved: re-read it. `via`: `"api"` (Manage RC32 POSTed `/api/config`) or `"console"` (a `config set` over USB: a link's direction or addressing, a new subnet or admin password, Prepare for management, a managed HaLow network). An ESP32 device that gave a board its configuration's settings sends `"api"` with the board's `owns` as `keys`. `keys`: the dotted keys sent (`"halow.ssid"`, `"sys.admin_pass"`), never their values. `reboot`: the board restarts to apply them (`null`: unknown). Never for calls the server relays (`node.http`), nor for `usb.pair` (its answer says what changed). Not buffered while offline. |
 | `node.confirm.delivered` | `armId`, `reason` (`"silent"`), `results`: the agent delivered an arm of pre-signed confirms because it had lost the server (see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm)). Kept while offline and sent after the next `welcome` |
 | `rc32.prepared` | `serial`, `linkId`, `time`, `fw`, `board`, `mgmt`, `keys`, `login` (`{user, pass}` or `null`), `apPass` (or `null`): a board was prepared for management in the app itself (Prepare for management: `sys.auto_update` on, a new admin password and rescue AP password, as `usb.pair` without pairing). Kept while offline (the newest per board, at most 20) and sent after the next `welcome`. The secrets are what the server needs to manage the unit later (Basic auth to pair it over HaLow once it runs 1.9): accept it only from a phone approved for the unit, store them like the other node logins, never log them. |
+| `updates.look`, `updates.wanted` | an ESP32 device asks what firmware the server has for it, and for a file it was offered ([0.4](#esp32-devices-04-updates-and-sensors)). Not buffered |
 | `linux.users.changed` | `linuxUsers`: a Linux board's accounts, after a change, or when it starts or stops taking passwords (see [Passwords on a Linux board](#passwords-on-a-linux-board-cap-linuxpasswd)). Not buffered: `hello` carries the same |
 
 ### server → agent: `req`, agent → server: `res`
@@ -475,6 +477,59 @@ takes it back as "the one I have". The server stores the mask, and sends a typed
 **Busy.** While its setup page tries settings, the device answers `config.put`, `network.enable` and `profile.select` with the
 error `busy`. It sends `config.changed` when they are kept or undone, also with the revision the server has: the server's config
 set then tries again.
+
+### ESP32 devices (0.4): updates and sensors
+
+| Cap | When | Means |
+|---|---|---|
+| `updates` | always from 0.4 on | `esp32.update` in the configuration, the requests `updates.*`, `router.update` |
+| `things` | its radio's firmware can do a service for sensors | the requests `things.*`, `router.things` |
+| `espnow` | its radio's firmware can do ESP-NOW | `esp32.espnow` in the configuration |
+
+A cap that comes or goes makes a new connection. A server sends none of these requests without the cap. Without the feature `updates` in
+`welcome` a device sends no `updates.look`.
+
+**Firmware from the server.** The device asks, the server never pushes:
+
+1. After each `welcome`, and when somebody looks, the event `updates.look`: `{ board: "osptek-p4c5-rev1", project: "segap", version, test, radio: { chip:
+   "esp32c5", build, wanted } | null }`. `board`: as release files name it, with the chip's revision; `test`: it takes test versions by itself; `build`: of its
+   radio's firmware (0: one from before ours), `wanted`: the one it needs.
+2. The server answers with the request `updates.offer`, and sends it again whenever what it would offer changes (files, settings, summer time).
+   It offers only what fits board, revision, project and radio chip.
+3. The device wants one (by itself at its hour, or somebody pressed Install there or here): the event `updates.wanted`: `{ what: "device"|"radio",
+   sha256, automatic }`, with the `sha256` of the offer. When the connection is lost before the file is there, it says it again on the next one, after the
+   offer there; the server then begins anew.
+4. The server hands the file over with `node.blob.put` (cap `node.blob`), then sends `updates.image`, or only `updates.image` with `error`. The device takes it
+   only within 15 minutes of its event, and checks it like any other: board, chip, SHA-256, the trial and the way back.
+
+Firmware that nobody at the device asked for is taken only while its own page allows it ("Firmware from the management server"). The server
+can see that (`router.update.serverAllowed`), never change it.
+
+| op | args | data | Role |
+|---|---|---|---|
+| `updates.offer` | `{ device: { version, sha256, size, test, notes? } \| null, radio: { build, version, sha256, size } \| null, reason?, utcOffsetMin }`. `reason`: why there is nothing for it, in words; `utcOffsetMin`: of the server's time zone, for `esp32.update.hour` | `{}` | server |
+| `updates.image` | `{ what, blobId, size, sha256, version? (device), build? (radio) }` or `{ what, error }`. `forbidden`: it hasn't asked for that, or its page doesn't allow it. Timeout 120 s | `{}`, then it restarts | server |
+| `updates.get` | – | its updates (`updatesStateSchema` in `shared/src/updates.ts`) | operator |
+| `updates.check` | `source`: `github` or `server` | `{}` at once; `updates.get` says the rest | operator |
+| `updates.install` | `source`, `what`, `version?` | `{}` at once. `source: "server"` without the permission: `forbidden` | admin |
+| `things.list` | – | `{ services, devices, more }` (`thingsSchema` in `shared/src/protocol.ts`) | operator |
+| `things.pair` | `via`, `seconds` (0-120, 0 ends it) | `{}` | operator |
+| `things.add` | `id`, `name`, `format?`, `fields?` | `{}` | operator |
+| `things.set` | `id`, `name?`, `format?`, `fields?`, `send?`, `everyMin?`; `send: true` is `forbidden`: only at the device | `{}` | operator |
+| `things.send` | `id`, `name`, `value`; only to devices with `send` | `{}` once it has arrived, up to 5 s | operator |
+| `things.forget` | `id` | `{}` | admin |
+
+No request carries a key of a sensor.
+
+**Telemetry.** `router.update` in every report, `router.things` only in fresh ones: at most 64 devices, and without their `values` while nobody looks.
+
+```json
+"router": { "update": { "board": "osptek-p4c5-rev1", "radio": { "chip": "esp32c5", "build": 1, "wanted": 1, "needed": false, "problem": null }, "auto": "off",
+                        "serverAllowed": false, "blocked": null, "newer": null, "last": null },
+            "things": { "services": [ { "via": "espnow", "title": "ESP-NOW", "mode": "gateway", "state": "running", "channel": 6, "pairingS": 0 } ],
+                        "devices": [ { "id": "n:0e5ea1000051", "via": "espnow", "name": "Garden", "listed": true, "format": "segap", "secure": true, "rssi": -61,
+                                       "lastS": 12, "values": [ { "name": "temp", "value": 21.5, "unit": "°C", "ageS": 12 } ] } ] } }
+```
 
 ### Pre-signed confirms (cap `node.confirm`)
 
