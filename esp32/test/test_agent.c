@@ -42,7 +42,7 @@ static void one_board(void);
 
 // ---------------------------------------------------------------- the other components, faked
 
-static segap_ident_t ident = { .product = "p4", .version = "0.1.0-1", .mac_text = "0e:5e:a1:00:00:01", .suffix = "0001",
+static segap_ident_t ident = { .release_repo = "oshri-almog/SegAP", .release_tag = "esp32-v", .release_asset = "segap", .product = "p4", .version = "0.1.0-1", .mac_text = "0e:5e:a1:00:00:01", .suffix = "0001",
     .hostname = "p4-0001", .os = "SegAP-ESP32 / ESP-IDF v5.5.5" };
 static int64_t clock_ms = NOW;
 static cJSON *cfg;
@@ -1702,7 +1702,7 @@ static void test_release_rules(void) {
     for (size_t i = 0; i < 3; i++) assert(release_version_ok(good[i]));
     for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) assert(!release_version_ok(bad[i]));
     assert(release_compare("0.6.0-1", "0.5.0-12") > 0 && release_compare("0.5.0-12", "0.5.0-2") > 0 && release_compare("0.10.0-1", "0.9.9-9") > 0 && !release_compare("1.2.3-4", "1.2.3-4") && release_compare("0.1.0-1", "0.1.1-1") < 0);
-    char f[64], hex[65];
+    char f[RELEASE_FILE], hex[65];
     release_file(f, "0.2.0-1", "firebeetle2-p4", 103);
     assert(!strcmp(f, "segap_0.2.0-1_firebeetle2-p4-rev1.bin"));
     release_file(f, "0.2.0-1", "firebeetle2-p4", 301);
@@ -1712,13 +1712,21 @@ static void test_release_rules(void) {
     cJSON *list = cJSON_CreateArray();
     static const char page[] = "[{\"tag_name\":\"openwrt-v0.9.9-1\"},{\"tag_name\":\"esp32-v0.2.0-1\",\"name\":\"SegAP 0.2.0\",\"draft\":false,\"prerelease\":true,\"published_at\":\"2027-01-01T00:00:00Z\",\"html_url\":\"https://x\"},"
         "{\"tag_name\":\"esp32-v0.10.0-1\"},{\"tag_name\":\"esp32-v0.3.0-1\",\"draft\":true},{\"tag_name\":\"esp32-vnext\"},{\"tag_name\":\"esp32-v0.2.0-1\"},{\"tag_name\":7},5,null,{\"tag_name\":\"esp32-v0.1.0-2\"}]";
-    assert(release_read(page, strlen(page), list) == 10 && cJSON_GetArraySize(list) == 3);
+    assert(release_read("esp32-v", page, strlen(page), list) == 10 && cJSON_GetArraySize(list) == 3);
     char *t = cJSON_PrintUnformatted(list);
     assert(has(t, "[{\"version\":\"0.10.0-1\",\"name\":null,\"prerelease\":false,") && has(t, "{\"version\":\"0.2.0-1\",\"name\":\"SegAP 0.2.0\",\"prerelease\":true,\"published\":\"2027-01-01T00:00:00Z\",\"url\":\"https://x\"},{\"version\":\"0.1.0-2\""));
     free(t);
     cJSON_Delete(list);
     list = cJSON_CreateArray();
-    assert(release_read("{}", 2, list) == -1 && release_read("[", 1, list) == -1 && release_read("[]", 2, list) == 0 && release_read("", 0, list) == -1);
+    assert(release_read("v", "{}", 2, list) == -1 && release_read("v", "[", 1, list) == -1 && release_read("v", "[]", 2, list) == 0 && release_read("v", "", 0, list) == -1);
+    // another project's repository: releases of another firmware are passed over, one without an image for this board is marked
+    static const char mixed[] = "[{\"tag_name\":\"v3.0.0\"},{\"tag_name\":\"v2.1.0-1\",\"assets\":[{\"name\":\"segap_2.1.0-1_osptek-p4c5-rev1.bin\"},{\"name\":5},7]},"
+        "{\"tag_name\":\"v2.0.0-1\",\"assets\":[{\"name\":\"SHA256SUMS\"},{\"name\":\"segap_2.0.0-1_firebeetle2-p4-rev1.bin\"}]},{\"tag_name\":\"v1.9.0-1\",\"assets\":[]},{\"tag_name\":\"v1.0.0\"},{\"tag_name\":\"v\"},{\"tag_name\":\"\"}]";
+    assert(release_read("v", mixed, strlen(mixed), list) == 7 && cJSON_GetArraySize(list) == 3);
+    t = cJSON_PrintUnformatted(list);
+    assert(has(t, "[{\"version\":\"2.1.0-1\",\"name\":null,\"prerelease\":false,\"published\":null,\"url\":null,\"image\":false},{\"version\":\"2.0.0-1\",\"name\":null,\"prerelease\":false,\"published\":null,\"url\":null},"
+        "{\"version\":\"1.9.0-1\",\"name\":null,\"prerelease\":false,\"published\":null,\"url\":null,\"image\":false}]"));
+    free(t);
     cJSON_Delete(list);
 }
 
@@ -1874,11 +1882,42 @@ static void test_releases(void) {
     expect("segapd.upgrade.status", "{}", "\"data\":{\"running\":false,\"current\":\"0.3.0-1\",\"edition\":\"esp32\"}");
     strcpy(ident.version, "0.1.0-1");
     segap_secret_set("agent.upgrade", NULL);
-    // a project's own firmware
+    // a project's own firmware with releases of its own, beside those of another firmware with tags that only look alike
+    const segap_ident_t segap = ident;
     ag_pc_project = "my-sensor";
+    strcpy(ident.release_repo, "ada/my_sensor.p4");
+    strcpy(ident.release_tag, "v");
+    strcpy(ident.release_asset, "sensor");
+    char *alike = malloc(4000), *p = alike + sprintf(alike, "HTTP/1.1 200 OK\r\n\r\n[");
+    for (int i = 0; i < 30; i++) p += sprintf(p, "%s{\"tag_name\":\"v9.%d.0\"}", i ? "," : "", i);
+    strcpy(p, "]");
+    memset(pages, 0, sizeof pages);
+    pages[0].url = "api.github.com/repos/ada/my_sensor.p4/releases?per_page=30&page=1";
+    pages[0].answer = alike;
+    pages[1].url = "api.github.com/repos/ada/my_sensor.p4/releases?per_page=30&page=2";
+    pages[1].answer = "HTTP/1.1 200 OK\r\n\r\n[{\"tag_name\":\"v0.2.0-1\"},{\"tag_name\":\"v1.0.0\"},{\"tag_name\":\"esp32-v0.9.0-1\"}]";
+    asked_urls = 0;
+    expect("segapd.releases", "{}", "\"newer\":\"0.2.0-1\",\"releases\":[{\"version\":\"0.2.0-1\",\"name\":null,\"prerelease\":false,\"published\":null,\"url\":null}]");
+    assert(asked_urls == 2);
+    pages[1].answer = "HTTP/1.1 200 OK\r\n\r\n[{\"tag_name\":\"v1.0.0\"}]";       // nothing but such ones: no error
+    asked_urls = 0;
+    expect("segapd.releases", "{}", "\"data\":{\"current\":\"0.1.0-1\",\"edition\":\"esp32\",\"releases\":[]}");
+    free(alike);
+    asked_urls = 0;
+    expect("segapd.upgrade", "{\"version\":\"0.3.0-1\"}", "There is no release v0.3.0-1");
+    pages[0].url = "github.com/ada/my_sensor.p4/releases/download/v0.2.0-1/SHA256SUMS";
+    pages[0].answer = "HTTP/1.1 200 OK\r\n\r\n" SUM_B "  segap_0.2.0-1_firebeetle2-p4-rev1.bin\n" SUM_A "  sensor_0.2.0-1_firebeetle2-p4-rev1.bin\n";
+    asked_urls = upd_fetches = 0;
+    expect("segapd.upgrade", "{\"version\":\"0.2.0-1\"}", "\"name\":\"sensor_0.2.0-1_firebeetle2-p4-rev1.bin\"");
+    assert(upd_fetches == 1 && !strcmp(upd_url, "https://github.com/ada/my_sensor.p4/releases/download/v0.2.0-1/sensor_0.2.0-1_firebeetle2-p4-rev1.bin") && !strcmp(upd_sum, SUM_A));
+    upd = (segap_update_status_t){ 0 };
+    segap_secret_set("agent.upgrade", NULL);
+    // one that names none
+    ident.release_repo[0] = ident.release_tag[0] = ident.release_asset[0] = 0;
     expect("segapd.releases", "{}", "a firmware of its own");
     expect("segapd.upgrade", "{\"version\":\"0.2.0-1\"}", "\"code\":\"unavailable\"");
     assert(!release_possible());
+    ident = segap;
     ag_pc_project = "segap";
 }
 #endif

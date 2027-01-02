@@ -186,8 +186,10 @@ static segap_updates_pick_t picked;
 static int checked = -1;
 esp_err_t segap_updates_install(const segap_updates_pick_t *p, segap_why_t *w) { picked = *p; return p->from == SEGAP_FROM_SERVER ? segap_fail(w, ESP_ERR_NOT_ALLOWED, "no") : ESP_OK; }
 esp_err_t segap_updates_check(segap_from_t f, segap_why_t *w) { checked = f; return ESP_OK; }
+static bool no_releases;
 cJSON *segap_updates_json(bool all) {
     if (what == EMPTY) return NULL;
+    if (all && no_releases) return cJSON_Parse("{\"github\":{\"possible\":false,\"checkedAt\":null,\"newer\":null,\"error\":null},\"server\":{\"possible\":false,\"checkedAt\":null}}");
     return cJSON_Parse(!all ? "{\"auto\":\"off\",\"newer\":null}" : what == FULL ? "{}" :
         "{\"running\":{\"version\":\"0.4.0-1\",\"trial\":true},\"now\":{\"state\":\"LOADING\",\"version\":\"0.4.1-1\",\"message\":\"\",\"done\":1024,\"size\":2048},\"github\":{\"checkedAt\":1,\"newer\":\"0.4.1-1\",\"error\":null},"
         "\"server\":{\"checkedAt\":null,\"device\":null,\"error\":\"This management server can't hand out firmware\"},\"auto\":{\"mode\":\"github\",\"hour\":4,\"zone\":\"utc\",\"test\":false,\"blocked\":null},"
@@ -333,6 +335,9 @@ static void test_commands(void) {
     SAYS(core_cmd_update, "update", "last: device from 0.3.0-1 to 0.4.0-1: ok");
     SAYS(core_cmd_update, "update check", "Looking"); assert(checked == SEGAP_FROM_GITHUB); SAYS(core_cmd_update, "update check server", "Looking"); assert(checked == SEGAP_FROM_SERVER);
     SAYS(core_cmd_update, "update install", "being loaded"); assert(picked.what == SEGAP_FW_DEVICE && picked.from == SEGAP_FROM_GITHUB); SAYS(core_cmd_update, "update install server", "no"); assert(picked.from == SEGAP_FROM_SERVER);
+    no_releases = true;
+    SAYS(core_cmd_update, "update", "GitHub: this firmware has no releases there\n"); SAYS(core_cmd_update, "update", "management server: not asked yet\n");
+    no_releases = false;
     const char *const bad2[] = { "update x", "update check x", "update install github now" };
     checked = -1;
     for (size_t i = 0; i < sizeof bad2 / sizeof *bad2; i++) { say(core_cmd_update, bad2[i]); assert(used && checked == -1); }

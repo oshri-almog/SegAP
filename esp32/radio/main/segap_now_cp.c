@@ -175,6 +175,22 @@ static void answer(uint8_t what, esp_err_t error) {
     lane_cp_send(LANE_CH_ESPNOW, LANE_NOW_SEND | LANE_ANSWER, &a, sizeof a);
 }
 
+static esp_err_t set_far(const uint8_t *mac, bool far) {
+    esp_now_rate_config_t r = { .phymode = WIFI_PHY_MODE_11B, .rate = WIFI_PHY_RATE_1M_L };
+    if (far) r = (esp_now_rate_config_t){ .phymode = WIFI_PHY_MODE_LR, .rate = WIFI_PHY_RATE_LORA_250K };
+    esp_err_t e = esp_now_set_peer_rate_config(mac, &r);
+    bool *is = now_peer_far(&peers, mac);
+    if (e == ESP_OK && is) *is = far;
+    return e;
+}
+
+// With long range on there are devices of both kinds, and neither hears what is sent in the other's way. Who didn't confirm gets the next try,
+// which the ESP32-P4 makes anyway, in the other one; what worked stays. To everybody, where nobody confirms: long range.
+static void other_range(const uint8_t *mac) {
+    const bool *far = now_peer_far(&peers, mac);
+    if (on && far && (want.flags & LANE_NOW_LONG_RANGE) && !(mac[0] & 1)) set_far(mac, !*far);
+}
+
 static esp_err_t make_peer(const uint8_t *mac) {
     if (now_peer_known(&peers, mac)) return ESP_OK;
     uint8_t old[6];
@@ -182,10 +198,7 @@ static esp_err_t make_peer(const uint8_t *mac) {
     esp_now_peer_info_t p = { .ifidx = WIFI_IF_STA };       // channel 0: the one the radio is on
     memcpy(p.peer_addr, mac, 6);
     esp_err_t e = esp_now_add_peer(&p);
-    if (e == ESP_OK && (want.flags & LANE_NOW_LONG_RANGE)) {
-        esp_now_rate_config_t r = { .phymode = WIFI_PHY_MODE_LR, .rate = WIFI_PHY_RATE_LORA_250K };
-        e = esp_now_set_peer_rate_config(mac, &r);
-    }
+    if (e == ESP_OK && (want.flags & LANE_NOW_LONG_RANGE) && (mac[0] & 1)) e = set_far(mac, true);
     if (e != ESP_OK) {
         esp_now_del_peer(mac);
         now_peer_drop(&peers, mac);
@@ -200,6 +213,7 @@ static void send(void) {
         if (r == WAITING && !late) return;
         flying = false;
         result = NOTHING;
+        if (r == NOT_HEARD) other_range(job.to.mac);
         answer(r == HEARD ? LANE_SENT_OK : LANE_SENT_NOT_HEARD, late ? ESP_ERR_TIMEOUT : ESP_OK);
     }
     while (!flying && xQueueReceive(jobs, &job, 0) == pdTRUE) {

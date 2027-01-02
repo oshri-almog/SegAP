@@ -25,7 +25,7 @@ var radioKey = s => [s.things?.espnow?.mode, s.radio?.fw?.needed, s.radio?.fw?.p
 var radioNote = s => {
   const r = s.radio?.fw, msg = el("p", { className: "msg", role: "status" });
   if (!r?.needed && !r?.problem) return null;
-  return note(r.problem || (s.things?.espnow?.mode || "off") !== "off" ? "warn" : "", r.problem ? "The radio didn't take its new firmware: " + r.problem : "The radio needs new firmware for ESP-NOW; Wi-Fi works without it too. " + (r.possible ? "SegAP loads it from where its updates come from and restarts, about a minute." : "This device can't write it."),
+  return note(r.problem || !r.running && (s.things?.espnow?.mode || "off") !== "off" ? "warn" : "", r.problem ? "The radio didn't take its new firmware: " + r.problem : (r.running ? "There is newer firmware for the radio; everything works until then. " : "The radio needs new firmware for ESP-NOW; Wi-Fi works without it too. ") + (r.possible ? "SegAP loads it from where its updates come from and restarts, about a minute." : "This device can't write it."),
     !r.problem && r.possible && row(button("Load", async () => {
       const u = await api("GET", "updates");
       await install({ source: u.auto.mode === "server" && u.server.radio ? "server" : "github", what: "radio" }, msg);
@@ -77,6 +77,7 @@ var updatesCard = c => {
     await api("POST", "updates/check", { source });
     for (let i = 0; i < 40; i++) { await pause(1000); await load(); if (word(u.now.state) !== "checking") break; }
   }, { msg, ariaLabel: "Look at " + FROM[source] + " now" });
+  const atGithub = row(look("github"));
   const radioItem = (r, source) => r && item(r.build > u.radio?.running ? "good" : "", "Radio: build " + r.build, list(r.version, r.size && size(r.size)), get({ source, what: "radio" }, "Install"));
   function draw() {
     if (!u) return;
@@ -84,7 +85,8 @@ var updatesCard = c => {
     redraw(top, [running, radio, now, last, a.blocked, u.github.checkedAt, u.server.checkedAt], () => [pairs([["Runs now", "SegAP " + running.version + (running.trial ? ", on trial" : "")], ["For", running.board], ["Radio", radio && list(live.radio?.chip || radio.chip, radio.version, radio.running ? "build " + radio.running : "not SegAP's own firmware")],
       ["Last look", date(Math.max(u.github.checkedAt || 0, u.server.checkedAt || 0))], ["Last update", last && list(date(last.at), (last.ok ? "done: " : "failed: ") + called(last.what) + " " + last.from + " to " + last.to, "from " + (FROM[last.source] || last.source), last.automatic && "by itself", last.message)]]),
       s !== "none" && s !== "failed" && note("", doing(now), now.size > 0 && el("progress", { max: now.size, value: now.done })), s === "failed" && note("bad", now.message || "The update failed."), a.mode !== "off" && a.blocked && note("warn", "Automatic updates wait: " + a.blocked)]);
-    redraw(github, [u.github, running.version], () => [...from(u.github, "Not looked yet."), !u.github.possible && hint("This is a project's own firmware: GitHub has only the file for its radio."), el("ul", {}, (u.github.versions || []).map(v => item(v.newer ? "good" : "", v.version + (v.version === running.version ? ", runs now" : ""), list(v.name !== v.version && v.name, v.published && new Date(v.published).toLocaleDateString(), v.test && "test version", v.givenUp && "didn't work here: it came back"),
+    atGithub.hidden = !u.github.possible;
+    redraw(github, [u.github, running.version], () => [...from(u.github, u.github.possible ? "Not looked yet." : "This firmware has no releases of its own: GitHub has only the file for its radio."), el("ul", {}, (u.github.versions || []).map(v => item(v.newer ? "good" : "", v.version + (v.version === running.version ? ", runs now" : ""), list(v.name !== v.version && v.name, v.published && new Date(v.published).toLocaleDateString(), v.test && "test version", v.givenUp && "didn't work here: it came back"),
       /^https:\/\//.test(v.url) && el("a", { className: "button", href: v.url, target: "_blank", rel: "noreferrer", textContent: "Notes" }), v.version !== running.version && get({ source: "github", what: "device", version: v.version }, "Install", !v.newer && "Install the older version " + v.version + "?"))))]);
     redraw(server, [u.server, radio?.running], () => { const x = u.server, d = x.device; return [...from(x, "Not looked yet."), !x.possible && !x.error && hint("Not connected to a management server that hands out firmware."), x.possible && el("ul", {}, d && item(d.newer ? "good" : "", d.version, list(d.test && "test version", size(d.size), d.notes), get({ source: "server", what: "device", version: d.version }, "Install", !d.newer && "Install " + d.version + "? It isn't newer than what runs.")), radioItem(x.radio, "server"), !d && !x.radio && empty("It offers nothing for this device."))]; });
     say(zone, "The hour counts " + ({ server: "in the management server's time zone", position: "in the time zone of SegAP's position, in whole hours" }[a.zone] || "in UTC, because SegAP doesn't know its time zone") + (a.utcOffsetMin ? " (UTC" + (a.utcOffsetMin > 0 ? "+" : "") + a.utcOffsetMin / 60 + ")" : "") + "." + (a.nextAt ? " Next look: " + date(a.nextAt) + "." : ""), "hint");
@@ -93,9 +95,9 @@ var updatesCard = c => {
   const load = async () => { u = await api("GET", "updates"); draw(); };
   const allow = async yes => { await api("POST", "updates/server", { on: yes }); await load(); };
   add(auto, f.pick("esp32.update.auto", "Install updates by itself", [["off", "No, only by hand"], ["github", "From GitHub"], ["server", "From the management server"]], { def: "off", hint: "From the server: this also switches on \"Firmware from the management server\" above. Whoever controls that server can then run any firmware on this device; images aren't signed." }),
-    f.num("esp32.update.hour", "Hour of the day", { def: 4, min: 0, max: 23 }), zone, f.check("esp32.update.test", "Also test versions", { hint: "At present every ESP32 release is a test version: without this nothing comes by itself from GitHub." }),
+    f.num("esp32.update.hour", "Hour of the day", { def: 4, min: 0, max: 23 }), zone, f.check("esp32.update.test", "Also test versions", { hint: "At present every release of SegAP for the ESP32 is a test version: without this none of them comes by itself from GitHub." }),
     hint("Once a day, up to 30 minutes later than the hour. Only a newer version for this board, and the radio's firmware when SegAP needs it. Never one that was tried and came back."));
-  const node = card("Updates", top, msg, hint("A new version is on trial: if it doesn't get online, or doesn't reach the management server of an enrolled device, the old one comes back by itself."), fromFile(), fold("From GitHub", github, row(look("github"))),
+  const node = card("Updates", top, msg, hint("A new version is on trial: if it doesn't get online, or doesn't reach the management server of an enrolled device, the old one comes back by itself."), fromFile(), fold("From GitHub", github, atGithub),
     fold("From the management server", server, row(look("server")), form([el("label", { className: "check" }, on, "Firmware from the management server"), hint("On: the server may also start an update with its own firmware. Whoever controls it can then run anything on this device. Installing here by hand works without it.")], "Save", async () => {
       await allow(on.checked);
       return on.checked ? "On." : u.server.allowed ? "Off, but \"Remote access for tests\" is on and allows it too." : "Off.";

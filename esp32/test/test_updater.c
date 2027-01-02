@@ -19,6 +19,7 @@
 
 static int64_t mono = 5000, wall_off;   // wall_off: wall clock minus mono, 0 = not set
 static segap_ident_t ident = { .version = "0.4.0-1" };
+static const char *release_page;        // what GitHub's list holds besides, as JSON
 static segap_board_t board = { .id = "osptek-p4c5", .radio = true };
 static segap_radio_fw_t radio;
 static segap_update_status_t upd;
@@ -126,18 +127,21 @@ esp_err_t segap_update_back(segap_why_t *why) { (void)why; return ESP_OK; }
 
 // ---------------------------------------------------------------- the releases on GitHub
 
-static struct { const char *version, *sums; bool test; } rel[8];
+static struct { const char *version, *sums; bool test; } rel[8], own[8];      // SegAP's; those of a project's own repository
 static bool github_down;
-static int github_code;
+static int github_code, own_asks;
+#define OWN_API "https://api.github.com/repos/ada/my_sensor.p4/releases?"
+#define OWN_FILES "https://github.com/ada/my_sensor.p4/releases/download/"
 #define RELEASE(at, v, sums_, test_) rel[at] = (typeof(rel[0])){ v, sums_, test_ }
 #define DEVICE_LINE(v, sum) sum "  segap_" v "_osptek-p4c5-rev1.bin\n"
 
-static char *list_of_releases(void) {
-    cJSON *a = cJSON_CreateArray();
+static char *list_of_releases(const typeof(rel[0]) *rel, const char *begins, const char *more) {
+    cJSON *a = more ? cJSON_Parse(more) : cJSON_CreateArray();
+    assert(a);
     for (int i = 0; i < 8; i++) if (rel[i].version) {
         char tag[40];
         cJSON *o = cJSON_CreateObject();
-        snprintf(tag, sizeof tag, "esp32-v%s", rel[i].version);
+        snprintf(tag, sizeof tag, "%s%s", begins, rel[i].version);
         cJSON_AddStringToObject(o, "tag_name", tag);
         cJSON_AddStringToObject(o, "name", "SegAP");
         cJSON_AddBoolToObject(o, "prerelease", rel[i].test);
@@ -159,8 +163,15 @@ char *ag_get(const char *url, const char *accept, size_t max, uint32_t ms, int *
     if (github_down) { segap_fail(why, ESP_ERR_TIMEOUT, "github.com: no answer"); return NULL; }
     *status = github_code ? github_code : 404;
     if (github_code) return NULL;
-    if (strstr(url, "api.github.com")) t = list_of_releases();
-    else for (int i = 0; i < 8; i++) if (rel[i].version) {
+    if (!strncmp(url, OWN_API, sizeof OWN_API - 1)) { own_asks++; t = list_of_releases(own, "v", release_page); }
+    else if (!strncmp(url, "https://api.github.com/repos/oshri-almog/SegAP/releases?", 56)) t = list_of_releases(rel, "esp32-v", NULL);
+    else if (!strncmp(url, OWN_FILES, sizeof OWN_FILES - 1)) {
+        own_asks++;
+        for (int i = 0; i < 8; i++) if (own[i].version) {
+            snprintf(want_url, sizeof want_url, OWN_FILES "v%s/SHA256SUMS", own[i].version);
+            if (!strcmp(url, want_url)) t = strdup(own[i].sums);
+        }
+    } else for (int i = 0; i < 8; i++) if (rel[i].version) {
         snprintf(want_url, sizeof want_url, "https://github.com/oshri-almog/SegAP/releases/download/esp32-v%s/SHA256SUMS", rel[i].version);
         if (!strcmp(url, want_url)) t = strdup(rel[i].sums);
     }
@@ -207,10 +218,18 @@ static void boot(const char *version, bool trial, const char *rolled_back) {
     release_begin();
     assert(segap_updates_start() == ESP_OK);
 }
+static void names(const char *repo, const char *tag, const char *asset) {
+    strcpy(ident.release_repo, repo);
+    strcpy(ident.release_tag, tag);
+    strcpy(ident.release_asset, asset);
+}
 // A new device at noon, and three releases, all of them test versions
 static void fresh(void) {
     memset(secrets, 0, sizeof secrets);
     memset(rel, 0, sizeof rel);
+    memset(own, 0, sizeof own);
+    release_page = NULL;
+    names("oshri-almog/SegAP", "esp32-v", "segap");
     RELEASE(0, "0.4.1-1", DEVICE_LINE("0.4.1-1", SUM_A) SUM_C "  segap-radio_1_esp32c5.bin\n" SUM_B "  segap-radio_1_esp32c6.bin\n", true);
     RELEASE(1, "0.4.0-1", DEVICE_LINE("0.4.0-1", SUM_B) SUM_B "  segap-radio_1_esp32c5.bin\n", true);
     RELEASE(2, "0.3.0-1", DEVICE_LINE("0.3.0-1", SUM_C), true);
@@ -224,7 +243,7 @@ static void fresh(void) {
     trial_left = steps_open = 0;
     github_code = 0;
     fetch_error = 0;
-    fetches = images = asks = 0;
+    fetches = images = asks = own_asks = 0;
     ag_pc_project = "segap";
     set_clock(NOON);
     boot("0.4.0-1", false, "");
@@ -338,7 +357,8 @@ static void test_sums(void) {
     // damaged: a sum that is too short, too long, or has another letter in it is none
     static const char *const bad[] = { "aaaa  segap_0.4.1-1_osptek-p4c5-rev1.bin\n", "a" SUM_A "  segap_0.4.1-1_osptek-p4c5-rev1.bin\n", "", "\n\n\n", SUM_A, SUM_A " ", "  ",
         "<html>404</html>", "gaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  segap_0.4.1-1_osptek-p4c5-rev1.bin\n" };
-    char file[64], f[48], hex[65], t[sizeof sums], u[sizeof sums];
+    char file[RELEASE_FILE], f[48], hex[65], t[sizeof sums], u[sizeof sums];
+    names("oshri-almog/SegAP", "esp32-v", "segap");
     release_board(file);
     assert(!strcmp(file, "osptek-p4c5-rev1"));
     release_file(file, "0.4.1-1", "osptek-p4c5", 103);
@@ -447,13 +467,136 @@ static void test_github_by_hand(void) {
     // a firmware of its own: only the radio's file
     fresh();
     ag_pc_project = "my-sensor";
+    names("", "", "");
     strcpy(ident.version, "7.0.0-1");
     HAS(all(), "\"github\":{\"possible\":false");
+    assert(segap_updates_check(SEGAP_FROM_GITHUB, &why) == ESP_ERR_NOT_SUPPORTED && !strcmp(why.text, RELEASE_NONE));
     assert(install(SEGAP_FROM_GITHUB, SEGAP_FW_DEVICE, "0.4.1-1", false) == ESP_ERR_NOT_SUPPORTED);
     radio_needed(0, 1);
     assert(install(SEGAP_FROM_GITHUB, SEGAP_FW_RADIO, "", false) == ESP_OK);
     turns(1);
     assert(fetches == 1 && strstr(got_url, "esp32-v0.4.1-1/segap-radio_1_esp32c5.bin"));
+    HAS(all(), "\"checkedAt\":null,\"error\":null,\"newer\":null,\"versions\":[]}");       // SegAP's releases aren't shown as its own
+    // by itself: nothing is asked while the radio needs nothing
+    upd = (segap_update_status_t){ 0 };
+    fresh();
+    ag_pc_project = "my-sensor";
+    names("", "", "");
+    configure(SEGAP_UPDATE_FROM_GITHUB, true);
+    auto_day();
+    assert(!asks && !fetches);
+    radio_needed(0, 1);
+    auto_day();
+    assert(fetches == 1 && got_build == 1 && strstr(got_url, "/oshri-almog/SegAP/releases/download/esp32-v0.4.1-1/segap-radio_1_esp32c5.bin"));
+}
+
+// A project's own firmware with releases in its own repository.
+#define OWN_LINE(v, sum) sum "  sensor_" v "_osptek-p4c5-rev1.bin\n"
+static void fresh_own(void) {
+    fresh();
+    ag_pc_project = "my-sensor";
+    names("ada/my_sensor.p4", "v", "sensor");
+    own[0] = (typeof(own[0])){ "2.0.0-1", OWN_LINE("2.0.0-1", SUM_A), false };
+    boot("2.0.0-1", false, "");
+}
+static void test_own_releases(void) {
+    // the newest of its own, never SegAP's
+    fresh_own();
+    own[1] = (typeof(own[0])){ "2.0.1-1", DEVICE_LINE("2.0.1-1", SUM_C) OWN_LINE("2.0.1-1", SUM_B), false };
+    RELEASE(3, "9.0.0-1", DEVICE_LINE("9.0.0-1", SUM_C), false);
+    HAS(all(), "\"github\":{\"possible\":true");
+    configure(SEGAP_UPDATE_FROM_GITHUB, false);
+    auto_day();
+    assert(asks == 2 && own_asks == 2 && fetches == 1 && !strcmp(got_sum, SUM_B) && !strcmp(got_url, OWN_FILES "v2.0.1-1/sensor_2.0.1-1_osptek-p4c5-rev1.bin"));
+    HAS(brief(), "\"newer\":\"2.0.1-1\",\"from\":\"github\"");
+    upd = (segap_update_status_t){ .state = SEGAP_UPDATE_FAILED };
+    turns(1);
+    assert(install(SEGAP_FROM_GITHUB, SEGAP_FW_DEVICE, "9.0.0-1", false) == ESP_OK);
+    turns(1);
+    HAS(all(), "\"message\":\"There is no release v9.0.0-1\"");
+    // the longest names fit
+    char url[RELEASE_URL], sum[65], file[RELEASE_FILE];
+    names("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbb", "ttttttttttttttt", "sssssssssssssssssssssss");
+    release_file(file, "999.999.999-999", "waveshare-p4-wifi6-xxxxx", 301);
+    assert(strlen(file) == 23 + 1 + 15 + 1 + 24 + 9);
+    assert(release_image("999.999.999-999", 1000, url, sum, &why) == ESP_ERR_NOT_FOUND);
+    HAS(why.text, "There is no release ttttttttttttttt999.999.999-999");
+
+    // releases of another firmware in the same repository: passed over, by hand and by itself, also when there is nothing else
+    for (int alone = 0; alone < 2; alone++) {
+        fresh_own();
+        release_page = "[{\"tag_name\":\"v3.0.0\",\"assets\":[{\"name\":\"rtl433-p4_3.0.0_esp32p4_es.bin\"},{\"name\":\"SHA256SUMS\"}]},{\"tag_name\":\"v1.0.0\"}]";
+        if (alone) own[0].version = NULL;
+        configure(SEGAP_UPDATE_FROM_GITHUB, true);
+        auto_day();
+        auto_day();
+        assert(asks == 2 && !fetches);          // no more than the list, each day
+        HAS(brief(), "\"newer\":null,\"from\":null,\"radioNeeded\":false,\"blocked\":null,\"last\":null");
+        HAS(all(), "\"now\":{\"state\":\"NONE\"");
+        HAS(all_text, "\"error\":null,\"newer\":null,\"versions\":[");
+        HAS(all_text, "\"givenUp\":[]}");
+        assert(!strstr(all_text, "3.0.0") && !strstr(all_text, "1.0.0") && (!alone || strstr(all_text, "\"versions\":[]")));
+        assert(install(SEGAP_FROM_GITHUB, SEGAP_FW_DEVICE, "3.0.0", false) == ESP_ERR_INVALID_ARG);
+        assert(install(SEGAP_FROM_GITHUB, SEGAP_FW_DEVICE, "", false) == ESP_OK);
+        turns(1);
+        HAS(all(), "There is no newer version");
+    }
+
+    // a release without an image for this board: GitHub's list tells it, else its SHA256SUMS. Never called newer by the first, no failure by either
+    fresh_own();
+    release_page = "[{\"tag_name\":\"v2.1.0-1\",\"assets\":[{\"name\":\"sensor_2.1.0-1_firebeetle2-p4-rev1.bin\"},{\"name\":\"SHA256SUMS\"}]}]";
+    configure(SEGAP_UPDATE_FROM_GITHUB, true);
+    auto_day();
+    auto_day();
+    assert(asks == 2 && !fetches);
+    HAS(brief(), "\"newer\":null,\"from\":null,\"radioNeeded\":false,\"blocked\":null,\"last\":null");
+    HAS(all(), "\"versions\":[{\"version\":\"2.1.0-1\"");
+    HAS(all_text, "\"givenUp\":[]}");
+    release_page = NULL;
+    own[1] = (typeof(own[0])){ "2.1.0-1", SUM_A "  sensor_2.1.0-1_firebeetle2-p4-rev1.bin\n", false };
+    own[2] = (typeof(own[0])){ "2.0.5-1", OWN_LINE("2.0.5-1", SUM_C), false };
+    assert(install(SEGAP_FROM_GITHUB, SEGAP_FW_DEVICE, "2.1.0-1", false) == ESP_OK);
+    turns(1);
+    HAS(all(), "The release has no sensor_2.1.0-1_osptek-p4c5-rev1.bin in its SHA256SUMS");
+    auto_day();
+    assert(fetches == 1 && !strcmp(got_version, "2.0.5-1"));
+
+    // the radio's file: from the running version's own release
+    fresh_own();
+    own[0].sums = OWN_LINE("2.0.0-1", SUM_A) SUM_C "  segap-radio_1_esp32c5.bin\n";
+    radio_needed(0, 1);
+    configure(SEGAP_UPDATE_FROM_GITHUB, false);
+    auto_day();
+    assert(fetches == 1 && got_build == 1 && !strcmp(got_sum, SUM_C) && !strcmp(got_url, OWN_FILES "v2.0.0-1/segap-radio_1_esp32c5.bin") && asks == own_asks);
+    // it has none, one for another chip, one that is too old, or the release is gone: from SegAP's
+    static const char *const without[] = { OWN_LINE("2.0.0-1", SUM_A), SUM_C "  segap-radio_2_esp32c6.bin\n", SUM_C "  segap-radio_1_esp32c5.bin\n", NULL };
+    for (int i = 0; i < 4; i++) {
+        fresh_own();
+        RELEASE(0, "0.4.1-1", SUM_B "  segap-radio_2_esp32c5.bin\n", i != 3);
+        own[0].sums = without[i];
+        if (!without[i]) own[0].version = NULL;
+        radio_needed(0, 2);
+        if (i == 3) {                           // by itself
+            configure(SEGAP_UPDATE_FROM_GITHUB, false);
+            auto_day();
+        } else {
+            assert(install(SEGAP_FROM_GITHUB, SEGAP_FW_RADIO, "", false) == ESP_OK);
+            turns(1);
+        }
+        assert(fetches == 1 && got_build == 2 && !strcmp(got_sum, SUM_B) && strstr(got_url, "/oshri-almog/SegAP/releases/download/esp32-v0.4.1-1/segap-radio_2_esp32c5.bin"));
+        assert(!strstr(all(), "0.4.1-1"));      // SegAP's versions aren't shown as its own
+    }
+    // nowhere, and GitHub is away
+    fresh_own();
+    memset(rel, 0, sizeof rel);
+    assert(install(SEGAP_FROM_GITHUB, SEGAP_FW_RADIO, "", false) == ESP_OK);
+    turns(1);
+    HAS(all(), "No release has firmware for this radio");
+    github_down = true;
+    assert(install(SEGAP_FROM_GITHUB, SEGAP_FW_RADIO, "", false) == ESP_OK);
+    turns(1);
+    HAS(all(), "Can't reach the release: github.com: no answer");
+    assert(!fetches);
 }
 
 static void test_automatic(void) {
@@ -1073,6 +1216,7 @@ int main(void) {
     test_sums();
     test_look();
     test_github_by_hand();
+    test_own_releases();
     test_automatic();
     test_in_the_way();
     test_radio();

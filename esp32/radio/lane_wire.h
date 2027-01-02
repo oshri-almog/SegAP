@@ -6,7 +6,7 @@
 
 #define LANE_VERSION        1
 // The number of the radio firmware in this tree, one more with every release of it that differs. The ESP32-P4 asks for this one or a later one.
-#define LANE_RADIO_BUILD    1
+#define LANE_RADIO_BUILD    3
 
 // ---------------------------------------------------------------- the radio's announcement
 // An entry of our own in ESP-Hosted's start message (tag, length, value), sent at every start of the radio. Without it nothing may be sent

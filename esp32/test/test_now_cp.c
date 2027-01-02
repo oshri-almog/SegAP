@@ -94,7 +94,8 @@ esp_err_t esp_now_del_peer(const uint8_t *m) {
     memmove(peer[i], peer[--n_peers], 6);
     return ESP_OK;
 }
-esp_err_t esp_now_set_peer_rate_config(const uint8_t *m, esp_now_rate_config_t *r) { mine(); assert(find_peer(m) >= 0 && r->phymode == WIFI_PHY_MODE_LR); rates++; return ESP_OK; }
+static bool far, hears_far, one_kind;     // what was set last; one_kind: the device hears only the one of them
+esp_err_t esp_now_set_peer_rate_config(const uint8_t *m, esp_now_rate_config_t *r) { mine(); assert(find_peer(m) >= 0 && (r->phymode == WIFI_PHY_MODE_LR) == (r->rate == WIFI_PHY_RATE_LORA_250K)); far = r->phymode == WIFI_PHY_MODE_LR; rates++; return ESP_OK; }
 static void result_of(bool ok) { in_callback = true; sent_cb(&(esp_now_send_info_t){ .des_addr = own }, ok ? ESP_NOW_SEND_SUCCESS : ESP_NOW_SEND_FAIL); in_callback = false; }
 static bool send_ok = true;
 esp_err_t esp_now_send(const uint8_t *m, const uint8_t *data, size_t n) {
@@ -103,7 +104,7 @@ esp_err_t esp_now_send(const uint8_t *m, const uint8_t *data, size_t n) {
     sends++;
     memcpy(last_data, data, last_n = n);
     if (send_error) return send_error;
-    if (!no_result) result_of(send_ok);     // quicker than this call's return: the worst order
+    if (!no_result) result_of(one_kind ? far == hears_far : send_ok);     // quicker than this call's return: the worst order
     return ESP_OK;
 }
 
@@ -326,7 +327,25 @@ static void test_restarts(void) {
     assert(inits == i + 1 && deinits == d + 1 && state_answer(0).error == 0);
     want_send(1, A, 5);
     run(5);
-    assert(rates == 1 && sent_answer(1).result == LANE_SENT_OK);
+    assert(rates == 0 && sent_answer(1).result == LANE_SENT_OK);      // the usual way first
+    n_msg = 0;
+    one_kind = true;
+    for (int kind = 1; kind >= 0; kind--) {                             // a device that hears only long range, then only the usual one
+        hears_far = kind;
+        want_send(1, A, 5);
+        run(5);
+        want_send(2, A, 5);
+        run(5);
+        want_send(3, A, 5);
+        run(5);
+        assert(n_msg == 3 && sent_answer(0).result == LANE_SENT_NOT_HEARD && sent_answer(1).result == LANE_SENT_OK && sent_answer(2).result == LANE_SENT_OK && far == hears_far);
+        n_msg = 0;
+    }
+    one_kind = false;
+    assert(rates == 2);
+    want_send(4, (const uint8_t[6]){ 255, 255, 255, 255, 255, 255 }, 5);
+    run(5);
+    assert(rates == 3 && far && sent_answer(0).result == LANE_SENT_OK);
     n_msg = 0;
     event(WIFI_EVENT_STA_STOP);
     run(5);
@@ -342,7 +361,7 @@ static void test_restarts(void) {
     assert(n_msg == 4 && inits == i + 3);
     want_send(3, A, 5);
     run(5);
-    assert(sent_answer(4).result == LANE_SENT_OK && rates == 2);
+    assert(sent_answer(4).result == LANE_SENT_OK && rates == 3);
     init_error = ESP_ERR_NO_MEM;
     event(WIFI_EVENT_STA_START);
     run(5);

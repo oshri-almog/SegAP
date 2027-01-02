@@ -346,6 +346,7 @@ void core_cmd_things(int n, char **w) {
 static void show_source(const cJSON *u, const char *key, const char *title) {
     const cJSON *s = get(u, key), *offer = get(s, "device");        // GitHub tells it in "newer", the server in its offer
     if (!cJSON_IsObject(s)) return;
+    if (cJSON_IsFalse(get(s, "possible")) && !strcmp(key, "github")) { printf("%s: this firmware has no releases there\n", title); return; }
     const char *newer = cJSON_IsTrue(get(offer, "newer")) ? str(offer, "version") : str(s, "newer");
     printf("%s: %s%s%s%s\n", title, *newer ? "has " : cJSON_IsNumber(get(s, "checkedAt")) ? "nothing newer" : "not asked yet", newer, *str(s, "error") ? "; " : "", str(s, "error"));
 }

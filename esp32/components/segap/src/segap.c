@@ -216,7 +216,8 @@ static bool product_ok(const char *s) {
 esp_err_t segap_start(const segap_config_t *c) {
     static atomic_bool started;
     const segap_board_t *b = c ? segap_board_find(c->board ? c->board : CONFIG_SEGAP_BOARD) : NULL;
-    if (!b || !product_ok(c->product) || !sg_version_ok(c->version) || (c->hotspot_name && strlen(c->hotspot_name) > 32)) return ESP_ERR_INVALID_ARG;
+    if (!b || !product_ok(c->product) || !sg_version_ok(c->version) || (c->hotspot_name && strlen(c->hotspot_name) > 32) ||
+        !sg_release_ok(c->release_repo, c->release_tag, c->release_asset)) return ESP_ERR_INVALID_ARG;
     if (atomic_exchange(&started, true)) return ESP_ERR_INVALID_STATE;
     esp_err_t watched = core_supervisor_start(), port = core_main_port_start();
     board = b;
@@ -224,6 +225,9 @@ esp_err_t segap_start(const segap_config_t *c) {
     strlcpy(ident.version, c->version, sizeof ident.version);
     strlcpy(hotspot_name, c->hotspot_name ? c->hotspot_name : "", sizeof hotspot_name);
     ident.flags = c->flags;
+    strlcpy(ident.release_repo, c->release_repo ? c->release_repo : "", sizeof ident.release_repo);
+    strlcpy(ident.release_tag, c->release_tag ? c->release_tag : "", sizeof ident.release_tag);
+    strlcpy(ident.release_asset, c->release_asset ? c->release_asset : "", sizeof ident.release_asset);
     esp_err_t e = esp_read_mac(ident.mac, ESP_MAC_BASE);
     const uint8_t *m = ident.mac;
     snprintf(ident.mac_text, sizeof ident.mac_text, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);

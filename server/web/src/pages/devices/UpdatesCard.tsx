@@ -130,9 +130,9 @@ export function UpdatesCard({ device, telemetry }: { device: DeviceSummary; tele
         {updates.error && <ErrorAlert error={updates.error} onRetry={() => void updates.refetch()} />}
         {(u?.auto.blocked ?? told?.blocked) && <Text size="sm" c="orange">Nothing installs itself now: {u?.auto.blocked ?? told?.blocked}</Text>}
         {radio?.needed && (
-          <InfoAlert color="orange" title="Its radio needs new firmware">
+          <InfoAlert color={radio.running && !radio.problem ? "blue" : "orange"} title={radio.running ? "There is newer firmware for its radio" : "Its radio needs new firmware"}>
             <Stack gap={6}>
-              <Text size="sm">Until then its Wi-Fi works as before, but sensors over ESP-NOW don't.{radio.problem ? ` Last try: ${radio.problem}` : ""}</Text>
+              <Text size="sm">{radio.running ? "Everything goes on working until it is loaded." : "Until then its Wi-Fi works as before, but sensors over ESP-NOW don't."}{radio.problem ? ` Last try: ${radio.problem}` : ""}</Text>
               {u && isAdmin && (
                 <Group gap="xs">
                   {button("Load from GitHub", "Load the radio's firmware from GitHub", () => ask({ source: "github", what: "radio" }, "the radio's firmware"))}

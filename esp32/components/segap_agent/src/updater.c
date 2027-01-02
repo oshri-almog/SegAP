@@ -271,7 +271,7 @@ static const char *blocked(void) {
 
 static bool look_github(segap_why_t *why) {
     esp_err_t e = ESP_OK;
-    cJSON *list = release_all(GITHUB_MS, &e, why);
+    cJSON *list = release_all(RELEASE_OWN, GITHUB_MS, &e, why);
     if (list) while (cJSON_GetArraySize(list) > SHOWN) cJSON_DeleteItemFromArray(list, SHOWN);
     if (list) {
         take();
@@ -284,13 +284,16 @@ static bool look_github(segap_why_t *why) {
     return list != NULL;
 }
 
-// The newest release that is older than `below` and may be taken. any: for the radio, every version, also an older one. False: no more.
-static bool next_release(const char *below, bool any, bool tests, char version[21]) {
+// A release that has nothing for this board. It is shown, but never called newer.
+static bool no_image(const cJSON *r) { return cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(r, "image")); }
+
+// The newest release of the list that is older than `below` and may be taken. any: for the radio, every version, also an older one. False: no more.
+static bool next_release(const cJSON *list, const char *below, bool any, bool tests, char version[21]) {
     rules_version_t v[SHOWN];
     int n = 0, at = -1;
     const cJSON *r;
     take();
-    cJSON_ArrayForEach(r, releases) if (n < SHOWN) v[n++] = (rules_version_t){ ag_json_str(r, "version"), cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "prerelease")) };
+    cJSON_ArrayForEach(r, list) if (n < SHOWN && (any || !no_image(r))) v[n++] = (rules_version_t){ ag_json_str(r, "version"), cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "prerelease")) };
     if (!any) at = rules_pick(v, n, segap_ident()->version, tests, never, *below ? below : NULL);
     else for (int i = 0; i < n && at < 0; i++) if ((tests || !v[i].test) && (!*below || release_compare(v[i].version, below) < 0)) at = i;    // newest first
     if (at >= 0) strcpy(version, v[at].version);
@@ -303,7 +306,7 @@ typedef struct { char url[RELEASE_URL], sum[65]; } file_t;
 // The newest version that has an image for this board. ESP_ERR_NOT_FOUND: nothing newer.
 static esp_err_t find_device(file_t *f, segap_why_t *why) {
     char version[21] = "";
-    while (next_release(version, false, cfg.test, version)) {
+    while (next_release(releases, version, false, cfg.test, version)) {
         esp_err_t e = release_image(version, GITHUB_MS, f->url, f->sum, why);
         if (e == ESP_ERR_NOT_FOUND) continue;       // that one isn't for this board
         take();
@@ -315,9 +318,9 @@ static esp_err_t find_device(file_t *f, segap_why_t *why) {
 }
 
 // *no: why the first file that was found isn't for the radio.
-static esp_err_t try_radio(const char *version, const segap_radio_fw_t *fw, file_t *f, const char **no, segap_why_t *why) {
+static esp_err_t try_radio(release_where_t where, const char *version, const segap_radio_fw_t *fw, file_t *f, const char **no, segap_why_t *why) {
     uint32_t build;
-    esp_err_t e = release_radio(version, fw->chip, GITHUB_MS, &build, f->url, f->sum, why);
+    esp_err_t e = release_radio(where, version, fw->chip, GITHUB_MS, &build, f->url, f->sum, why);
     if (e != ESP_OK) return e;
     const char *unfit = rules_radio(build, fw->running, fw->wanted, fw->stored, fw->problem[0]);
     if (unfit && !*no) *no = unfit;
@@ -328,25 +331,24 @@ static esp_err_t try_radio(const char *version, const segap_radio_fw_t *fw, file
     return ESP_OK;
 }
 
-// The release of the running version first: both files were made for each other.
+// The release of the running version first: both files were made for each other. Then SegAP's, whatever firmware this is: a file for the radio
+// fits every project.
 static esp_err_t find_radio(file_t *f, segap_why_t *why) {
     const char *mine = segap_ident()->version, *no = NULL;
     char version[21] = "";
     segap_radio_fw_t fw;
     segap_radio_fw(&fw);
-    bool ours = release_possible() && release_version_ok(mine);
-    esp_err_t e = ours ? try_radio(mine, &fw, f, &no, why) : ESP_ERR_NOT_FOUND;
+    bool own = release_possible() && release_version_ok(mine), segap = release_is_segap();
+    esp_err_t e = own ? try_radio(RELEASE_OWN, mine, &fw, f, &no, why) : ESP_ERR_NOT_FOUND;
     if (e != ESP_ERR_NOT_FOUND) return e;
-    take();
-    bool listed = releases != NULL;
-    give();
-    if (!listed && !look_github(why)) return ESP_FAIL;
-    while (next_release(version, true, !job.automatic || cfg.test, version)) {
-        if (ours && !strcmp(version, mine)) continue;
-        e = try_radio(version, &fw, f, &no, why);
-        if (e != ESP_ERR_NOT_FOUND) return e;
+    cJSON *others = segap ? NULL : release_all(RELEASE_SEGAP, GITHUB_MS, &e, why);      // not shown: they aren't this firmware's
+    if (segap ? !releases && !look_github(why) : !others) return ESP_FAIL;              // only this task changes `releases`
+    e = ESP_ERR_NOT_FOUND;
+    while (e == ESP_ERR_NOT_FOUND && next_release(segap ? releases : others, version, true, !job.automatic || cfg.test, version)) {
+        if (!segap || !own || strcmp(version, mine)) e = try_radio(RELEASE_SEGAP, version, &fw, f, &no, why);
     }
-    return segap_fail(why, ESP_ERR_NOT_FOUND, "%s", no ? no : "No release has firmware for this radio");
+    cJSON_Delete(others);
+    return e != ESP_ERR_NOT_FOUND ? e : segap_fail(why, ESP_ERR_NOT_FOUND, "%s", no ? no : "No release has firmware for this radio");
 }
 
 static void load_github(const file_t *f) {
@@ -379,7 +381,7 @@ static void run_github(void) {
     take();
     job.phase = LOOKING;
     give();
-    if (!job.install || (!radio && !named)) {
+    if (!job.install || (!radio && !named && release_possible())) {
         if (!look_github(&why)) {
             if (job.install) fail_install(why.text);
             else end_job(NULL);                     // the source's own error says it
@@ -895,6 +897,7 @@ static esp_err_t start_job(const segap_updates_pick_t *p, bool install, segap_wh
 
 esp_err_t segap_updates_check(segap_from_t from, segap_why_t *why) {
     if (from != SEGAP_FROM_GITHUB && from != SEGAP_FROM_SERVER) return segap_fail(why, ESP_ERR_INVALID_ARG, "source must be github or server");
+    if (from == SEGAP_FROM_GITHUB && !release_possible()) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, RELEASE_NONE);
     esp_err_t e = from == SEGAP_FROM_SERVER ? server_can(why) : ESP_OK;
     return e == ESP_OK ? start_job(&(segap_updates_pick_t){ .from = from }, false, why) : e;
 }
@@ -909,7 +912,7 @@ esp_err_t segap_updates_install(const segap_updates_pick_t *p, segap_why_t *why)
     } else {
         if (p->version[0] && !release_version_ok(p->version)) return segap_fail(why, ESP_ERR_INVALID_ARG, "version must look like 0.4.1-1");
         if (!strcmp(p->version, segap_ident()->version)) return segap_fail(why, ESP_ERR_INVALID_ARG, "SegAP %s is installed already", p->version);
-        if (p->from == SEGAP_FROM_GITHUB && !release_possible()) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "This device runs a firmware of its own: SegAP's releases aren't for it");
+        if (p->from == SEGAP_FROM_GITHUB && !release_possible()) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, RELEASE_NONE);
     }
     if (p->from == SEGAP_FROM_SERVER) {
         if (p->by_server && !segap_updates_server_allowed()) return segap_fail(why, ESP_ERR_NOT_ALLOWED, "Firmware from the management server is not allowed on this device's own page");
@@ -939,9 +942,9 @@ static const char *newer(segap_from_t from) {
     const char *mine = segap_ident()->version, *best = "";
     const cJSON *r;
     if (from == SEGAP_FROM_SERVER) return rules_takes(offer.device.version, offer.device.test, mine, cfg.test, never) ? offer.device.version : "";
-    if (release_possible()) cJSON_ArrayForEach(r, releases) {
+    cJSON_ArrayForEach(r, releases) {
         const char *v = ag_json_str(r, "version");
-        if (rules_takes(v, cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "prerelease")), mine, cfg.test, never) && (!*best || release_compare(v, best) > 0)) best = v;
+        if (!no_image(r) && rules_takes(v, cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "prerelease")), mine, cfg.test, never) && (!*best || release_compare(v, best) > 0)) best = v;
     }
     return best;
 }
