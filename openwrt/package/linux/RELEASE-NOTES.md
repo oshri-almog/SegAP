@@ -37,9 +37,11 @@ SegAP up there.
 - On the test board the USB hub dropped out several times, with everything that was plugged into it. The cause is not known.
 - SegAP's program no longer runs as root, but as a user of its own, `segapduser`, with the rights over the network only. An upgrade from a
   version that ran as root does that by itself. Networks with a Tailscale of their own stay signed in. Their Tailscale runs without root as well, which
-  needs user namespaces: Debian and Raspberry Pi OS allow them. Where somebody has switched them off, a network with an exit node has **no
+  needs user namespaces: Debian 13 allows them. Where somebody has switched them off, a network with an exit node has **no
   internet**, and the web page says why.
-- While an exit node can't be used (before you sign in, or when it is offline), its network uses your normal internet. The web page shows it.
+- While an exit node can't be used (before you sign in, when it is offline, and until Tailscale has started), its network uses your normal
+  internet. The web page shows it.
+- An upgrade keeps of each Tailscale login what SegAP needs. What you have switched on in it yourself, such as Tailscale SSH, is off afterwards.
 - Networks reach your home network unless you switch that off. In the first steps, switch **May reach the home network** off for *Guest*.
 - SegAP has no licence yet, so nobody has been given permission to copy, change or pass on its own code. The parts made by others have their own
   licences, which are in the package: `/usr/share/doc/segap/licences.txt`.

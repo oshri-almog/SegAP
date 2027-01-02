@@ -105,6 +105,20 @@ func TestWhatRootMustNotRunWith(t *testing.T) {
 	}
 }
 
+func TestNoOtherFolder(t *testing.T) {
+	dir := t.TempDir()
+	keep := filepath.Join(dir, "x")
+	_ = os.WriteFile(keep, nil, 0o600)
+	for _, args := range [][]string{{dir}, {}, {dir, dir}, {"/"}} {
+		if Main(args) != 2 {
+			t.Errorf("%q", args)
+		}
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestTheFolders(t *testing.T) {
 	dir := t.TempDir()
 	put := func(name, text string) {

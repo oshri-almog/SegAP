@@ -269,12 +269,37 @@ func TestTheNodesManagerWithoutRoot(t *testing.T) {
 	if st := m.Nodes(c)["g1"]; !slices.Equal(a.sockets(), []string{sock}) || string(f.Files[sock]) != "socket" || !st.Exit.Active {
 		t.Errorf("%q %+v %+v", a.sockets(), st, st.Exit)
 	}
-	pass(manager(), 3) // segapd was started again
+	// segapd was started again. The first plan, and each one while it takes the node over, has the exit node in use: the network never
+	// goes out by the normal internet for that.
+	m = manager()
+	m.Local = a
+	for i := range 20 {
+		if ti := m.Facts(c, true); len(ti.Nodes) != 1 || !ti.Nodes[0].ExitActive {
+			t.Fatalf("after %d s: %+v", i, ti)
+		}
+		if res := m.Pass(c, true, false); len(res.Fallback) > 0 {
+			t.Errorf("after %d s: %+v", i, res)
+		}
+		time.Sleep(20 * time.Millisecond)
+		p.sleep(time.Second)
+	}
 	if h, n := starts(); h != 1 || n != 1 {
 		t.Errorf("not taken over: %d %d", h, n)
 	}
+	a.mu.Lock()
+	a.state = "NeedsLogin" // signed out meanwhile
+	a.mu.Unlock()
+	m = manager()
+	m.Local = a
+	if ti := m.Facts(c, true); ti.Nodes[0].ExitActive {
+		t.Errorf("it can't be used: %+v", ti)
+	}
 
 	// Only the process that holds the namespace ends. Tailscale goes on in there, and so does the link.
+	pass(m, 3)
+	if h, n := starts(); h != 1 || n != 1 {
+		t.Errorf("not taken over: %d %d", h, n)
+	}
 	holder := strings.Fields(string(f.Files[nsDir+"/sgts-g1"]))[0]
 	_ = f.Exec("kill", holder)
 	pass(m, 3)

@@ -34,7 +34,7 @@ yes_ "stop" ctl stop
 is "nothing is left" "$(pgrep -fa 'tailscaled|sleep infinity'; ls -d /sys/class/net/sg1 2>/dev/null)" ""
 
 echo "== what an older SegAP's Tailscale, which runs as root, finds of a login"
-L=/var/tmp/logins
+L=$T/old/var/lib/segap/ts # (only such a folder is cleaned)
 mkdir -p $L/g1
 python3 -Ic 'import base64, json, sys
 key = "privkey:" + "0123456789abcdef" * 4
@@ -51,12 +51,12 @@ as_root() {
 	grep -o 'n=\[[^]]*\] u="[^"]*"' $L/log | head -n 1
 	kill $!; wait $! 2> /dev/null
 }
-as_root > $L/before
-is "(the real one would let the tailnet in)" "$(head -n 1 $L/before)" "true segap-lab"
+as_root > $T/before
+is "(the real one would let the tailnet in)" "$(head -n 1 $T/before)" "true segap-lab"
 yes_ "the package cleans it" segapd root-logins $L
-as_root > $L/after
-is "nobody is let in, and it is the same login" "$(cat $L/after)" "$(sed 's/^true /false /' $L/before)"
-is "(which has a key)" "$(grep -c 'n=\[.....\] u="lab@example.com"' $L/after)" 1
+as_root > $T/after
+is "nobody is let in, and it is the same login" "$(cat $T/after)" "$(sed 's/^true /false /' $T/before)"
+is "(which has a key)" "$(grep -c 'n=\[.....\] u="lab@example.com"' $T/after)" 1
 
 echo "== the Pi's own node"
 # What an enrollment through a public address leaves. The server is behind Tailscale, at the exit node's address.

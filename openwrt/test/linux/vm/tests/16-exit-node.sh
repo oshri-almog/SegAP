@@ -63,6 +63,7 @@ is "it was the same Tailscale all the time" "$(node_pid g2)" "$PID"
 yes_ "the internet goes through it" until_ 20 through
 kill -- -$tries
 note "meanwhile: $(sort $T/ways | uniq -c | tr '\n' ',')"
+is "meanwhile nothing went out by the normal internet" "$(grep -c 203.0.113.2 $T/ways) $([ "$(grep -c "$(ts_ g2 .ip)" $T/ways)" -gt 20 ] && echo tried)" "0 tried"
 K=$(cut -d' ' -f1 /run/segap/netns/sgts-g2); kill -9 "$K"
 yes_ "only the keeper of its namespace is killed: a new one" until_ 40 sh -c "k=\$(cut -d' ' -f1 /run/segap/netns/sgts-g2) && [ \"\$k\" != $K ] && kill -0 \"\$k\""
 yes_ "with a Tailscale in it, which is used" until_ 60 sh -c "[ \"\$(cat /run/segap/ts/g2/pid)\" != $PID ] && segapd ctl status | jq -e '.groups[] | select(.id == \"g2\").ts.exit.active'"

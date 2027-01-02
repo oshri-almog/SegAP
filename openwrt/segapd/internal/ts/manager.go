@@ -178,6 +178,8 @@ type node struct {
 	prefs    *Prefs
 	stAt     time.Time
 	probeErr string
+	// resumed: an earlier segapd started it, its exit node is in use (resumeLocked), and it isn't taken over yet.
+	resumed bool
 	// oldSocket: nobody answered at spec.Socket, which may be an earlier tailscaled's (takeSocket).
 	oldSocket bool
 
@@ -234,6 +236,7 @@ type Manager struct {
 	mainUp     bool
 	install    *InstallState
 	gcDone     bool
+	looked     bool // resumeLocked has run
 	factsKey   string
 	// router is the router-level node (router.go).
 	router routerNode
@@ -327,6 +330,10 @@ func (m *Manager) Facts(cfg *config.Config, persist bool) *render.TsInfo {
 }
 
 func (m *Manager) factsLocked(cfg *config.Config, persist bool) *render.TsInfo {
+	if m.Paths.Runner != "" && !m.looked && cfg != nil {
+		m.looked = true
+		m.resumeLocked(cfg)
+	}
 	ti := m.Paths.info()
 	ti.MainUp, ti.CantRun = m.mainUp, m.cantRun()
 	if m.storage.Usable() {
@@ -366,6 +373,45 @@ func (m *Manager) factsLocked(cfg *config.Config, persist bool) *render.TsInfo {
 		ti.Nodes = append(ti.Nodes, render.TsNodeInfo{ID: id, Slot: m.nodes[id].slot})
 	}
 	return ti
+}
+
+// resumeLocked asks the nodes that an earlier segapd left running, before the first plan is made: a network whose exit node is in use
+// keeps it. Else that plan would send it out by the normal internet until the node is taken over and has been asked, for seconds.
+// (Not on a router, where it has always been so.)
+func (m *Manager) resumeLocked(cfg *config.Config) {
+	for _, g := range cfg.Groups {
+		if !g.Enabled || !g.UsesExitNode() || m.nodes[g.ID] != nil || m.cantRun() != "" {
+			continue
+		}
+		slot := m.readSlot(g.ID)
+		if slot == 0 {
+			continue
+		}
+		spec := m.specFor(g, slot)
+		ready, _ := m.Sys.ReadFile(spec.RunDir + "/netready")
+		pid, _ := strconv.Atoi(strings.TrimSpace(m.readText(m.pidFile(g.ID))))
+		if strings.TrimSpace(string(ready)) != strconv.Itoa(slot) || !isNode(m.Sys, pid, m.Paths.daemonSocket(g.ID)) ||
+			!system.Exists(m.Sys, "/sys/class/net/"+spec.Veth) || !system.Exists(m.Sys, "/var/run/netns/"+spec.Netns) || m.takeSocket(spec, false) != nil {
+			continue
+		}
+		data, err := m.Local.Get(spec.Socket, "/localapi/v0/status")
+		if err != nil {
+			continue
+		}
+		st, err := ParseStatus(data)
+		if err != nil || !exitUsable(st, spec.Exit) {
+			continue
+		}
+		n := &node{id: g.ID, slot: slot, st: st, stAt: m.Now(), exitActive: true, activeIP: spec.Exit, logged: st.BackendState, resumed: true}
+		if data, err := m.Local.Get(spec.Socket, "/localapi/v0/prefs"); err == nil {
+			n.prefs, _ = ParsePrefs(data)
+		}
+		if st.Self != nil {
+			n.nodeID = st.Self.ID
+		}
+		m.nodes[g.ID] = n
+		m.Logf("exit %s: still in use (node %s, tailscale %s)", g.ID, spec.Exit, st.BackendState)
+	}
 }
 
 // ---------------------------------------------------------------- the pass
@@ -606,6 +652,10 @@ func (m *Manager) runNode(n *node, g *config.Group, now time.Time, devs map[stri
 	case m.bin.Error != "":
 		n.err = m.bin.Error
 	}
+	if n.resumed && m.bin != nil && !m.bin.Detected && why == "" && n.activeIP == spec.Exit && now.Sub(n.stAt) < StaleAfter {
+		return // it goes on, while the program it runs is looked at
+	}
+	n.resumed = false
 	if b == nil {
 		if n.pid > 0 || n.ready {
 			m.downLocked(n)

@@ -75,7 +75,11 @@ if [ "$PHASE" = 1 ]; then
 	yes_ "it installs" dpkg -i /lab/segap.deb
 	as_segapduser "the second time"
 	is "the USB port's settings came along" "$(cat /etc/segap-root/usbport.json)" '{"role":"off"}'
+	# In a user namespace of its own it has another number in there. Root sees the real one.
+	setpriv --reuid=segapduser --regid=segapduser --clear-groups setsid unshare --user --map-root-user --pid --fork sleep 3210 > /dev/null 2>&1 < /dev/null &
+	yes_ "(a program of segapduser's in a user namespace)" until_ 5 pgrep -f '^sleep 3210'
 	yes_ "the same version again" dpkg -i /lab/segap.deb
+	no_ "such a program doesn't outlive the upgrade" pgrep -f '^sleep 3210'
 	as_segapduser "$NEW over itself"
 	reboot_
 fi

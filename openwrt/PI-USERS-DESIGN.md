@@ -689,7 +689,8 @@ and no device nodes, but those a node makes in its own namespace (14.8).
   (which names files to write and delete), and start its programs. So `to-root` also deletes links, pipes and sockets, everything in
   `/run/segap` but the leases, and each program that wasn't there when root handed the folders over (`/var/lib/segap-root/programs`).
   A Tailscale that segapduser downloaded stays if root knows it: `/usr/lib/segap/tailscale/SHA256SUMS` has the checksums of the programs in
-  the pinned packages (14.8).
+  the pinned packages (14.8). Of the Tailscale logins only the login itself stays (14.9). The web page's logins wait in root's folder for a version
+  that runs as segapduser.
 
 ### 14.5 Left for part 2
 
@@ -743,13 +744,9 @@ machine runs there for a push whose last commit names its tests.
 
 **With Tailscale and the watch of the firewall** (14.8 and 3 below), on GitHub, 2 January 2027: 10, 15, 16, 17, 30, 31, 50, 60, 61, 64, 70 and 73. 17 is new.
 
-**Not shown since then:**
-
-| Test | For what |
-|---|---|
-| 41, 71, 80, 82 | They had passed with `User=segapduser` before. 80 and 82 need a package with the web page |
-| 14, 32, 40, 42, 43, 62, 81 | No run with `User=segapduser` is noted |
-| `upgrade.sh` in full | The power cut at every step, about an hour |
+**The rest, on GitHub, 2 January 2027** (14.9): 14, 32, 40, 41, 42, 43, 62, 71, 80, 81 and 82 (80 to 82 with the web page in the package), and
+`upgrade.sh` in full, with the power cut at every step (`[upgrade power kill bad any]` in the commit's message). 82 had found a fault of
+14.4: emptying `/run/segap` logged everybody out of the web page, which then never said that the upgrade was done.
 
 The run on GitHub found one more fault of the corrections: without the group `systemd-journal`, segapd took a journal that is only in memory for
 one on the card (when an old one was there as well), and no longer kept its log over a restart (`keptlog`, test 70).
@@ -796,7 +793,7 @@ It takes precedence over 12.4 and the rows about Tailscale in 2.1 and 2.3.
   sockets of segapd, the helper and D-Bus, or any other process. It has NET_ADMIN and NET_RAW, which count only in its user namespace; the kernel
   asks for a right over the board's network in the board's own. It can make no further user namespace.
 - **What segapd reads from it** is taken as foreign: the files with its slot and its name are read-only for it, segapd follows no link and waits on
-  no pipe in the login folder, and its log, the login key and the answers of `tailscale up` are in a folder it doesn't see.
+  no pipe in the login folder, its socket gets a second name out of its reach (14.9), and its log, the login key and the answers of `tailscale up` are in a folder it doesn't see.
 - **The board's own node** has to change the board's network, so it can't have a user namespace. It runs with segapd's three rights, as dnsmasq does
   (14.7, 4).
 - **Nobody runs as root what segapduser can change.** Neither program of Tailscale's ever runs as root, so it doesn't matter to root which they are. Only
@@ -804,7 +801,7 @@ It takes precedence over 12.4 and the rows about Tailscale in 2.1 and 2.3.
 
 **Exit node out of reach: the normal internet.** As root, on routers and on phones a network with an exit node uses the normal internet while that can't be
 used (before the login, offline, Tailscale starting), and its open connections through it are ended (P3-SPEC). That is how it is again; the page and the
-management server say so. It isn't a guarantee that nothing ever goes out by the normal way, and never was. Only where Tailscale can't run at all does such a network
+management server say so. A segapd that starts again while the exit node is in use keeps it in use (14.9). It isn't a guarantee that nothing ever goes out by the normal way, and never was. Only where Tailscale can't run at all does such a network
 have no internet (`compile.Options.NoNodes`), with a warning that gives the reason.
 
 **What it needs:** user namespaces for everybody. Debian, Raspberry Pi OS and Armbian allow them. Who has switched them off
@@ -830,3 +827,24 @@ not measured is what that costs on a board.
 **Shown:** unit tests (`priv/netns_test.go`, `ts`, `backend`); in the machine 15 (the single commands), 16 (an exit node, what its Tailscale may do, everything killed, a
 board that forbids user namespaces), 17 (the real Tailscale 1.106.6, logged out and without the internet, and the board's own node up to a server) and 73. **Not shown:** a real
 login, an exit node over the real Tailscale, and any real board.
+
+### 14.9 The review of 14.8 (2 January 2027)
+
+By somebody who didn't write it. Each was corrected, with a test that fails without it.
+
+| Found | What it gave | Now | Test |
+|---|---|---|---|
+| After a way back (also the one by itself, when an upgrade fails) the older SegAP starts Tailscale as root with login files that were segapduser's, and that the node's own Tailscale writes. The setting `RunSSH` in such a file, or a list of files to hand out, counts from the start; the real 1.106.6 takes it from there | Root on the board for somebody in the tailnet | `to-root` reduces each login to the keys and the few settings SegAP gives (`segapd root-logins`, `linux/logins`), by a list of what stays. What can't be read is deleted. So it is with each upgrade, as every version hands the folders back | `linux/logins`, `folders.sh`, 17 (the real Tailscale, before and after), 73 |
+| A node's Tailscale could put a link to another node's socket in place of its own | segapd gave that node this one's orders: its exit node, its name, signing out | segapd makes a second name for the socket (`ln -P`) in a folder the node doesn't see, looks there whether it is a socket, and goes by that alone | `TestTheSocketOfANodeIsItsOwn`, 16 |
+| Only the process that holds a node's namespace ends (`sleep`). Tailscale goes on in there, so nobody noticed | No rule in there could be changed any more, until the next restart | The node is set up again | `TestTheNodesManagerWithoutRoot`, 16 |
+| segapd starts again after a crash while the exit node is in use | The network used the normal internet for some seconds: 28 of 77 requests in the machine | It asks the node before it makes its first plan. (Not on a router, whose program stays as it is) | As above |
+| User namespaces are switched off while SegAP runs and the exit node isn't in use | The status said "no internet", and the network had it | The reason is part of what the plan is made from | As above |
+| `to-root` deleted the web page's logins | An upgrade by the page never ended there | They wait in `/run/segap-root`. A version that runs as root doesn't get them: one of them could be an attacker's | `folders.sh`, 82 |
+
+**Looked at, and nothing found:** leaving the view of `ts-node` (the old root is gone before Tailscale starts; its rights are two; `/usr` is root's,
+SegAP's programs are read-only; no further user namespace), file systems with `noatime`, `nosuid` and `nodev`, which `ts-node` has to keep,
+signals and `/proc` to the outside, programs of segapduser's in user namespaces at an upgrade (root sees and ends them by their real number), login links
+on the web page, the firewall's watch during a stop.
+
+**Left as it is:** a node's Tailscale that is taken over can fill `/run` with its socket's folder and its log, which takes memory from the
+board; it has no limit for memory or processes of its own, and no filter for system calls. It reaches what its network's link may reach, as before.

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 )
@@ -172,8 +173,9 @@ func tailscales(v json.RawMessage) bool {
 
 // Main is "segapd root-logins <folder>".
 func Main(args []string) int {
-	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: segapd root-logins <folder>   (the package's scripts run it)")
+	// It deletes what it doesn't know, so it goes nowhere else. (Below another root, for the package's tests.)
+	if len(args) != 1 || !strings.HasSuffix(filepath.Clean(args[0]), platform.StateDir+"/ts") {
+		fmt.Fprintln(os.Stderr, "usage: segapd root-logins "+platform.StateDir+"/ts   (the package's scripts run it)")
 		return 2
 	}
 	say := func(text string) { fmt.Fprintln(os.Stderr, "SegAP:", text) }
