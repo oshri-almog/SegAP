@@ -6,10 +6,10 @@
   exit-node                                                         in the namespace "inet": the other end
 
 It does with the network what the real one does: an interface tailscale0 with an address, table 52 and the rules 5210 to 5270, its
-own packets marked, every other packet in a UDP packet to the exit node. The "login" is a file in the state folder: a new one gives
-the machine a new ID. Nothing is encrypted. POST /run on the socket runs a command as tailscaled, for tests of what that may do.
+own packets marked, every other packet in a UDP packet to the exit node. The "login" is a file in the state folder, in the form of the real
+one (segapd/internal/linux/logins): a new one gives the machine a new ID. Nothing is encrypted. POST /run on the socket runs a command as tailscaled, for tests of what that may do.
 """
-import fcntl, http.client, http.server, json, os, random, select, socket, socketserver, struct, subprocess, sys, threading, time, urllib.parse
+import base64, fcntl, http.client, http.server, json, os, random, select, socket, socketserver, struct, subprocess, sys, threading, time, urllib.parse
 
 EXIT, EXIT_AT = "100.101.102.103", ("198.51.100.10", 41641)
 NAME = os.path.basename(sys.argv[0])
@@ -68,10 +68,14 @@ class Node:
         self.file = args["statedir"] + "/tailscaled.state"
         self.seen = 0
         self.url = ""
+        self.st = {"id": "", "ip": "", "prefs": {"Hostname": "", "ExitNodeIP": "", "AdvertiseRoutes": None, "CorpDNS": True}}
         try:
-            self.st = json.load(open(self.file))
+            prefs = json.loads(base64.b64decode(json.load(open(self.file))["profile-1ab0"]))
+            login = prefs.pop("Config")
+            self.st.update(id=login["NodeID"], ip=login["IP"])
+            self.st["prefs"].update(prefs)
         except OSError:
-            self.st = {"id": "", "ip": "", "prefs": {"Hostname": "", "ExitNodeIP": "", "AdvertiseRoutes": None, "CorpDNS": True}}
+            pass
         self.dev = tun(args["tun"])
         ip("link set dev %s mtu 1280 up" % args["tun"])
         for r in "5210 fwmark 0x80000/0xff0000 lookup main", "5230 fwmark 0x80000/0xff0000 lookup default", \
@@ -107,8 +111,11 @@ class Node:
                 ip("route replace default dev %s table 52" % self.name)
 
     def save(self):
+        prefs = dict(self.st["prefs"], Config={"NodeID": self.st["id"], "IP": self.st["ip"]})
+        table = {"_machinekey": "privkey:" + "0" * 64, "_current-profile": "profile-1ab0", "profile-1ab0": json.dumps(prefs),
+                 "_profiles": json.dumps({"1ab0": {"ID": "1ab0", "Key": "profile-1ab0", "NodeID": self.st["id"]}})}
         with open(self.file + ".new", "w") as f:
-            json.dump(self.st, f)
+            json.dump({k: base64.b64encode(v.encode()).decode() for k, v in table.items()}, f)
         os.chmod(self.file + ".new", 0o600)
         os.rename(self.file + ".new", self.file)
         self.network()

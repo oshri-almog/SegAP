@@ -5,6 +5,7 @@
 //	segapd passwd [user]              set the password of the web GUI and the USB console, or the one of the management
 //	                                  server's account (linux/roothelper; needs sudo)
 //	segapd root-helper                the service segap-root: what needs root when segapd itself doesn't have it
+//	segapd root-logins <folder>       the package's scripts: the Tailscale logins, before root has them again (linux/logins)
 //	segapd webui setup-code           a new one-time code for the web GUI's first password
 //	segapd webui fingerprint          the SHA-256 of the web GUI's certificate, to compare with the browser's
 //	segapd webui port                 the port it is set to
@@ -13,7 +14,7 @@
 //	segapd unit-teardown              segap-teardown.service: segapd failed for good
 //
 // segapd runs as segapduser (segap.service). What is typed with sudo changes to that user by itself, but for what is root's:
-// passwd, root-helper, usbport.
+// passwd, root-helper, root-logins, usbport.
 package main
 
 import (
@@ -33,6 +34,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/debup"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/facts"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/keptlog"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/logins"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/priv"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/roothelper"
@@ -66,6 +68,8 @@ func main() {
 				os.Exit(2)
 			}
 			os.Exit(roothelper.Main(version))
+		case "root-logins":
+			os.Exit(logins.Main(args[1:]))
 		case "usbport":
 			os.Exit(usbport.Main(args[1:], version))
 		case "webui":
@@ -97,7 +101,7 @@ func main() {
 }
 
 // rootsOwn are the commands that stay root's when root runs them. "version" and "render" touch nothing of the device.
-var rootsOwn = map[string]bool{"passwd": true, "root-helper": true, "usbport": true, "version": true, "--version": true, "-v": true, "render": true}
+var rootsOwn = map[string]bool{"passwd": true, "root-helper": true, "root-logins": true, "usbport": true, "version": true, "--version": true, "-v": true, "render": true}
 
 // crashed: systemd's word on why the service ends. ExecStop= also runs after a crash: then the access points stay, and
 // systemd starts segapd again.

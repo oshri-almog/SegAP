@@ -88,10 +88,15 @@ func (p Paths) socket(id string) string {
 	if p.RunDir == "" {
 		return render.TsSocket(id)
 	}
+	return p.RunDir + "/" + id + ".sock"
+}
+
+// daemonSocket is the one its tailscaled was told to make (render.TsNode.OwnSocket).
+func (p Paths) daemonSocket(id string) string {
 	if p.Runner != "" {
 		return render.TsOwnSocket(p.RunDir, id)
 	}
-	return p.RunDir + "/" + id + ".sock"
+	return p.socket(id)
 }
 
 // info is a TsInfo with the places that aren't the router's.
@@ -173,6 +178,8 @@ type node struct {
 	prefs    *Prefs
 	stAt     time.Time
 	probeErr string
+	// oldSocket: nobody answered at spec.Socket, which may be an earlier tailscaled's (takeSocket).
+	oldSocket bool
 
 	op     string // a CLI operation running: set, logout
 	opErr  string
@@ -321,7 +328,7 @@ func (m *Manager) Facts(cfg *config.Config, persist bool) *render.TsInfo {
 
 func (m *Manager) factsLocked(cfg *config.Config, persist bool) *render.TsInfo {
 	ti := m.Paths.info()
-	ti.MainUp = m.mainUp
+	ti.MainUp, ti.CantRun = m.mainUp, m.cantRun()
 	if m.storage.Usable() {
 		ti.Storage = m.storage.Path
 	}
@@ -642,6 +649,11 @@ func (m *Manager) netUp(n *node, spec render.TsNode, now time.Time, devs map[str
 		m.Logf("tailscale %s: its link %s is gone: setting it up again", n.id, spec.Veth)
 		m.downLocked(n)
 	}
+	if n.ready && spec.Runner != "" && !system.Exists(m.Sys, "/var/run/netns/"+spec.Netns) {
+		// Here a process holds it, and that one has ended. tailscaled goes on in there, but no rule of it could be changed any more.
+		m.Logf("tailscale %s: its namespace %s is gone: setting it up again", n.id, spec.Netns)
+		m.downLocked(n)
+	}
 	if !n.ready {
 		// A namespace left by an earlier segapd (it restarted): taken over if it was set up completely.
 		if data, err := m.Sys.ReadFile(spec.RunDir + "/netready"); err == nil && strings.TrimSpace(string(data)) == strconv.Itoa(n.slot) &&
@@ -744,7 +756,7 @@ func isNode(s system.System, pid int, sock string) bool {
 func (m *Manager) daemonUp(n *node, spec render.TsNode, b *Binary, now time.Time) bool {
 	if n.pid == 0 {
 		if data, err := m.Sys.ReadFile(m.pidFile(n.id)); err == nil {
-			if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && isNode(m.Sys, pid, spec.Socket) {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && isNode(m.Sys, pid, m.Paths.daemonSocket(n.id)) {
 				n.pid, n.daemon, n.started = pid, b.Daemon, now
 				m.Logf("tailscale %s: tailscaled (pid %d) is running: taken over", n.id, pid)
 			}
@@ -756,7 +768,7 @@ func (m *Manager) daemonUp(n *node, spec render.TsNode, b *Binary, now time.Time
 		n.fails, n.nextTry = 0, time.Time{}
 	}
 	if n.pid > 0 {
-		if isNode(m.Sys, n.pid, spec.Socket) {
+		if isNode(m.Sys, n.pid, m.Paths.daemonSocket(n.id)) {
 			if n.fails > 0 && now.Sub(n.started) >= StableAfter {
 				n.fails = 0
 			}
@@ -804,6 +816,9 @@ func (m *Manager) daemonUp(n *node, spec render.TsNode, b *Binary, now time.Time
 	}
 	_ = m.Sys.Remove(spec.Log)
 	_ = m.Sys.Remove(spec.Socket)
+	if spec.OwnSocket != "" {
+		_ = m.Sys.Remove(spec.OwnSocket)
+	}
 	pid, err := m.Sys.SpawnLow(spec.DaemonArgv()...)
 	if err != nil {
 		n.err = "can't start tailscaled: " + err.Error()
@@ -939,7 +954,7 @@ func (m *Manager) killDaemon(n *node) {
 		}
 		n.upPid = 0
 	}
-	sock := m.Paths.socket(n.id)
+	sock := m.Paths.daemonSocket(n.id)
 	pid := n.pid
 	if pid == 0 {
 		// One an earlier segapd started (its namespace is being rebuilt).
@@ -984,7 +999,7 @@ func (m *Manager) probe(n *node, spec render.TsNode, now time.Time) {
 		return
 	}
 	n.probing, n.probeAt = true, now
-	gen, sock, peers := n.gen, spec.Socket, spec.Exit != ""
+	gen, sock, peers, anew := n.gen, spec.Socket, spec.Exit != "", n.oldSocket
 	m.Go(func() {
 		path := "/localapi/v0/status?peers=false"
 		if peers {
@@ -992,7 +1007,12 @@ func (m *Manager) probe(n *node, spec render.TsNode, now time.Time) {
 		}
 		var st *Status
 		var pr *Prefs
-		data, err := m.Local.Get(sock, path)
+		var data []byte
+		err := m.takeSocket(spec, anew)
+		if err == nil {
+			data, err = m.Local.Get(sock, path)
+		}
+		silent := err != nil
 		if err == nil {
 			st, err = ParseStatus(data)
 		}
@@ -1006,7 +1026,7 @@ func (m *Manager) probe(n *node, spec render.TsNode, now time.Time) {
 		if m.nodes[n.id] != n || n.gen != gen {
 			return
 		}
-		n.probing = false
+		n.probing, n.oldSocket = false, silent
 		if err != nil {
 			n.probeErr = err.Error()
 			return
@@ -1020,6 +1040,23 @@ func (m *Manager) probe(n *node, spec render.TsNode, now time.Time) {
 			n.logged = s
 		}
 	})
+}
+
+// takeSocket makes spec.Socket from the socket that tailscaled made in its own folder (TsNode.OwnSocket). A second name leads to the
+// socket itself, whatever happens in that folder later; and that it is a socket is looked at where tailscaled can't change it. anew: also when there is one.
+func (m *Manager) takeSocket(spec render.TsNode, anew bool) error {
+	if spec.OwnSocket == "" || !anew && system.Exists(m.Sys, spec.Socket) {
+		return nil
+	}
+	name := spec.RunDir + "/socket"
+	if err := m.Sys.Exec("ln", "-P", "-f", "-T", spec.OwnSocket, name); err != nil {
+		return err
+	}
+	if kind, err := m.Sys.Query("stat", "-c", "%F", name); err != nil || strings.TrimSpace(kind) != "socket" {
+		_ = m.Sys.Remove(name)
+		return fmt.Errorf("%s isn't a socket but a %s", spec.OwnSocket, strings.TrimSpace(kind))
+	}
+	return m.Sys.Exec("mv", "-f", "-T", name, spec.Socket)
 }
 
 // hasState: the node has a saved login.
@@ -1241,8 +1278,8 @@ func Cleanup(s system.System, p Paths, logf func(string, ...any)) error {
 		if err != nil {
 			continue
 		}
-		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && isNode(s, pid, p.socket(d)) {
-			killWait(s, pid, p.socket(d), time.Sleep)
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && isNode(s, pid, p.daemonSocket(d)) {
+			killWait(s, pid, p.daemonSocket(d), time.Sleep)
 		}
 	}
 	if out, err := s.Query("ip", "netns", "list"); err == nil {

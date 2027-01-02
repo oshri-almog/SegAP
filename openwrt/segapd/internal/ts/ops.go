@@ -175,7 +175,7 @@ func (m *Manager) liveNode(id string) (*node, *Binary, error) {
 		return nil, nil, errNoNode
 	}
 	b := m.usableBin()
-	if b == nil || n.pid == 0 || !isNode(m.Sys, n.pid, n.spec.Socket) {
+	if b == nil || n.pid == 0 || !isNode(m.Sys, n.pid, m.Paths.daemonSocket(n.id)) || m.takeSocket(n.spec, false) != nil {
 		return nil, nil, errors.New("this network's Tailscale node isn't running yet")
 	}
 	return n, b, nil

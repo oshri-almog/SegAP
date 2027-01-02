@@ -58,6 +58,8 @@ if [ "$PHASE" = 1 ]; then
 	yes_ "the device is back" until_ 90 works
 
 	echo "== back to the old package"
+	with_ssh g2
+	yes_ "(a login by which the tailnet would get root)" login_has g2 RunSSH
 	echo '{"role":"wan"}' > /etc/segap-root/usbport.json
 	yes_ "it installs" dpkg -i --force-downgrade $OLD
 	yes_ "the access point is up" until_ 60 ap_up 2g
@@ -66,6 +68,7 @@ if [ "$PHASE" = 1 ]; then
 	yes_ "the settings are the same" cmp /etc/segap/config.json $T/config
 	yes_ "the device is back" until_ 90 works
 	same_node "back"
+	no_ "its Tailscale, which is root's now, has no more than the login" login_has g2 RunSSH
 	echo '{"role":"off"}' > /etc/segap/usbport.json
 
 	echo "== and the upgrade once more"

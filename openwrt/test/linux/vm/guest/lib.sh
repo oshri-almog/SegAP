@@ -185,7 +185,16 @@ ts_is() { [ "$(ts_ "$1" "$2")" = "$3" ]; }
 sign_in() { ctl ts_auth_key "{\"id\":\"$1\",\"key\":\"tskey-stand-in-0001\"}"; } # <network>
 node_pid() { cat "/run/segap/ts/$1/pid"; }
 # inside <network> <command>: as its Tailscale, with the rights and the view that has (the stand-in's "run").
-inside() { local g=$1; shift; /usr/bin/tailscale --socket="/run/segap/ts/$g/own/tailscaled.sock" run "$*"; }
+inside() { local g=$1; shift; /usr/bin/tailscale --socket="/run/segap/ts/$g.sock" run "$*"; }
+# login_has <network> <word>: the file of its Tailscale's login has that word in one of its entries.
+login_has() { python3 -Ic 'import base64, json, sys; sys.exit(not any(sys.argv[2].encode() in base64.b64decode(v) for v in json.load(open(sys.argv[1])).values()))' "/var/lib/segap/ts/$1/tailscaled.state" "$2"; }
+# with_ssh <network>: what somebody who has taken over its Tailscale writes there: who of the tailnet asks by SSH is root.
+with_ssh() {
+	python3 -Ic 'import base64, json, sys
+f = sys.argv[1]; t = json.load(open(f)); k = [k for k in t if k.startswith("profile-")][0]
+p = json.loads(base64.b64decode(t[k])); p["RunSSH"] = True; t[k] = base64.b64encode(json.dumps(p).encode()).decode()
+open(f, "w").write(json.dumps(t))' "/var/lib/segap/ts/$1/tailscaled.state"
+}
 
 # ---------------------------------------------------------------- the web page
 
@@ -201,7 +210,15 @@ shots() {
 	done
 	page size 1280 900
 }
-wide() { is "$1: nothing is wider than a phone" "$(page size 375 812; page js 'document.documentElement.scrollWidth <= 375'; page size 1280 900)" true; }
+# wide <page>: fits on a phone. The page needs a moment to change its form after the window did (as in "shots").
+wide() {
+	page size 375 812
+	sleep 1
+	is "$1: nothing is wider than a phone" "$(page js '(w => w <= 375 ? "fits" : w + " " +
+		[...document.querySelectorAll("body *")].filter(e => e.getBoundingClientRect().right > 376).slice(0, 4).map(e => e.tagName + "." + e.className).join(" ")
+		)(document.documentElement.scrollWidth)')" fits
+	page size 1280 900
+}
 # slowest: the page's calls that took longest, since it was loaded.
 slowest() { note "slowest calls: $(page js 'performance.getEntriesByType("resource").map(e => [Math.round(e.duration), e.name.replace(/.*api\//, "")]).sort((a, b) => b[0] - a[0]).slice(0, 8).map(e => e.join(" ms ")).join(", ")')"; }
 password_on_page() { page js 'document.querySelector("[data-testid=password]").innerText'; }

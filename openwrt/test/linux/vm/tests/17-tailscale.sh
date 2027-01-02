@@ -33,6 +33,31 @@ note "memory: $(ts_ g1 .memMB) MB"
 yes_ "stop" ctl stop
 is "nothing is left" "$(pgrep -fa 'tailscaled|sleep infinity'; ls -d /sys/class/net/sg1 2>/dev/null)" ""
 
+echo "== what an older SegAP's Tailscale, which runs as root, finds of a login"
+L=/var/tmp/logins
+mkdir -p $L/g1
+python3 -Ic 'import base64, json, sys
+key = "privkey:" + "0123456789abcdef" * 4
+prefs = {"ControlURL": "https://controlplane.tailscale.com", "RouteAll": False, "CorpDNS": False, "RunSSH": True, "WantRunning": True, "Hostname": "segap-lab",
+  "NetfilterMode": 0, "Config": {"PrivateNodeKey": key, "UserProfile": {"ID": 1, "LoginName": "lab@example.com"}, "NodeID": "nLABCNTRL"}}
+t = {"_machinekey": key, "_current-profile": "profile-1ab0", "profile-1ab0": json.dumps(prefs), "_profiles": json.dumps({"1ab0": {"ID": "1ab0",
+  "Name": "lab@example.com", "Key": "profile-1ab0", "NodeID": "nLABCNTRL", "UserProfile": {"ID": 1, "LoginName": "lab@example.com"}}})}
+json.dump({k: base64.b64encode(v.encode()).decode() for k, v in t.items()}, open(sys.argv[1], "w"))' $L/g1/tailscaled.state
+# as_root: what the real one, as root, makes of the file: does it let others in by SSH, its name, its key.
+as_root() {
+	$REAL/tailscaled --tun=userspace-networking --statedir=$L/g1 --socket=$L/socket --no-logs-no-support > $L/log 2>&1 &
+	until_ 20 $REAL/tailscale --socket=$L/socket debug prefs
+	$REAL/tailscale --socket=$L/socket debug prefs | jq -r '"\(.RunSSH) \(.Hostname)"'
+	grep -o 'n=\[[^]]*\] u="[^"]*"' $L/log | head -n 1
+	kill $!; wait $! 2> /dev/null
+}
+as_root > $L/before
+is "(the real one would let the tailnet in)" "$(head -n 1 $L/before)" "true segap-lab"
+yes_ "the package cleans it" segapd root-logins $L
+as_root > $L/after
+is "nobody is let in, and it is the same login" "$(cat $L/after)" "$(sed 's/^true /false /' $L/before)"
+is "(which has a key)" "$(grep -c 'n=\[.....\] u="lab@example.com"' $L/after)" 1
+
 echo "== the Pi's own node"
 # What an enrollment through a public address leaves. The server is behind Tailscale, at the exit node's address.
 enrolled() {

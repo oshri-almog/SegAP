@@ -1,6 +1,6 @@
 #!/bin/bash
 # Attacks on the move of SegAP's folders between root and segapduser (package/linux/root/files/usr/lib/segap/folders.sh): a
-# program of segapduser's that goes on running, and what it leaves behind for root. Needs no package and no download:
+# program of segapduser's that goes on running, and what it leaves behind for root. Needs the package of packages.sh, and no download:
 #
 #   docker run --rm -v <repository>:/src debian:trixie bash /src/openwrt/test/linux/package/folders.sh
 #
@@ -9,6 +9,8 @@ set -u
 [ -e /.dockerenv ] || { echo "only in a container" >&2; exit 1; }
 SRC=$(cd "$(dirname "$0")/../../.." && pwd)/package/linux/root/files/usr/lib/segap
 F=${FOLDERS:-$SRC/folders.sh}
+dpkg-deb -x "$(dirname "$0")/../../../segapd/dist/pi-test/segap_0.9.4-1_amd64.deb" /tmp/package || exit 1
+export SEGAP_BIN=/tmp/package/usr/sbin/segapd # cleans the Tailscale logins
 fail=0
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
@@ -164,6 +166,29 @@ is "with all that is there" "$(find $R/etc/segap $R/var/lib/segap $R/run/segap !
 
 yes_ "to root, twice" sh -c "sh $F to-root && sh $F to-root"
 is "what the older SegAP had downloaded meanwhile is still there" "$(cat $R/var/lib/segap/tailscale/tailscale)" newer
+
+echo "== a Tailscale login, by which root would let others in"
+# login <setting>: one in Tailscale's form, as 17-tailscale.sh shows it to the real one.
+login() {
+	printf '{"_machinekey":"%s","_current-profile":"%s","profile-1ab0":"%s","_serve/1ab0":"e30="}' "$(printf 'privkey:%064d' 7 | base64 -w0)" \
+		"$(printf profile-1ab0 | base64 -w0)" "$(printf '{"Hostname":"lab","Config":{"NodeID":"n1"},"%s":true}' "$1" | base64 -w0)"
+}
+L=$R/var/lib/segap/ts/g1
+settings() { sed -n 's/.*"profile-1ab0": *"\([^"]*\)".*/\1/p' $L/tailscaled.state | base64 -d; }
+fresh
+yes_ "to segapduser" sh "$F" to-user
+as mkdir -p $L/ssh
+login RunSSH > /tmp/login
+as sh -c "cat /tmp/login > $L/tailscaled.state; echo 3 > $L/slot; echo x > $L/ssh/key"
+is "(it is there)" "$(settings | grep -c RunSSH)" 1
+yes_ "back to root" sh "$F" to-root
+is "it is the same machine, and nothing else" "$(settings) $(grep -c _machinekey $L/tailscaled.state) $(grep -c _serve $L/tailscaled.state)" \
+	'{"Config":{"NodeID":"n1"},"CorpDNS":false,"Hostname":"lab","NetfilterMode":0,"RouteAll":false} 1 0'
+is "the folder has the login and its slot" "$(ls $L | tr '\n' ' ') $(stat -c '%a %U' $L/tailscaled.state)" "slot tailscaled.state  600 root"
+yes_ "to segapduser" sh "$F" to-user
+as sh -c "cat /tmp/login > $L/tailscaled.state"
+yes_ "back to root, and nobody can look at it" env SEGAP_BIN=/bin/false sh "$F" to-root
+is "then no login stays" "$(ls $R/var/lib/segap)" ""
 
 echo "== broken off in the middle"
 fresh

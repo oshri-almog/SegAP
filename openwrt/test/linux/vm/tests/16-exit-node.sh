@@ -47,12 +47,27 @@ no_ "can't mount" inside g2 "mount -t tmpfs x /tmp || umount /usr"
 no_ "can't be root in another user namespace" inside g2 "unshare --user --map-root-user true"
 is "nothing of root's is asked for" "$(journalctl -o cat --no-pager -u segap-root | grep -ciE 'tailscale|sgts')" 0
 
+# A link in the place of its socket, to another program's. segapd has the socket under a name out of its reach.
+inside g2 "cd /run/segap/ts/g2/own && mv tailscaled.sock mine && ln -s /run/segap/segapd.sock tailscaled.sock" > /dev/null
+sleep 20 # after 15 without an answer the exit node would not be used any more
+is "a link in place of its socket misleads nobody" "$(ts_ g2 '"\(.state) \(.exit.active)"') $(stat -c %F /run/segap/ts/g2.sock)" "Running true socket"
+
 echo "== what is killed comes back"
+# What c2 reaches the internet by, while segapd is away and starts again: one line for each try.
+exec_ c2 sh -c 'while :; do curl -s -m 1 http://198.51.100.10/; sleep 0.1; done' > $T/ways 2>&1 < /dev/null &
+tries=$!
 OLD=$(main_pid); kill -9 "$OLD"
 yes_ "segapd starts again" until_ 30 sh -c "[ \"\$(systemctl show -P MainPID segap.service)\" != $OLD ] && segapd ctl ping"
 yes_ "the exit node is in use again" until_ 40 in_use
 is "it was the same Tailscale all the time" "$(node_pid g2)" "$PID"
 yes_ "the internet goes through it" until_ 20 through
+kill -- -$tries
+note "meanwhile: $(sort $T/ways | uniq -c | tr '\n' ',')"
+K=$(cut -d' ' -f1 /run/segap/netns/sgts-g2); kill -9 "$K"
+yes_ "only the keeper of its namespace is killed: a new one" until_ 40 sh -c "k=\$(cut -d' ' -f1 /run/segap/netns/sgts-g2) && [ \"\$k\" != $K ] && kill -0 \"\$k\""
+yes_ "with a Tailscale in it, which is used" until_ 60 sh -c "[ \"\$(cat /run/segap/ts/g2/pid)\" != $PID ] && segapd ctl status | jq -e '.groups[] | select(.id == \"g2\").ts.exit.active'"
+yes_ "the internet goes through it" until_ 20 through
+PID=$(node_pid g2)
 kill -9 "$PID"
 yes_ "a killed Tailscale is started again" until_ 40 sh -c "p=\$(cat /run/segap/ts/g2/pid) && [ \"\$p\" != $PID ]"
 yes_ "and used again" until_ 40 in_use

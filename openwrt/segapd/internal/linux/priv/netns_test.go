@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,13 +36,26 @@ func kernel(p *System, f shut) {
 		return pids
 	}
 	f.OnExec = func(argv []string) error {
-		if argv[0] == "kill" {
+		switch argv[0] {
+		case "kill":
 			delete(f.Files, "/proc/"+argv[len(argv)-1]+"/cmdline")
 			delete(f.Files, "/proc/"+argv[len(argv)-1]+"/stat")
+		case "ln", "mv": // from, to
+			from, to := argv[len(argv)-2], argv[len(argv)-1]
+			if f.Files[from] == nil {
+				return fmt.Errorf("%s: %s: No such file or directory", argv[0], from)
+			}
+			f.Files[to] = f.Files[from]
+			if argv[0] == "mv" {
+				delete(f.Files, from)
+			}
 		}
 		return nil
 	}
 	f.OnQuery = func(argv []string) (string, bool) {
+		if argv[0] == "stat" && f.Files[argv[len(argv)-1]] != nil {
+			return string(f.Files[argv[len(argv)-1]]) + "\n", true // the made-up files say what they are
+		}
 		if i := slices.Index(argv, platform.TsNode); i > 0 && argv[0] == "nice" {
 			f.Calls = append(f.Calls, strings.Join(argv, " "))
 			pids++
@@ -167,6 +181,33 @@ func TestWhyThereIsNoNamespace(t *testing.T) {
 	}
 }
 
+// answers is a node's Tailscale: signed in, its exit node in use. It notes which socket it was asked at.
+type answers struct {
+	mu    sync.Mutex
+	asked []string
+	state string
+}
+
+func (a *answers) Get(sock, path string) ([]byte, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !slices.Contains(a.asked, sock) {
+		a.asked = append(a.asked, sock)
+	}
+	if strings.HasSuffix(path, "/prefs") {
+		return []byte(`{"Hostname":"segap-Home","ExitNodeIP":"100.101.102.103"}`), nil
+	}
+	return []byte(`{"BackendState":"` + a.state + `","Self":{"ID":"n1","HostName":"segap-Home","TailscaleIPs":["100.90.1.1"]},
+		"Peer":{"x":{"ID":"nX","Online":true,"ExitNode":true,"ExitNodeOption":true,"TailscaleIPs":["100.101.102.103"]}},
+		"ExitNodeStatus":{"ID":"nX","Online":true,"TailscaleIPs":["100.101.102.103/32"]}}`), nil
+}
+
+func (a *answers) sockets() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.asked)
+}
+
 // The nodes' manager on a board: it starts a node, a new segapd takes it over, a namespace that was killed is made again, and a
 // stop leaves nothing.
 func TestTheNodesManagerWithoutRoot(t *testing.T) {
@@ -209,20 +250,42 @@ func TestTheNodesManagerWithoutRoot(t *testing.T) {
 			p.sleep(time.Second)
 		}
 	}
+	const own, sock = "/run/segap/ts/g1/own/tailscaled.sock", "/run/segap/ts/g1.sock"
+	a := &answers{state: "Running"}
 	m := manager()
+	m.Local = a
 	pass(m, 3)
 	if h, n := starts(); h != 1 || n != 1 {
 		t.Fatalf("%d %d\n%s", h, n, strings.Join(f.Calls, "\n"))
+	}
+	// Its Tailscale has put a link there, to another node's socket: nobody is asked, and nothing is sent there.
+	f.Files[own] = []byte("symbolic link")
+	pass(m, 12)
+	if st := m.Nodes(c)["g1"]; len(a.sockets()) > 0 || f.Files[sock] != nil || st.Exit.Active || f.HasCall("/usr/bin/tailscale --socket") {
+		t.Errorf("a link is followed: %q %+v", a.sockets(), st)
+	}
+	f.Files[own] = []byte("socket")
+	pass(m, 12)
+	if st := m.Nodes(c)["g1"]; !slices.Equal(a.sockets(), []string{sock}) || string(f.Files[sock]) != "socket" || !st.Exit.Active {
+		t.Errorf("%q %+v %+v", a.sockets(), st, st.Exit)
 	}
 	pass(manager(), 3) // segapd was started again
 	if h, n := starts(); h != 1 || n != 1 {
 		t.Errorf("not taken over: %d %d", h, n)
 	}
-	_ = f.Exec("kill", "4001")
+
+	// Only the process that holds the namespace ends. Tailscale goes on in there, and so does the link.
+	holder := strings.Fields(string(f.Files[nsDir+"/sgts-g1"]))[0]
+	_ = f.Exec("kill", holder)
+	pass(m, 3)
+	if h, n := starts(); h != 2 || n != 2 || f.Files["/proc/4002/stat"] != nil {
+		t.Errorf("a namespace that nobody can go into any more stays: %d %d", h, n)
+	}
+	_ = f.Exec("kill", strings.Fields(string(f.Files[nsDir+"/sgts-g1"]))[0])
 	_ = f.Exec("ip", "link", "del", "sg1") // the kernel's work
 	m = manager()
 	pass(m, 3)
-	if h, n := starts(); h != 2 || n != 2 {
+	if h, n := starts(); h != 3 || n != 3 {
 		t.Errorf("not made again: %d %d\n%s", h, n, strings.Join(f.Calls, "\n"))
 	}
 	if err := ts.Cleanup(p, paths, t.Logf); err != nil {
@@ -237,8 +300,18 @@ func TestTheNodesManagerWithoutRoot(t *testing.T) {
 		t.Error("the link is left")
 	}
 
-	// Where the device forbids it, nothing is tried again and again, and the status says why.
+	// Where the device forbids it, nothing is tried again and again, and the status says why. Somebody switches it off while segapd runs
+	// and the exit node isn't in use: the plan is made again, as the network has no internet from now on.
+	m = manager()
+	m.Local = &answers{state: "NeedsLogin"}
+	pass(m, 12)
+	if m.Pass(c, true, false).Changed {
+		t.Error("nothing has changed")
+	}
 	f.Files["/proc/sys/user/max_user_namespaces"] = []byte("0\n")
+	if !m.Pass(c, true, false).Changed {
+		t.Error("the plan stays as it was")
+	}
 	f.Calls = nil
 	m = manager()
 	pass(m, 5)

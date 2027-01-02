@@ -100,6 +100,14 @@ drop_programs() {
 		for f; do grep -qs "^$(sha256sum < "$f" | cut -d" " -f1) " "$list" "$ours" || rm -f "$f"; done' sh "$PROGRAMS" "$TAILSCALE" {} +
 }
 
+# clean_logins: the networks' Tailscale wrote in the folders of its logins, and an older SegAP starts it as root with them. So only the
+# login itself stays of what is there (segapd/internal/linux/logins), and nothing where that can't be made sure.
+clean_logins() {
+	[ -d "$R/var/lib/segap/ts" ] || return 0
+	"${SEGAP_BIN:-/usr/sbin/segapd}" root-logins "$R/var/lib/segap/ts" ||
+		{ echo "SegAP: the Tailscale logins can't be checked and are deleted: sign in again" >&2; rm -rf "$R/var/lib/segap/ts"; }
+}
+
 # paths <from> <to> <file>: the port's own files name its folder.
 paths() { [ ! -f "$3" ] || sed -i "s#$1/#$2/#g" "$3"; }
 
@@ -151,7 +159,7 @@ to_root() {
 	for d in "$R/etc/segap" "$R/var/lib/segap" "$R/run/segap"; do
 		[ ! -d "$d" ] || to_us "$d"
 	done
-	[ ! -d "$R/var/lib/segap" ] || drop_programs
+	[ ! -d "$R/var/lib/segap" ] || { drop_programs; clean_logins; }
 	# Of the state only the leases stay. SegAP is off and has given everything back; the plan that root would find there says
 	# which files and interfaces to take away.
 	[ ! -d "$R/run/segap" ] || find "$R/run/segap" -xdev -mindepth 1 \( ! -path "$R/run/segap/dhcp.leases" -o ! -type f \) -delete
