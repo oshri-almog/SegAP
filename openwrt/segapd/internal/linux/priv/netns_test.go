@@ -226,9 +226,18 @@ func TestTheNodesManagerWithoutRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var jobs []func() // what it does in the background: one after the other, as the made-up device can't do two things at once
+	work := func() {
+		for len(jobs) > 0 {
+			f := jobs[0]
+			jobs = jobs[1:]
+			f()
+		}
+	}
 	manager := func() *ts.Manager {
+		jobs = nil // those of a segapd that has ended
 		m := ts.New(p, paths, t.Logf)
-		m.Now, m.Go = p.now, func(f func()) { go f() }
+		m.Now, m.Go = p.now, func(f func()) { jobs = append(jobs, f) }
 		m.SetSleep(p.sleep)
 		return m
 	}
@@ -246,7 +255,7 @@ func TestTheNodesManagerWithoutRoot(t *testing.T) {
 	pass := func(m *ts.Manager, times int) {
 		for range times {
 			m.Pass(c, true, false)
-			time.Sleep(20 * time.Millisecond) // what it does in the background
+			work()
 			p.sleep(time.Second)
 		}
 	}
@@ -280,7 +289,7 @@ func TestTheNodesManagerWithoutRoot(t *testing.T) {
 		if res := m.Pass(c, true, false); len(res.Fallback) > 0 {
 			t.Errorf("after %d s: %+v", i, res)
 		}
-		time.Sleep(20 * time.Millisecond)
+		work()
 		p.sleep(time.Second)
 	}
 	if h, n := starts(); h != 1 || n != 1 {
