@@ -37,10 +37,11 @@ faulty() {
 #     "iw dev wlan0 disconnect" is refused while wpa_supplicant owns the connection, and wpa_supplicant's own says 3.)
 #   lost: its radio hears no beacon any more and isn't heard either, so its kernel gives up the access point, and hostapd doesn't know.
 half_bad() {
-	local d=$1 g n=0 mac gaps=(3.2 6 3.2 13 3.2 6 3.2 26 3.2 3.2 18 3.2)
+	local d=$1 g n=0 mac gaps=(3.3 9.8 3.3 16.3 3.3 9.8 3.3 32.5 3.3 3.3 22.8 3.3)
 	g=/sys/kernel/debug/ieee80211/$(in_ "$d" iw dev | sed -n 's/^phy#/phy/p' | head -n 1)/hwsim/group # radios hear each other within a group
 	[ -w "$g" ] || { fail "$g isn't there"; return; }
 	mac=$(mac_of "$d"); monitor "$d"
+	wpa "$d" set_network 0 scan_freq "$(ap_mhz)" > /dev/null # so that it is found at once: all channels take 5 s
 	while :; do
 		until connected "$d"; do sleep 0.1; done
 		echo "joined $(date +%s.%N)"
@@ -60,7 +61,7 @@ half_bad() {
 		echo 2 > "$g" # (so that wpa_supplicant's goodbye isn't heard as well)
 		wpa "$d" disconnect > /dev/null; until_ 2 eval '! connected "$d"' || echo stayed
 		echo 1 > "$g"
-		sleep "${gaps[n++ % ${#gaps[@]}]}" # and up to 5 s until it has found the network again
+		sleep "${gaps[n++ % ${#gaps[@]}]}"
 		wpa "$d" reconnect > /dev/null
 	done > $T/half 2>&1 &
 	half=$! group=$g
@@ -72,6 +73,7 @@ half_well() { # <device> <as before>. After a reason the device stays away until
 	is "and it left each time" "$(grep -c stayed $T/half)" 0
 	[ "$2" = lost ] || yes_ "with data each time" [ "$(grep -c data $T/half)" -ge "$(($(grep -c joined $T/half) - 1))" ]
 }
+ap_mhz() { iw dev segap-2g info | sed -n 's/.*channel [0-9]* (\([0-9]*\) MHz.*/\1/p'; }
 mac_of() { in_ "$1" ip -j link show dev wlan0 | jq -r '.[0].address'; }
 monitor() { in_ "$1" ip link show dev mon0 > /dev/null 2>&1 || { in_ "$1" iw dev wlan0 interface add mon0 type monitor; in_ "$1" ip link set dev mon0 up; }; }
 # begins <device>, which has left: it joins every 11 s, and nobody there answers in the password exchange, until this is killed.
@@ -79,11 +81,11 @@ begins() {
 	local d=$1 mac mhz; mac=$(mac_of "$d")
 	in_ "$d" ip link set dev wlan0 up
 	while sleep 1; do
-		mhz=$(iw dev segap-2g info | sed -n 's/.*channel [0-9]* (\([0-9]*\) MHz.*/\1/p')
+		mhz=$(ap_mhz)
 		[ -n "$mhz" ] && in_ "$d" iw dev wlan0 scan freq "$mhz" ssid "$SSID" > /dev/null || continue
 		in_ "$d" python3 -I /lab/guest/frames.py begin wlan0 "$AP_MAC" "$SSID" "$mhz" || continue
 		sleep 1
-		echo "begun: $(iw dev segap-2g station get "$mac" | grep -E 'authorized|associated|signal:' | tr -s ' \t\n' ' ')"
+		echo "begun: $(iw dev segap-2g station get "$mac" | grep -E 'authorized:|associated:|signal:' | tr -s ' \t\n' ' ')"
 		sleep 9
 	done > $T/begins 2>&1
 }
